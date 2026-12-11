@@ -562,7 +562,7 @@ func TestChangedResumsStorage(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if err := e.svc.Delete(t.Context(), g.ID); err != nil {
+	if _, err := e.svc.Delete(t.Context(), g.ID); err != nil {
 		t.Fatal(err)
 	}
 	if stored, _ := e.srv.Usage(); stored != 0 {

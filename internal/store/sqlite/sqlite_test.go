@@ -290,6 +290,7 @@ func TestCheckDrop(t *testing.T) {
 		store.DropConnectionLimit: "never",
 		store.DropMalformed:       "never",
 		store.DropIncomplete:      "never",
+		store.DropStoreError:      "required",
 	} {
 		withGroup := checkDrop(store.Drop{Reason: reason, GroupID: 1, Count: 1, At: at})
 		without := checkDrop(store.Drop{Reason: reason, Count: 1, At: at})
@@ -357,6 +358,7 @@ func TestSchemaConstraints(t *testing.T) {
 		"connection with group":   {"INSERT INTO drop_counters VALUES ('connection_limit', ?, 1, 1)", []any{g.ID}},
 		"malformed with group":    {"INSERT INTO drop_counters VALUES ('malformed', ?, 1, 1)", []any{g.ID}},
 		"incomplete with group":   {"INSERT INTO drop_counters VALUES ('incomplete', ?, 1, 1)", []any{g.ID}},
+		"store error no group":    {"INSERT INTO drop_counters VALUES ('store_error', NULL, 1, 1)", nil},
 	} {
 		if _, err := s.w.ExecContext(ctx, tc.stmt, tc.args...); err == nil {
 			t.Errorf("%s: accepted", name)

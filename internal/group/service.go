@@ -5,6 +5,7 @@ package group
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/Koebes26/skopos/internal/store"
@@ -28,6 +29,11 @@ func NewService(st store.Store, changed func(context.Context) error) *Service {
 	return &Service{st: st, changed: changed}
 }
 
+// ErrCaptureStale means that the store accepted a change, but the capture
+// role in this process could not take it over. The change stays; capture
+// works with the groups as they were until the next change succeeds.
+var ErrCaptureStale = errors.New("group changed, but capture is not updated")
+
 // notify runs after a change the store accepted. The change stays; the
 // error says that the capture role does not know of it yet. The reload does
 // not end with the caller's context: a client that goes away right after
@@ -37,7 +43,7 @@ func (s *Service) notify(ctx context.Context, err error) error {
 		return err
 	}
 	if err := s.changed(context.WithoutCancel(ctx)); err != nil {
-		return fmt.Errorf("group changed, but capture is not updated: %w", err)
+		return fmt.Errorf("%w: %w", ErrCaptureStale, err)
 	}
 	return nil
 }
@@ -62,9 +68,11 @@ func (s *Service) Update(ctx context.Context, id int64, spec store.GroupSpec) (s
 	return g, s.notify(ctx, err)
 }
 
-// Delete removes a group with its windows, requests and counts.
-func (s *Service) Delete(ctx context.Context, id int64) error {
-	return s.notify(ctx, s.st.DeleteGroup(ctx, id))
+// Delete removes a group with its windows, requests and counts, and returns
+// the number of requests it removed.
+func (s *Service) Delete(ctx context.Context, id int64) (int64, error) {
+	n, err := s.st.DeleteGroup(ctx, id)
+	return n, s.notify(ctx, err)
 }
 
 // Reorder puts the groups in the order of ids.

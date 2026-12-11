@@ -44,7 +44,7 @@ var forbiddenHeaders = map[string]bool{
 // store.ErrInvalid.
 func CheckResponse(r store.Response) error {
 	if r.Responder != store.ResponderStatic {
-		return invalid("unknown responder %q", r.Responder)
+		return invalid("unknown responder")
 	}
 	if r.Status < minStatus || r.Status > maxStatus {
 		return invalid("response status must be from %d to %d", minStatus, maxStatus)
@@ -79,7 +79,7 @@ func checkHeader(h store.Header) error {
 	case h.Name == "" || len(h.Name) > MaxHeaderNameBytes:
 		return invalid("header name must have 1 to %d bytes", MaxHeaderNameBytes)
 	case !token(h.Name):
-		return invalid("header name %q must be a token", h.Name)
+		return invalid("header name must be a token")
 	case forbiddenHeaders[http.CanonicalHeaderKey(h.Name)]:
 		return invalid("header %s must not be set", http.CanonicalHeaderKey(h.Name))
 	case len(h.Value) > MaxHeaderValueBytes:

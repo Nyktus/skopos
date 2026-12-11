@@ -220,9 +220,12 @@ func (r *Recorder) write(ctx context.Context, batch []entry) []entry {
 	r.queued.Add(-reserved)
 
 	if err != nil {
-		// The counts go into the next batch; the requests are lost, which
-		// the log says. Retrying them would let a broken database fill the
-		// memory.
+		// The counts go into the next batch; the requests are lost and
+		// counted as such, by group. Retrying them would let a broken
+		// database fill the memory.
+		for _, e := range batch {
+			drops = append(drops, store.Drop{Reason: store.DropStoreError, GroupID: e.req.GroupID, Count: 1, At: e.req.ReceivedAt})
+		}
 		r.drops.Restore(drops)
 		r.logger.LogAttrs(ctx, slog.LevelError, "writing captured requests failed",
 			slog.Int("lost", len(batch)), slog.String("error", err.Error()))

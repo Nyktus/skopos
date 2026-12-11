@@ -27,6 +27,10 @@ type Head struct {
 	// Leading counts the empty lines before the request line, which
 	// RFC 9112 asks servers to ignore.
 	Leading int
+	// Line is the offset of the request line. The method starts there,
+	// the target one byte after the method, and the protocol one byte
+	// after the target.
+	Line int
 	// Method, Target and Proto are the parts of the request line. The
 	// method ends at the first space and the protocol starts after the
 	// last one; the target is what lies between, spaces included. A part
@@ -50,8 +54,13 @@ type Field struct {
 	// cover the original lines.
 	Value []byte
 	// Start and End are the offsets of the field's lines in the input,
-	// line endings and continuation lines included.
+	// line endings and continuation lines included. The name starts at
+	// Start.
 	Start, End int
+	// ValueStart is the offset of Value in the input. It is -1 when the
+	// value is not a piece of the input: for a folded value, which is
+	// joined, and for a line without a colon.
+	ValueStart int
 	// NoColon reports a line without a colon.
 	NoColon bool
 	// Folded reports continuation lines (obs-fold).
@@ -90,6 +99,7 @@ func ParseHead(b []byte) Head {
 		}
 		if len(line) > 0 {
 			h.Method, h.Target, h.Proto = splitRequestLine(line)
+			h.Line = pos
 			pos = next
 			break
 		}
@@ -119,9 +129,10 @@ func ParseHead(b []byte) Head {
 			h.Dropped++
 			continue
 		}
-		f := Field{Start: start, End: pos}
+		f := Field{Start: start, End: pos, ValueStart: -1}
 		if name, value, ok := bytes.Cut(line, []byte(":")); ok {
 			f.Name, f.Value = name, trimOWS(value)
+			f.ValueStart = start + len(name) + 1 + leadingOWS(value)
 		} else {
 			f.Name, f.NoColon = line, true
 		}
@@ -165,6 +176,7 @@ func fold(f *Field, line []byte, end int) {
 	if !f.Folded {
 		f.Value = append([]byte(nil), f.Value...)
 		f.Folded = true
+		f.ValueStart = -1
 	}
 	if len(part) > 0 {
 		if len(f.Value) > 0 {
@@ -173,6 +185,15 @@ func fold(f *Field, line []byte, end int) {
 		f.Value = append(f.Value, part...)
 	}
 	f.End = end
+}
+
+// leadingOWS counts the spaces and tabs at the start of b.
+func leadingOWS(b []byte) int {
+	n := 0
+	for n < len(b) && (b[n] == ' ' || b[n] == '\t') {
+		n++
+	}
+	return n
 }
 
 func trimOWS(b []byte) []byte {

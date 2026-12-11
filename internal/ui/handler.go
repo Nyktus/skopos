@@ -30,13 +30,21 @@ type Options struct {
 	// SignIn wraps every route except the health check. Nil means sign-in is
 	// disabled, which the configuration allows on loopback only.
 	SignIn func(http.Handler) http.Handler
+	// API serves every path under /api/ except the health check. Nil
+	// answers 404.
+	API http.Handler
 }
 
 // Handler returns the handler of the UI listener. The checks run in this
 // order: security headers on every response, the Host header against DNS
 // rebinding, the cross-origin check against CSRF, then sign-in.
 func Handler(opts Options) http.Handler {
-	protected := http.Handler(http.HandlerFunc(notFound))
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", notFound)
+	if opts.API != nil {
+		mux.Handle("/api/", opts.API)
+	}
+	protected := http.Handler(mux)
 	if opts.SignIn != nil {
 		protected = opts.SignIn(protected)
 	}

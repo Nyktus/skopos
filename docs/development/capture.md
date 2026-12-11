@@ -37,7 +37,7 @@ A request turned away in step 2 or 3 gives its place in the capture window back.
 ## Queue and writer
 
 - The queue is bounded by count and by bytes. One goroutine writes it in batches of 100 requests or every 100 ms, together with the counts of requests that were not recorded.
-- When a write fails, the counts go into the next batch and the requests are lost; the log says how many. Retrying them would let a broken database fill the memory.
+- When a write fails, the requests are lost and counted as `store_error` for their group; these counts and the others of the batch go into the next one, and the log says how many were lost. Retrying the requests would let a broken database fill the memory.
 - At shutdown, after the listener has stopped, the queue is written before the store closes. Finishing requests and writing the queue share one deadline, the shutdown timeout; what is not written by then is reported as an error.
 - A queued request holds the bytes it is counted with: its head is copied out of the connection's larger head buffer, the request line and `Host` are read again from the copy, and body and trailing bytes are handed over without spare capacity.
 - Measured on an Apple M5 with four threads for client and server together, SQLite stores 17,000 to 21,000 requests of 512 bytes per second and about 100 MiB per second of 64 KiB bodies. Beyond that, requests are dropped as `queue_full` and counted. Matching against 200 groups costs no measurable time compared to one.

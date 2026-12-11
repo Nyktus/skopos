@@ -321,7 +321,11 @@ func TestRecorderWriteFailure(t *testing.T) {
 	w.fail = errors.New("disk full")
 	usage.Reserve(10)
 	r.Reserve(10)
-	r.Commit(store.Request{}, 10, 10)
+	at := time.Unix(1000, 0)
+	r.Commit(store.Request{RequestSummary: store.RequestSummary{GroupID: 7, ReceivedAt: at}}, 10, 10)
+	usage.Reserve(10)
+	r.Reserve(10)
+	r.Commit(store.Request{RequestSummary: store.RequestSummary{GroupID: 7, ReceivedAt: at.Add(time.Second)}}, 10, 10)
 	drops.Add(store.DropNoGroup, 0)
 	go r.Run(t.Context())
 	if err := r.Close(t.Context()); err != nil {
@@ -330,10 +334,19 @@ func TestRecorderWriteFailure(t *testing.T) {
 	if s, p := usage.Used(); s != 0 || p != 0 {
 		t.Errorf("stored %d pending %d after a failed write", s, p)
 	}
-	if got := drops.Take(); len(got) != 1 || got[0].Count != 1 {
+	// The counts go into the next batch, and the lost requests are counted
+	// for their group.
+	got := map[store.DropReason]store.Drop{}
+	for _, d := range drops.Take() {
+		got[d.Reason] = d
+	}
+	if d := got[store.DropNoGroup]; len(got) != 2 || d.Count != 1 {
 		t.Errorf("counts not kept for the next batch: %+v", got)
 	}
-	if !strings.Contains(logs.String(), "lost=1") || !strings.Contains(logs.String(), "disk full") {
+	if d := got[store.DropStoreError]; d.Count != 2 || d.GroupID != 7 || !d.At.Equal(at.Add(time.Second)) {
+		t.Errorf("lost requests counted as %+v", d)
+	}
+	if !strings.Contains(logs.String(), "lost=2") || !strings.Contains(logs.String(), "disk full") {
 		t.Errorf("log %q", logs.String())
 	}
 }

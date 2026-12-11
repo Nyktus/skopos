@@ -35,15 +35,32 @@ func CheckSpec(spec store.GroupSpec) (store.GroupSpec, error) {
 	if spec.Host, err = NormalizeHost(spec.Host); err != nil {
 		return spec, err
 	}
+	if spec.Limit < store.MinLimit || spec.Limit > store.MaxLimit {
+		return spec, invalid("limit must be from %d to %d", store.MinLimit, store.MaxLimit)
+	}
 	if err := CheckResponse(spec.Response); err != nil {
 		return spec, err
 	}
-	// The ranges of the limit and the rest are the store's.
+	// The store checks again what it cannot keep faithfully.
 	return spec, spec.Check()
 }
 
+// InvalidError is a setting that the rules of groups refuse. Its message is
+// a fixed sentence that never repeats the setting, so that it can be shown
+// to a client as it is.
+type InvalidError struct {
+	Msg string
+}
+
+func (e *InvalidError) Error() string { return store.ErrInvalid.Error() + ": " + e.Msg }
+
+// Unwrap makes the error match store.ErrInvalid.
+func (e *InvalidError) Unwrap() error { return store.ErrInvalid }
+
+// invalid formats a message from constants of this package only: no
+// argument may come from a setting.
 func invalid(format string, args ...any) error {
-	return fmt.Errorf("%w: "+format, append([]any{store.ErrInvalid}, args...)...)
+	return &InvalidError{Msg: fmt.Sprintf(format, args...)}
 }
 
 // NormalizePrefix checks a path prefix and removes a trailing slash, so that

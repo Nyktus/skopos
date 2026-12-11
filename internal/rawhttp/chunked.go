@@ -3,7 +3,10 @@
 
 package rawhttp
 
-import "errors"
+import (
+	"bytes"
+	"errors"
+)
 
 // Limits of the chunked framing. A size line longer than maxChunkLine is an
 // error, like in net/http; a hex size with more than 16 digits does not fit
@@ -192,4 +195,165 @@ func parseHex(b []byte) (uint64, bool) {
 		n = n<<4 | uint64(d)
 	}
 	return n, true
+}
+
+// MaxChunks bounds the chunks that DecodeChunked describes. A stored body is
+// bounded in bytes already; this bounds the list for a body made of many
+// tiny chunks. The data of every chunk is decoded either way.
+const MaxChunks = 4096
+
+// Chunk is one chunk of a body in the chunked transfer coding. Offsets count
+// from the start of the body.
+type Chunk struct {
+	// Start is the offset of the size line, Data the offset of the data
+	// after its line ending, End the offset after the data. End-Data is
+	// less than Size when the body ends inside the chunk.
+	Start, Data, End int
+	Size             uint64
+	// Extension reports a chunk extension (";name=value") in the size
+	// line.
+	Extension bool
+}
+
+// Chunked is a body in the chunked transfer coding, decoded.
+type Chunked struct {
+	// Data is the data of all chunks, as far as the body goes.
+	Data   []byte
+	Chunks []Chunk
+	// ChunksDropped counts the chunks beyond MaxChunks, whose data is in
+	// Data all the same.
+	ChunksDropped int
+	// Trailers are the trailer fields. Their offsets count from the start
+	// of the body; they are never folded.
+	Trailers        []Field
+	TrailersDropped int
+	// End is the offset after the empty line that ends the body, 0 when
+	// the body did not end.
+	End int
+	// Err is ErrChunked when the bytes broke the framing at offset ErrAt.
+	// Data holds what was decoded until then.
+	Err   error
+	ErrAt int
+	// BareLF reports a line that ended with LF alone.
+	BareLF bool
+}
+
+// Complete reports whether the body ended.
+func (c *Chunked) Complete() bool {
+	return c.End > 0
+}
+
+// DecodeChunked decodes a body in the chunked transfer coding with the
+// rules of ChunkScanner, so that both agree where a body ends and whether
+// it is broken. It never fails: a body that is cut off or broken is decoded
+// as far as it goes. Data is never longer than b.
+func DecodeChunked(b []byte) Chunked {
+	var c Chunked
+	pos := 0
+	// line returns the line at pos without its line ending, or false
+	// with Err set when the line is too long or false alone when the input
+	// ends first.
+	line := func() (l []byte, next int, ok bool) {
+		i := bytes.IndexByte(b[pos:], '\n')
+		if i < 0 {
+			if len(b)-pos > maxChunkLine {
+				c.Err, c.ErrAt = ErrChunked, pos+maxChunkLine
+			}
+			return nil, 0, false
+		}
+		if i > maxChunkLine {
+			c.Err, c.ErrAt = ErrChunked, pos+maxChunkLine
+			return nil, 0, false
+		}
+		l = b[pos : pos+i]
+		if n := len(l); n > 0 && l[n-1] == '\r' {
+			l = l[:n-1]
+		} else {
+			c.BareLF = true
+		}
+		return l, pos + i + 1, true
+	}
+	for {
+		start := pos
+		l, next, ok := line()
+		if !ok {
+			return c
+		}
+		ch := Chunk{Start: start}
+		if i := bytes.IndexByte(l, ';'); i >= 0 {
+			ch.Extension = true
+			l = l[:i]
+		}
+		size, ok := parseHex(trimOWS(l))
+		if !ok {
+			c.Err, c.ErrAt = ErrChunked, start
+			return c
+		}
+		pos = next
+		ch.Size, ch.Data, ch.End = size, pos, pos
+		if size == 0 {
+			c.addChunk(ch)
+			break
+		}
+		avail := uint64(len(b) - pos) //nolint:gosec // G115: pos is at most len(b)
+		take := min(size, avail)
+		c.Data = append(c.Data, b[pos:pos+int(take)]...) //nolint:gosec // G115: take is at most avail
+		pos += int(take)                                 //nolint:gosec // G115: take is at most avail
+		ch.End = pos
+		c.addChunk(ch)
+		// Only CRLF or LF may follow chunk data. A chunk cut short ends
+		// the input, which the last case catches.
+		switch {
+		case pos < len(b) && b[pos] == '\n':
+			c.BareLF = true
+			pos++
+		case pos < len(b) && b[pos] == '\r':
+			if pos+1 == len(b) {
+				return c
+			}
+			if b[pos+1] != '\n' {
+				c.Err, c.ErrAt = ErrChunked, pos+1
+				return c
+			}
+			pos += 2
+		case pos < len(b):
+			c.Err, c.ErrAt = ErrChunked, pos
+			return c
+		default:
+			return c
+		}
+	}
+	// Trailer lines up to the empty line.
+	for {
+		start := pos
+		l, next, ok := line()
+		if !ok {
+			return c
+		}
+		pos = next
+		if len(l) == 0 {
+			c.End = pos
+			return c
+		}
+		if len(c.Trailers) >= MaxFields {
+			c.TrailersDropped++
+			continue
+		}
+		f := Field{Start: start, End: pos, ValueStart: -1}
+		if name, value, ok := bytes.Cut(l, []byte(":")); ok {
+			f.Name, f.Value = name, trimOWS(value)
+			f.ValueStart = start + len(name) + 1 + leadingOWS(value)
+		} else {
+			f.Name, f.NoColon = l, true
+		}
+		c.Trailers = append(c.Trailers, f)
+	}
+}
+
+func (c *Chunked) addChunk(ch Chunk) {
+	if len(c.Chunks) >= MaxChunks {
+		c.ChunksDropped++
+		return
+	}
+	c.Chunks = append(c.Chunks, ch)
 }

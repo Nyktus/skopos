@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"testing"
@@ -308,7 +309,7 @@ func testMaxGroups(e *env) {
 		t.Errorf("%d groups, want %d", n, store.MaxGroups)
 	}
 	// Room again after a delete.
-	if err := e.s.DeleteGroup(e.ctx(), e.groups()[0].ID); err != nil {
+	if _, err := e.s.DeleteGroup(e.ctx(), e.groups()[0].ID); err != nil {
 		t.Fatal(err)
 	}
 	e.create("/one-more")
@@ -345,32 +346,59 @@ func testUpdateGroup(e *env) {
 
 func testDeleteGroup(e *env) {
 	t := e.t
-	e.create("/a")
+	a := e.create("/a")
 	b := e.create("/b")
 	e.create("/c")
+	if counts := e.requestCounts(); len(counts) != 0 {
+		t.Errorf("request counts without requests = %v", counts)
+	}
+	wa := e.start(a.ID)
 	w := e.start(b.ID)
 	ids := e.write(store.Batch{
-		Requests: []store.Request{Req(w, e.clock.Now(), 1)},
+		Requests: []store.Request{Req(w, e.clock.Now(), 1), Req(wa, e.clock.Now(), 2), Req(w, e.clock.Now(), 3)},
 		Drops:    []store.Drop{{Reason: store.DropGroupStopped, GroupID: b.ID, Count: 2, At: e.clock.Now()}},
 	})
+	if got, want := e.requestCounts(), map[int64]int64{a.ID: 1, b.ID: 2}; !maps.Equal(got, want) {
+		t.Errorf("request counts = %v, want %v", got, want)
+	}
 
-	if err := e.s.DeleteGroup(e.ctx(), b.ID); err != nil {
+	removed, err := e.s.DeleteGroup(e.ctx(), b.ID)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if removed != 2 {
+		t.Errorf("DeleteGroup removed %d requests, want 2", removed)
+	}
+	if got, want := e.requestCounts(), map[int64]int64{a.ID: 1}; !maps.Equal(got, want) {
+		t.Errorf("request counts after delete = %v, want %v", got, want)
 	}
 	if got, want := e.prefixes(), []string{"/a", "/c"}; !slices.Equal(got, want) {
 		t.Errorf("order after delete = %q, want %q", got, want)
 	}
 	// Windows, requests and counts go with the group.
-	_, err := e.s.Request(e.ctx(), ids[0])
+	_, err = e.s.Request(e.ctx(), ids[0])
 	wantErr(t, err, store.ErrNotFound, "request of a deleted group")
 	_, err = e.s.Window(e.ctx(), w.ID)
 	wantErr(t, err, store.ErrNotFound, "window of a deleted group")
 	if drops, err := e.s.Drops(e.ctx()); err != nil || len(drops) != 0 {
 		t.Errorf("Drops = %+v, %v", drops, err)
 	}
-	wantErr(t, e.s.DeleteGroup(e.ctx(), b.ID), store.ErrNotFound, "delete twice")
+	if _, err := e.s.Request(e.ctx(), ids[1]); err != nil {
+		t.Errorf("request of another group: %v", err)
+	}
+	_, err = e.s.DeleteGroup(e.ctx(), b.ID)
+	wantErr(t, err, store.ErrNotFound, "delete twice")
 	// The freed prefix can be used again.
 	e.create("/b")
+}
+
+func (e *env) requestCounts() map[int64]int64 {
+	e.t.Helper()
+	counts, err := e.s.GroupRequestCounts(e.ctx())
+	if err != nil || counts == nil {
+		e.t.Fatalf("GroupRequestCounts = %v, %v", counts, err)
+	}
+	return counts
 }
 
 func testReorderGroups(e *env) {
@@ -484,7 +512,8 @@ func testNotFound(e *env) {
 	const missing = 4242
 	_, err := e.s.UpdateGroup(e.ctx(), missing, Spec("/a"))
 	wantErr(t, err, store.ErrNotFound, "UpdateGroup")
-	wantErr(t, e.s.DeleteGroup(e.ctx(), missing), store.ErrNotFound, "DeleteGroup")
+	_, err = e.s.DeleteGroup(e.ctx(), missing)
+	wantErr(t, err, store.ErrNotFound, "DeleteGroup")
 	_, err = e.s.StartGroup(e.ctx(), missing)
 	wantErr(t, err, store.ErrNotFound, "StartGroup")
 	wantErr(t, e.s.StopGroup(e.ctx(), missing), store.ErrNotFound, "StopGroup")
@@ -654,7 +683,7 @@ func testDeletedGroupDiscarded(e *env) {
 	a, b := e.create("/a"), e.create("/b")
 	wa, wb := e.start(a.ID), e.start(b.ID)
 	ra, rb := Req(wa, e.clock.Now(), 1), Req(wb, e.clock.Now(), 2)
-	if err := e.s.DeleteGroup(e.ctx(), a.ID); err != nil {
+	if _, err := e.s.DeleteGroup(e.ctx(), a.ID); err != nil {
 		t.Fatal(err)
 	}
 	ids := e.write(store.Batch{
@@ -687,7 +716,7 @@ func testIDsNotReused(e *env) {
 	t := e.t
 	a := e.create("/a")
 	ids := e.write(store.Batch{Requests: []store.Request{Req(e.start(a.ID), e.clock.Now(), 1)}})
-	if err := e.s.DeleteGroup(e.ctx(), a.ID); err != nil {
+	if _, err := e.s.DeleteGroup(e.ctx(), a.ID); err != nil {
 		t.Fatal(err)
 	}
 	b := e.create("/b")
@@ -710,6 +739,7 @@ func testDrops(e *env) {
 		{Reason: store.DropConnectionLimit, Count: 7, At: t0},
 		{Reason: store.DropMalformed, Count: 2, At: t0},
 		{Reason: store.DropIncomplete, Count: 3, At: t1},
+		{Reason: store.DropStoreError, GroupID: g.ID, Count: 6, At: t1},
 	}})
 	e.write(store.Batch{Drops: []store.Drop{
 		{Reason: store.DropNoGroup, Count: 3, At: t1},
@@ -727,6 +757,7 @@ func testDrops(e *env) {
 		store.DropConnectionLimit: {Reason: store.DropConnectionLimit, Count: 7, At: t0},
 		store.DropMalformed:       {Reason: store.DropMalformed, Count: 2, At: t0},
 		store.DropIncomplete:      {Reason: store.DropIncomplete, Count: 3, At: t1},
+		store.DropStoreError:      {Reason: store.DropStoreError, GroupID: g.ID, Count: 6, At: t1},
 	}
 	if len(drops) != len(want) {
 		t.Fatalf("Drops = %+v", drops)
@@ -739,17 +770,18 @@ func testDrops(e *env) {
 	}
 
 	for name, d := range map[string]store.Drop{
-		"unknown reason":        {Reason: "other", Count: 1, At: t0},
-		"stopped without group": {Reason: store.DropGroupStopped, Count: 1, At: t0},
-		"limit without group":   {Reason: store.DropLimitReached, Count: 1, At: t0},
-		"no group with group":   {Reason: store.DropNoGroup, GroupID: g.ID, Count: 1, At: t0},
-		"connection with group": {Reason: store.DropConnectionLimit, GroupID: g.ID, Count: 1, At: t0},
-		"malformed with group":  {Reason: store.DropMalformed, GroupID: g.ID, Count: 1, At: t0},
-		"incomplete with group": {Reason: store.DropIncomplete, GroupID: g.ID, Count: 1, At: t0},
-		"zero count":            {Reason: store.DropNoGroup, At: t0},
-		"negative count":        {Reason: store.DropNoGroup, Count: -1, At: t0},
-		"without time":          {Reason: store.DropNoGroup, Count: 1},
-		"negative group":        {Reason: store.DropQueueFull, GroupID: -1, Count: 1, At: t0},
+		"unknown reason":            {Reason: "other", Count: 1, At: t0},
+		"stopped without group":     {Reason: store.DropGroupStopped, Count: 1, At: t0},
+		"limit without group":       {Reason: store.DropLimitReached, Count: 1, At: t0},
+		"store error without group": {Reason: store.DropStoreError, Count: 1, At: t0},
+		"no group with group":       {Reason: store.DropNoGroup, GroupID: g.ID, Count: 1, At: t0},
+		"connection with group":     {Reason: store.DropConnectionLimit, GroupID: g.ID, Count: 1, At: t0},
+		"malformed with group":      {Reason: store.DropMalformed, GroupID: g.ID, Count: 1, At: t0},
+		"incomplete with group":     {Reason: store.DropIncomplete, GroupID: g.ID, Count: 1, At: t0},
+		"zero count":                {Reason: store.DropNoGroup, At: t0},
+		"negative count":            {Reason: store.DropNoGroup, Count: -1, At: t0},
+		"without time":              {Reason: store.DropNoGroup, Count: 1},
+		"negative group":            {Reason: store.DropQueueFull, GroupID: -1, Count: 1, At: t0},
 	} {
 		_, err := e.s.WriteBatch(e.ctx(), store.Batch{Drops: []store.Drop{d}})
 		wantErr(t, err, store.ErrInvalid, name)
@@ -1015,7 +1047,7 @@ func testStoredBytes(e *env) {
 	if n := e.storedBytes(); n != want {
 		t.Errorf("stored bytes = %d, want %d", n, want)
 	}
-	if err := e.s.DeleteGroup(e.ctx(), a.ID); err != nil {
+	if _, err := e.s.DeleteGroup(e.ctx(), a.ID); err != nil {
 		t.Fatal(err)
 	}
 	if n := e.storedBytes(); n != int64(len(r2.Head)) {

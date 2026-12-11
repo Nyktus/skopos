@@ -252,12 +252,28 @@ func FuzzParseHead(f *testing.F) {
 			if fl.Start < prev || fl.End <= fl.Start || fl.End > len(in) || (h.Complete() && fl.End > h.End) {
 				t.Fatalf("field range %d..%d after %d, end %d", fl.Start, fl.End, prev, h.End)
 			}
-			if !bytes.Contains(in[fl.Start:fl.End], fl.Name) {
-				t.Fatalf("name %q not in its lines %q", fl.Name, in[fl.Start:fl.End])
+			if !bytes.HasPrefix(in[fl.Start:fl.End], fl.Name) {
+				t.Fatalf("name %q does not start its lines %q", fl.Name, in[fl.Start:fl.End])
+			}
+			if (fl.ValueStart < 0) != (fl.Folded || fl.NoColon) ||
+				fl.ValueStart >= 0 && !bytes.Equal(in[fl.ValueStart:fl.ValueStart+len(fl.Value)], fl.Value) {
+				t.Fatalf("value %q not at offset %d of %q", fl.Value, fl.ValueStart, in[fl.Start:fl.End])
 			}
 			prev = fl.End
 		}
+		if h.Method != nil && !bytes.HasPrefix(in[h.Line:], h.Method) ||
+			h.Target != nil && !bytes.HasPrefix(in[h.Line+len(h.Method)+1:], h.Target) ||
+			h.Proto != nil && !bytes.HasPrefix(in[h.Line+len(h.Method)+1+len(h.Target)+1:], h.Proto) {
+			t.Fatalf("request line not at offset %d: %q %q %q", h.Line, h.Method, h.Target, h.Proto)
+		}
 		checkAgainstNetHTTP(t, in)
-		_, _ = Cookies(&h)
+		cookies, _ := Cookies(&h)
+		for _, c := range cookies {
+			if c.Start >= 0 && !bytes.Equal(in[c.Start:c.Start+len(c.Name)], c.Name) ||
+				c.ValueStart >= 0 && !bytes.Equal(in[c.ValueStart:c.ValueStart+len(c.Value)], c.Value) ||
+				(c.ValueStart >= 0) != (c.HasValue && c.Start >= 0) {
+				t.Fatalf("cookie %+v not at its offsets", c)
+			}
+		}
 	})
 }

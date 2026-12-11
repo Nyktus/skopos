@@ -5,6 +5,7 @@ package app
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -289,5 +291,108 @@ func TestRunReportsUnwrittenQueue(t *testing.T) {
 	err := stop()
 	if err == nil || !strings.Contains(err.Error(), "queue was not written") {
 		t.Errorf("Run = %v, want the unwritten queue reported", err)
+	}
+}
+
+const apiPassword = "correct horse battery"
+
+// apiCall sends a request to the API of the UI and decodes the answer.
+func apiCall(t *testing.T, method, url, body string, v any) int {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.SetBasicAuth("admin", apiPassword)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close() //nolint:errcheck // read to the end below, nothing to report
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v != nil {
+		if err := json.Unmarshal(b, v); err != nil {
+			t.Fatalf("%s %s: %v in %s", method, url, err, b)
+		}
+	}
+	return resp.StatusCode
+}
+
+// TestRunAPIChangesCapture: a group created and started through the API
+// records at once, because the API tells the capture role of the change;
+// the request then shows in the API with the storage it takes.
+func TestRunAPIChangesCapture(t *testing.T) {
+	cfg := testConfig(t, config.EnvAdminPassword+"="+apiPassword)
+	addrs, stop := runApp(t, cfg)
+	ui, capture := "http://"+addrs[config.RoleUI], "http://"+addrs[config.RoleCapture]
+
+	var created struct {
+		Group struct {
+			ID int64 `json:"id"`
+		} `json:"group"`
+		CaptureUpdated bool `json:"capture_updated"`
+	}
+	if c := apiCall(t, http.MethodPost, ui+"/api/groups", `{"path_prefix":"/hook"}`, &created); c != http.StatusCreated || !created.CaptureUpdated {
+		t.Fatalf("create: %d %+v", c, created)
+	}
+	if status, _ := get(t, capture+"/hook", "", ""); status != http.StatusNotFound {
+		t.Errorf("stopped group answered %d", status)
+	}
+	if c := apiCall(t, http.MethodPost, ui+"/api/groups/start-all", "", nil); c != http.StatusOK {
+		t.Fatalf("start-all: %d", c)
+	}
+	if status, _ := get(t, capture+"/hook/x", "", ""); status != http.StatusOK {
+		t.Errorf("started group answered %d", status)
+	}
+
+	var list struct {
+		Requests []struct {
+			ID   int64  `json:"id"`
+			Path []byte `json:"path"`
+		} `json:"requests"`
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for len(list.Requests) == 0 && time.Now().Before(deadline) {
+		apiCall(t, http.MethodGet, ui+"/api/requests", "", &list)
+		if len(list.Requests) == 0 {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	if len(list.Requests) != 1 || string(list.Requests[0].Path) != "/hook/x" {
+		t.Fatalf("requests %+v", list)
+	}
+	var status struct {
+		Storage struct {
+			Stored  int64  `json:"stored"`
+			Pending *int64 `json:"pending"`
+			Limit   int64  `json:"limit"`
+		} `json:"storage"`
+		Drops []struct {
+			Reason string `json:"reason"`
+		} `json:"drops"`
+	}
+	apiCall(t, http.MethodGet, ui+"/api/status", "", &status)
+	if status.Storage.Stored == 0 || status.Storage.Pending == nil || status.Storage.Limit != cfg.MaxStorageBytes {
+		t.Errorf("status %+v", status)
+	}
+
+	var deleted struct {
+		DeletedRequests int64 `json:"deleted_requests"`
+	}
+	apiCall(t, http.MethodDelete, ui+"/api/groups/"+strconv.FormatInt(created.Group.ID, 10), "", &deleted)
+	if deleted.DeletedRequests != 1 {
+		t.Errorf("deleted %+v", deleted)
+	}
+	if status, _ := get(t, capture+"/hook/x", "", ""); status != http.StatusNotFound {
+		t.Errorf("deleted group answered %d", status)
+	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
 	}
 }

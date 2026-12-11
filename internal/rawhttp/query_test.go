@@ -6,6 +6,7 @@ package rawhttp
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -60,6 +61,28 @@ func TestCookies(t *testing.T) {
 	}
 }
 
+func TestOffsets(t *testing.T) {
+	in := []byte("\r\nGET /p?a=1&&b HTTP/1.1\r\nCookie:  x=1;  y\r\nF: a\r\n b\r\nCookie: z=2\r\n\t3\r\n\r\n")
+	h := ParseHead(in)
+	if h.Line != 2 || string(in[h.Line:h.Line+3]) != "GET" {
+		t.Errorf("request line at %d", h.Line)
+	}
+	if f := h.Fields[0]; string(in[f.ValueStart:f.ValueStart+len(f.Value)]) != "x=1;  y" {
+		t.Errorf("value at %d", f.ValueStart)
+	}
+	if f := h.Fields[1]; f.ValueStart != -1 || !f.Folded {
+		t.Errorf("folded value at %d", f.ValueStart)
+	}
+	qs, _ := Query(h.Target)
+	if got := []int{qs[0].Start, qs[0].ValueStart, qs[1].Start, qs[1].ValueStart}; !slices.Equal(got, []int{3, 5, 8, -1}) {
+		t.Errorf("query offsets %v", got)
+	}
+	cs, _ := Cookies(&h)
+	if got := []int{cs[0].Start, cs[0].ValueStart, cs[1].Start, cs[1].ValueStart, cs[2].Start, cs[2].ValueStart}; !slices.Equal(got, []int{35, 37, 41, -1, -1, -1}) {
+		t.Errorf("cookie offsets %v", got)
+	}
+}
+
 func TestCookiesMaxParams(t *testing.T) {
 	line := "Cookie: " + strings.Repeat("a=1;", MaxParams-1) + "\r\n"
 	h := ParseHead([]byte("GET / HTTP/1.1\r\n" + line + "Cookie: b=1; c=2; d=3\r\n\r\n"))
@@ -101,8 +124,9 @@ func FuzzQuery(f *testing.F) {
 			t.Fatalf("%d params, %d dropped", len(ps), dropped)
 		}
 		for _, p := range ps {
-			if !bytes.Contains(in, p.Name) || !bytes.Contains(in, p.Value) {
-				t.Fatalf("param %q=%q not in the input", p.Name, p.Value)
+			if !bytes.Equal(in[p.Start:p.Start+len(p.Name)], p.Name) || (p.ValueStart >= 0) != p.HasValue ||
+				p.HasValue && !bytes.Equal(in[p.ValueStart:p.ValueStart+len(p.Value)], p.Value) {
+				t.Fatalf("param %+v not at its offsets", p)
 			}
 		}
 	})

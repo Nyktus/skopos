@@ -348,7 +348,7 @@ func TestServiceKeepsRouterCurrent(t *testing.T) {
 	if d := r.Route([]byte("/hook"), []byte("api.example")); d.Group != hook.ID {
 		t.Fatalf("after update: %+v", d)
 	}
-	if err := svc.Delete(ctx, hook.ID); err != nil {
+	if _, err := svc.Delete(ctx, hook.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.StopAll(ctx); err != nil {
@@ -418,7 +418,7 @@ func TestServiceErrors(t *testing.T) {
 		t.Errorf("Update invalid: %v", err)
 	}
 	// A change the store refuses does not reload.
-	if err := svc.Delete(ctx, 99); !errors.Is(err, store.ErrNotFound) {
+	if _, err := svc.Delete(ctx, 99); !errors.Is(err, store.ErrNotFound) || errors.Is(err, ErrCaptureStale) {
 		t.Errorf("Delete unknown: %v", err)
 	}
 	if calls.Load() != 0 {
@@ -427,7 +427,7 @@ func TestServiceErrors(t *testing.T) {
 	// A change that the store accepted stays, and the error says that
 	// capture does not know of it.
 	g, err := svc.Create(ctx, spec("/a"))
-	if !errors.Is(err, fail) || g.ID == 0 {
+	if !errors.Is(err, fail) || !errors.Is(err, ErrCaptureStale) || g.ID == 0 {
 		t.Errorf("Create with failing reload = %+v, %v", g, err)
 	}
 	if gs, _ := st.Groups(ctx); len(gs) != 1 {

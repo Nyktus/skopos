@@ -14,6 +14,10 @@ type Param struct {
 	Name, Value []byte
 	// HasValue distinguishes "a=" (an empty value) from "a" (none).
 	HasValue bool
+	// Start and ValueStart are the offsets of Name and Value: in the
+	// target for Query, in the head for Cookies. Both are -1 for a cookie
+	// of a folded Cookie field, whose value is not a piece of the head.
+	Start, ValueStart int
 }
 
 // Query splits the query of a request target into its parameters, in order
@@ -23,14 +27,15 @@ type Param struct {
 // skipped. More than MaxParams parameters are cut off, and dropped reports
 // how many.
 func Query(target []byte) (params []Param, dropped int) {
-	_, query, ok := bytes.Cut(target, []byte("?"))
-	if !ok {
+	q := bytes.IndexByte(target, '?')
+	if q < 0 {
 		return nil, 0
 	}
+	query := target[q+1:]
 	if i := bytes.IndexByte(query, '#'); i >= 0 {
 		query = query[:i]
 	}
-	return split(query, '&', false)
+	return split(query, q+1, '&', false)
 }
 
 // Cookies splits the values of every Cookie field of h into cookies, in
@@ -42,7 +47,16 @@ func Cookies(h *Head) (cookies []Param, dropped int) {
 		if f.NoColon || !equalFold(f.Name, "cookie") {
 			continue
 		}
-		c, d := split(f.Value, ';', true)
+		base := f.ValueStart
+		if base < 0 {
+			base = 0
+		}
+		c, d := split(f.Value, base, ';', true)
+		if f.ValueStart < 0 {
+			for j := range c {
+				c[j].Start, c[j].ValueStart = -1, -1
+			}
+		}
 		dropped += d
 		if room := MaxParams - len(cookies); len(c) > room {
 			dropped += len(c) - room
@@ -53,9 +67,22 @@ func Cookies(h *Head) (cookies []Param, dropped int) {
 	return cookies, dropped
 }
 
-func split(b []byte, sep byte, trim bool) (params []Param, dropped int) {
-	for piece := range bytes.SplitSeq(b, []byte{sep}) {
+// split cuts b at sep into parameters. base is the offset of b in the
+// input that the offsets of the parameters count from.
+func split(b []byte, base int, sep byte, trim bool) (params []Param, dropped int) {
+	for pos := 0; pos <= len(b); {
+		end := bytes.IndexByte(b[pos:], sep)
+		if end < 0 {
+			end = len(b)
+		} else {
+			end += pos
+		}
+		start := pos
+		pos = end + 1
+		piece := b[start:end]
 		if trim {
+			lead := leadingOWS(piece)
+			start += lead
 			piece = trimOWS(piece)
 		}
 		if len(piece) == 0 {
@@ -65,8 +92,12 @@ func split(b []byte, sep byte, trim bool) (params []Param, dropped int) {
 			dropped++
 			continue
 		}
-		name, value, ok := bytes.Cut(piece, []byte("="))
-		params = append(params, Param{Name: name, Value: value, HasValue: ok})
+		p := Param{Name: piece, Start: base + start, ValueStart: -1}
+		if i := bytes.IndexByte(piece, '='); i >= 0 {
+			p.Name, p.Value, p.HasValue = piece[:i], piece[i+1:], true
+			p.ValueStart = base + start + i + 1
+		}
+		params = append(params, p)
 	}
 	return params, dropped
 }

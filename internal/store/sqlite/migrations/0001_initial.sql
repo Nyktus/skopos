@@ -86,11 +86,11 @@ CREATE TABLE request_bodies (
 -- Requests that were not recorded, by reason and group.
 CREATE TABLE drop_counters (
     reason   TEXT    NOT NULL CHECK (reason IN ('queue_full', 'storage_full', 'group_stopped', 'limit_reached', 'no_group',
-                                                'connection_limit', 'malformed', 'incomplete')),
+                                                'connection_limit', 'malformed', 'incomplete', 'store_error')),
     group_id INTEGER REFERENCES groups (id) ON DELETE CASCADE,
     count    INTEGER NOT NULL CHECK (count > 0),
     last_at  INTEGER NOT NULL,
-    CHECK (reason NOT IN ('group_stopped', 'limit_reached') OR group_id IS NOT NULL),
+    CHECK (reason NOT IN ('group_stopped', 'limit_reached', 'store_error') OR group_id IS NOT NULL),
     -- These arise before a request is matched to a group, or for none.
     CHECK (reason NOT IN ('no_group', 'connection_limit', 'malformed', 'incomplete') OR group_id IS NULL)
 ) STRICT;

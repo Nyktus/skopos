@@ -215,13 +215,16 @@ const (
 	// DropIncomplete: the connection ended or timed out before the head of
 	// a request was complete.
 	DropIncomplete DropReason = "incomplete"
+	// DropStoreError: the request was accepted for recording, but writing
+	// its batch to the store failed.
+	DropStoreError DropReason = "store_error"
 )
 
 // Grouped reports whether a count of r belongs to a group. Counts of the
 // other reasons arise before a request is matched, or for none at all.
 func (r DropReason) Grouped() (required, allowed bool) {
 	switch r {
-	case DropGroupStopped, DropLimitReached:
+	case DropGroupStopped, DropLimitReached, DropStoreError:
 		return true, true
 	case DropQueueFull, DropStorageFull:
 		return false, true
@@ -268,10 +271,14 @@ type Store interface {
 	// UpdateGroup changes the settings of a group. An open window keeps
 	// the limit it started with.
 	UpdateGroup(ctx context.Context, id int64, spec GroupSpec) (Group, error)
-	// DeleteGroup removes a group with its windows, requests and counts.
-	DeleteGroup(ctx context.Context, id int64) error
+	// DeleteGroup removes a group with its windows, requests and counts,
+	// and returns the number of requests it removed.
+	DeleteGroup(ctx context.Context, id int64) (int64, error)
 	// Groups lists all groups in their order.
 	Groups(ctx context.Context) ([]Group, error)
+	// GroupRequestCounts returns the number of stored requests of each
+	// group that has any.
+	GroupRequestCounts(ctx context.Context) (map[int64]int64, error)
 	// ReorderGroups puts the groups in the order of ids, which must name
 	// every group exactly once.
 	ReorderGroups(ctx context.Context, ids []int64) error

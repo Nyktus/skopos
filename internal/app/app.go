@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Koebes26/skopos/internal/api"
 	"github.com/Koebes26/skopos/internal/auth"
 	"github.com/Koebes26/skopos/internal/capture"
 	"github.com/Koebes26/skopos/internal/config"
@@ -72,6 +73,13 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 	logger.LogAttrs(ctx, slog.LevelInfo, "store opened", slog.String("dir", cfg.DataDir))
 
 	var servers []listener
+	// changed tells the capture role of changes to the groups; nil without
+	// the role in this process.
+	var changed func(context.Context) error
+	usage := func(ctx context.Context) (int64, *int64, error) {
+		n, err := st.StoredBytes(ctx)
+		return n, nil, err
+	}
 	// flush writes what the capture role queued; nil without the role or
 	// once it ran.
 	var flush func(context.Context) error
@@ -95,6 +103,11 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 			return cerr
 		}
 		capt.HTTP.Addr = cfg.Capture.Addr
+		changed = capt.Changed
+		usage = func(context.Context) (int64, *int64, error) {
+			stored, pending := capt.Usage()
+			return stored, &pending, nil
+		}
 		servers = append(servers, listener{role: config.RoleCapture, server: capt.HTTP, wrap: capt.Listener})
 		writerDone := make(chan struct{})
 		go func() {
@@ -111,7 +124,10 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 		}
 	}
 	if cfg.Has(config.RoleUI) {
-		opts := ui.Options{Hosts: cfg.UI.Hosts}
+		opts := ui.Options{Hosts: cfg.UI.Hosts, API: api.Handler(api.Options{
+			Store: st, Groups: group.NewService(st, changed), Usage: usage,
+			StorageLimit: cfg.MaxStorageBytes, Logger: logger,
+		})}
 		if cfg.SignInRequired() {
 			throttle := auth.NewThrottle(auth.DefaultBurst, auth.DefaultInterval, auth.DefaultMaxEntries, time.Now)
 			opts.SignIn = auth.NewBasic(cfg.Admin.User, cfg.Admin.Password, throttle, logger).Middleware

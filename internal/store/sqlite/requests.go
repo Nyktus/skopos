@@ -153,7 +153,8 @@ func checkRequest(r *store.Request) error {
 func checkDrop(d store.Drop) error {
 	switch d.Reason {
 	case store.DropQueueFull, store.DropStorageFull, store.DropGroupStopped, store.DropLimitReached,
-		store.DropNoGroup, store.DropConnectionLimit, store.DropMalformed, store.DropIncomplete:
+		store.DropNoGroup, store.DropConnectionLimit, store.DropMalformed, store.DropIncomplete,
+		store.DropStoreError:
 	default:
 		return fmt.Errorf("%w: unknown reason %q", store.ErrInvalid, d.Reason)
 	}

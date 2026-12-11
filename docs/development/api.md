@@ -1,0 +1,38 @@
+# API of the web UI
+
+Package `internal/api` serves the JSON API under `/api/` on the UI listener. The web UI is its only intended client, but every route works with any HTTP client. The checks of package `internal/ui` run first, in this order: security headers, the `Host` header, the cross-origin check, sign-in. `/api/health` answers without sign-in.
+
+## Requests
+
+- A request that changes state (`POST`, `PUT`, `DELETE`) needs `Content-Type: application/json`, also without a body, and is refused with `415` otherwise. An HTML form cannot send this type, which closes cross-site form submissions on top of the cross-origin check.
+- Bodies have at most 256 KiB (`413`). Actions such as start and stop take an empty body or `{}`.
+- JSON is read with `encoding/json/v2`: unknown and duplicate member names, names in another case, invalid UTF-8 and data after the value are refused (`400`).
+- IDs in paths are written in canonical decimal form from 1 to 2^53−1, the range a browser keeps exact; anything else is `404`.
+
+## Responses
+
+- Every answer is `application/json` with `<`, `>`, `&`, U+2028 and U+2029 escaped. Errors have the form `{"error":{"code":"…","message":"…"}}`. Messages are fixed sentences and never repeat the input, so that a client can show them as they are.
+- Members are in `snake_case`. Times are RFC 3339 in UTC with microseconds, the precision of the store.
+- A change to the groups that the store accepted, but the capture role in the process did not take over, is a success: the answer carries `"capture_updated": false`, and the log says why. The change stays.
+
+## Captured bytes
+
+- Every value that comes from a captured request is Base64 in JSON, never text, so that the UI decides how to show each byte. `null` means that Skopos could not read the value.
+- Structure derived from the raw bytes (request line, header fields, query parameters, cookies, chunks) is sent as offsets `[start, end)` into the raw bytes. Only values that are not a piece of the raw bytes are sent as Base64 of their own: a folded header value joined, a percent-decoded query parameter, a cookie of a folded `Cookie` field.
+- The body is not part of the detail of a request, because it can be large. `GET /api/requests/{id}/body` serves the stored bytes and `…/body/decoded` the decoded data of a chunked body, both as `application/octet-stream` with `Content-Disposition: attachment` and support for ranges.
+- Anomalies are structural oddities that the parser and the chunk decoder see on the way, such as bare line feeds, folded lines, duplicate `Host` or `Content-Length` fields and `Content-Length` together with `Transfer-Encoding`. Each has a code, the part it points into, at most 100 ranges and a count. Findings of the analysis are a different, later concept.
+
+## Endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/groups` | All groups in their order, with their number of stored requests |
+| POST | `/api/groups` | Create a group; only `path_prefix` is required |
+| GET, PUT, DELETE | `/api/groups/{id}` | Read, replace (every setting required), delete |
+| PUT | `/api/groups/order` | New order, `{"ids":[…]}` naming every group once |
+| POST | `/api/groups/{id}/start`, `/stop` | Start or stop one group |
+| POST | `/api/groups/start-all`, `/stop-all` | Start or stop every group |
+| GET | `/api/requests?group=&before=&limit=` | Captured requests, newest first; `next_before` continues the list |
+| GET | `/api/requests/{id}` | One request: summary, head, trailing bytes, structure, anomalies |
+| GET | `/api/requests/{id}/body`, `/body/decoded` | The body as stored, or decoded |
+| GET | `/api/status` | Stored bytes, bytes on their way to the store, the limit, and the counts of requests that were not recorded |

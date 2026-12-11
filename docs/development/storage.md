@@ -6,7 +6,7 @@ Skopos keeps its state behind the interface in `internal/store`. The SQLite impl
 
 - Methods follow the use cases of the capture and UI roles: create, reorder, start and stop groups; write a batch; read and list requests. There is no generic access to tables.
 - `WriteBatch` is the only way captured requests reach the store. It counts each request in its window and stops a window that reaches its limit, in the same transaction. A request beyond the limit is counted as dropped, never stored. Requests and counts of a group that was deleted in the meantime are discarded.
-- Deleting a group deletes its windows, requests and counts.
+- Deleting a group deletes its windows, requests and counts, and returns how many requests it deleted, counted in the same transaction. `GroupRequestCounts` gives the number of stored requests of every group, which the UI shows before an analyst deletes one.
 - There are at most `store.MaxGroups` groups, because the capture role checks every request against all of them. The rules of paths, hosts and responses live in `internal/group` (see [groups.md](groups.md)); the store only refuses what it cannot keep faithfully.
 - Errors that callers act on are `store.ErrNotFound`, `store.ErrConflict` and `store.ErrInvalid`, tested with `errors.Is`.
 
@@ -18,7 +18,7 @@ Skopos keeps its state behind the interface in `internal/store`. The SQLite impl
 - Structure derived from the raw bytes, such as the header list, query parameters and cookies, is not stored. It is computed from the stored head when a request is read, so that it never disagrees with the raw bytes and improvements of the parser apply to requests captured earlier.
 - Bodies live in their own table, so that lists of requests never read them. The body is stored as it arrived on the connection, with the framing of a chunked transfer coding; the decoded body is derived when it is read. Bytes that followed the request (`trailing`, at most 4 KiB) live in the same table; `requests.trailing_size` counts all of them.
 - `StoredBytes` sums heads, bodies and trailing bytes. The capture role bounds this sum; it is not the size of the database file.
-- Counts of requests that were not recorded carry a group when the reason has one: `group_stopped` and `limit_reached` always, `queue_full` and `storage_full` when the request had matched a group. `no_group`, `connection_limit`, `malformed` and `incomplete` arise before or without a match and never carry a group.
+- Counts of requests that were not recorded carry a group when the reason has one: `group_stopped`, `limit_reached` and `store_error` always, `queue_full` and `storage_full` when the request had matched a group. `no_group`, `connection_limit`, `malformed` and `incomplete` arise before or without a match and never carry a group.
 - Times are microseconds since the Unix epoch, UTC, which is the precision of PostgreSQL.
 - A group runs while it has an open capture window. There is no state column; a unique partial index allows at most one open window per group.
 - Request IDs are never reused, so that a link or an export never points to a different request.
