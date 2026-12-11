@@ -1,0 +1,166 @@
+// SPDX-FileCopyrightText: The Skopos Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package app
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Koebes26/skopos/internal/config"
+)
+
+func testConfig(t *testing.T, env ...string) *config.Config {
+	t.Helper()
+	cfg, err := config.Load(append([]string{config.EnvShutdownTimeout + "=2s"}, env...), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The configuration refuses port 0, which no operator needs; tests
+	// need it to get free ports.
+	cfg.Capture.Addr = "127.0.0.1:0"
+	cfg.UI.Addr = "127.0.0.1:0"
+	return cfg
+}
+
+type started struct {
+	mu    sync.Mutex
+	addrs map[config.Role]string
+	all   chan struct{}
+	want  int
+}
+
+func (s *started) ready(role config.Role, addr net.Addr) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.addrs[role] = addr.String()
+	if len(s.addrs) == s.want {
+		close(s.all)
+	}
+}
+
+// runApp starts Run and returns the listener addresses and a function that
+// stops it and returns its error.
+func runApp(t *testing.T, cfg *config.Config) (map[config.Role]string, func() error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	s := &started{addrs: map[config.Role]string{}, all: make(chan struct{}), want: len(cfg.Roles)}
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cfg, slog.New(slog.DiscardHandler), s.ready) }()
+	select {
+	case <-s.all:
+	case err := <-done:
+		cancel()
+		t.Fatalf("Run returned early: %v", err)
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("listeners did not start")
+	}
+	stop := func() error {
+		cancel()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(5 * time.Second):
+			t.Fatal("Run did not return after cancel")
+			return nil
+		}
+	}
+	return s.addrs, stop
+}
+
+func get(t *testing.T, url string, user, password string) (int, http.Header) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user != "" {
+		req.SetBasicAuth(user, password)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close() //nolint:errcheck // read to the end below, nothing to report
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode, resp.Header
+}
+
+func TestRunServesBothRolesAndStops(t *testing.T) {
+	const password = "correct horse battery"
+	cfg := testConfig(t, config.EnvAdminPassword+"="+password)
+	addrs, stop := runApp(t, cfg)
+
+	if status, _ := get(t, "http://"+addrs[config.RoleCapture]+"/api/health", "", ""); status != http.StatusNotFound {
+		t.Errorf("capture listener served the UI health check: %d", status)
+	}
+	if status, h := get(t, "http://"+addrs[config.RoleCapture]+"/", "admin", password); status != http.StatusNotFound ||
+		h.Get("WWW-Authenticate") != "" {
+		t.Errorf("capture listener: status %d, challenge %q", status, h.Get("WWW-Authenticate"))
+	}
+
+	ui := "http://" + addrs[config.RoleUI]
+	if status, _ := get(t, ui+"/api/health", "", ""); status != http.StatusOK {
+		t.Errorf("health: %d", status)
+	}
+	if status, _ := get(t, ui+"/", "", ""); status != http.StatusUnauthorized {
+		t.Errorf("UI without credentials: %d", status)
+	}
+	if status, _ := get(t, ui+"/", "admin", password); status != http.StatusNotFound {
+		t.Errorf("UI with credentials: %d", status)
+	}
+
+	if err := stop(); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for role, addr := range addrs {
+		d := net.Dialer{Timeout: time.Second}
+		if conn, err := d.DialContext(t.Context(), "tcp", addr); err == nil {
+			_ = conn.Close()
+			t.Errorf("%s listener still accepts connections", role)
+		}
+	}
+}
+
+func TestRunSingleRole(t *testing.T) {
+	cfg := testConfig(t, config.EnvRoles+"=capture")
+	addrs, stop := runApp(t, cfg)
+	if len(addrs) != 1 || addrs[config.RoleCapture] == "" {
+		t.Fatalf("listeners = %v", addrs)
+	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunFailsOnPortConflict(t *testing.T) {
+	var lc net.ListenConfig
+	busy, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = busy.Close() }()
+
+	cfg := testConfig(t)
+	cfg.UI.Addr = busy.Addr().String()
+	ready := false
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err = Run(ctx, cfg, slog.New(slog.DiscardHandler), func(config.Role, net.Addr) { ready = true })
+	if err == nil || !strings.Contains(err.Error(), "ui listener") {
+		t.Fatalf("Run = %v, want a ui listener error", err)
+	}
+	if ready {
+		t.Error("a listener served although another one could not open")
+	}
+}

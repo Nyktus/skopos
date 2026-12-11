@@ -43,11 +43,11 @@ Skopos exists to receive hostile input and show it to people. Every byte of a ca
 ## The API of the web UI
 
 - Check the `Host` header against the configured names, so that DNS rebinding cannot reach a UI on loopback.
-- State-changing requests require a matching `Origin` and a JSON content type, so that another page in the analyst's browser cannot submit them.
+- State-changing requests from a browser must come from the UI's own origin, so that another page in the analyst's browser cannot submit them. The check is `http.CrossOriginProtection` from the standard library: it uses `Sec-Fetch-Site`, or else compares `Origin` with `Host`. Requests without either header come from clients other than browsers and cannot be forged by a web page. State-changing requests also require a JSON content type, which an HTML form cannot send.
 - Sign-in is HTTP Basic authentication with one account from the configuration (`SKOPOS_ADMIN_USER`, default `admin`, and `SKOPOS_ADMIN_PASSWORD`). It is required whenever the UI listens on anything but loopback; without a password, the server refuses to start in that case.
 - Compare the user name and the password in constant time (`crypto/subtle`), slow down failed attempts per client address, and never log the `Authorization` header or the password.
 - Basic credentials travel with every request. Outside loopback, the UI is served over TLS, by Skopos itself or by a TLS-terminating proxy in front of it.
-- A browser sends Basic credentials to the UI automatically, also for requests that another page started. That is why the `Origin` check on state-changing requests stays mandatory with sign-in enabled.
+- A browser sends Basic credentials to the UI automatically, also for requests that another page started. That is why the cross-origin check on state-changing requests stays mandatory with sign-in enabled.
 - The capture listener never answers with `WWW-Authenticate`, so that it never asks a client for credentials.
 - API responses that contain captured data are `application/json` with `nosniff`; downloads use `Content-Disposition: attachment` with a generated file name.
 

@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: The Skopos Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Local operation: the capture port is published on every interface, the web
+# UI on loopback of the host only. Set the password in the environment or in
+# a .env file next to this file:
+#
+#   SKOPOS_ADMIN_PASSWORD='at least 15 characters'
+#
+# Inside the container the UI listens on all interfaces, so that the
+# published port reaches it. Other containers on the same network could reach
+# it as well, which is why the password is required here too.
+
+services:
+  skopos:
+    build: .
+    image: skopos:dev
+    ports:
+      - "8080:8080"
+      - "127.0.0.1:9090:9090"
+    environment:
+      SKOPOS_ADMIN_PASSWORD: ${SKOPOS_ADMIN_PASSWORD:?set SKOPOS_ADMIN_PASSWORD (at least 15 characters) in the environment or in .env}
+    volumes:
+      - skopos-data:/data
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Longer than the shutdown timeout of Skopos (10s by default), so that
+    # running requests can finish before Docker kills the process.
+    stop_grace_period: 15s
+    restart: unless-stopped
+
+volumes:
+  skopos-data:

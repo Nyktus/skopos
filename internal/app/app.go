@@ -1,0 +1,140 @@
+// SPDX-FileCopyrightText: The Skopos Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package app wires the roles of Skopos into listeners and runs them until
+// the context ends.
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"time"
+
+	"github.com/Koebes26/skopos/internal/auth"
+	"github.com/Koebes26/skopos/internal/capture"
+	"github.com/Koebes26/skopos/internal/config"
+	"github.com/Koebes26/skopos/internal/httpx"
+	"github.com/Koebes26/skopos/internal/ui"
+)
+
+// uiLimits bound the UI listener. It serves analysts, but in single-port
+// mode and behind a proxy it is reachable from networks Skopos does not
+// trust, so it gets limits like any other server.
+var uiLimits = httpx.Limits{
+	MaxHeaderBytes:    64 << 10,
+	ReadHeaderTimeout: 10 * time.Second,
+	ReadTimeout:       30 * time.Second,
+	WriteTimeout:      60 * time.Second,
+	IdleTimeout:       120 * time.Second,
+}
+
+// Ready is called once per listener after it accepts connections. Tests use
+// it to learn the port of a listener on ":0".
+type Ready func(role config.Role, addr net.Addr)
+
+type listener struct {
+	role   config.Role
+	server *http.Server
+	ln     net.Listener
+}
+
+// Run opens a listener for each role in cfg and serves until ctx ends or a
+// listener fails. On the way out it stops accepting connections and lets
+// running requests finish for at most cfg.ShutdownTimeout.
+func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Ready) error {
+	var servers []listener
+	if cfg.Has(config.RoleCapture) {
+		s := httpx.NewServer(capture.Handler(), httpx.Limits{
+			MaxHeaderBytes:    cfg.Capture.MaxHeaderBytes,
+			ReadHeaderTimeout: cfg.Capture.ReadHeaderTimeout,
+			ReadTimeout:       cfg.Capture.ReadTimeout,
+			WriteTimeout:      cfg.Capture.WriteTimeout,
+			IdleTimeout:       cfg.Capture.IdleTimeout,
+		}, logger, string(config.RoleCapture))
+		s.Addr = cfg.Capture.Addr
+		servers = append(servers, listener{role: config.RoleCapture, server: s})
+	}
+	if cfg.Has(config.RoleUI) {
+		opts := ui.Options{Hosts: cfg.UI.Hosts}
+		if cfg.SignInRequired() {
+			throttle := auth.NewThrottle(auth.DefaultBurst, auth.DefaultInterval, auth.DefaultMaxEntries, time.Now)
+			opts.SignIn = auth.NewBasic(cfg.Admin.User, cfg.Admin.Password, throttle, logger).Middleware
+		}
+		s := httpx.NewServer(ui.Handler(opts), uiLimits, logger, string(config.RoleUI))
+		s.Addr = cfg.UI.Addr
+		servers = append(servers, listener{role: config.RoleUI, server: s})
+	}
+	if len(servers) == 0 {
+		return errors.New("no role to run")
+	}
+
+	// Open every listener before serving any, so that a port conflict stops
+	// the process before it accepts a single request.
+	var lc net.ListenConfig
+	for i := range servers {
+		ln, err := lc.Listen(ctx, "tcp", servers[i].server.Addr)
+		if err != nil {
+			closeAll(servers)
+			return fmt.Errorf("%s listener: %w", servers[i].role, err)
+		}
+		servers[i].ln = ln
+	}
+
+	errs := make(chan error, len(servers))
+	for _, s := range servers {
+		logger.LogAttrs(ctx, slog.LevelInfo, "listening",
+			slog.String("role", string(s.role)), slog.String("addr", s.ln.Addr().String()))
+		if s.role == config.RoleUI && !cfg.SignInRequired() {
+			logger.LogAttrs(ctx, slog.LevelWarn, "sign-in disabled; the web UI is reachable from this machine without a password",
+				slog.String("addr", s.ln.Addr().String()))
+		}
+		go func() {
+			if err := s.server.Serve(s.ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errs <- fmt.Errorf("%s listener: %w", s.role, err)
+				return
+			}
+			errs <- nil
+		}()
+		if ready != nil {
+			ready(s.role, s.ln.Addr())
+		}
+	}
+
+	var runErr error
+	select {
+	case <-ctx.Done():
+		logger.LogAttrs(context.WithoutCancel(ctx), slog.LevelInfo, "shutting down")
+	case runErr = <-errs:
+		logger.LogAttrs(context.WithoutCancel(ctx), slog.LevelError, "listener failed, shutting down",
+			slog.String("error", fmt.Sprint(runErr)))
+	}
+	shutdownErr := shutdown(context.WithoutCancel(ctx), servers, cfg.ShutdownTimeout)
+	return errors.Join(runErr, shutdownErr)
+}
+
+func shutdown(ctx context.Context, servers []listener, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var errs []error
+	for _, s := range servers {
+		if err := s.server.Shutdown(ctx); err != nil {
+			// The deadline passed with requests still running. Cut them
+			// off instead of waiting for a client that may never finish.
+			_ = s.server.Close()
+			errs = append(errs, fmt.Errorf("%s listener: shutdown: %w", s.role, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func closeAll(servers []listener) {
+	for _, s := range servers {
+		if s.ln != nil {
+			_ = s.ln.Close()
+		}
+	}
+}
