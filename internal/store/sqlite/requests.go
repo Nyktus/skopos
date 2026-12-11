@@ -1,0 +1,302 @@
+// SPDX-FileCopyrightText: The Skopos Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/Koebes26/skopos/internal/store"
+)
+
+// WriteBatch stores a batch in one transaction.
+func (s *Store) WriteBatch(ctx context.Context, b store.Batch) ([]int64, error) {
+	for i := range b.Requests {
+		if err := checkRequest(&b.Requests[i]); err != nil {
+			return nil, fmt.Errorf("request %d of the batch: %w", i, err)
+		}
+	}
+	for i, d := range b.Drops {
+		if err := checkDrop(d); err != nil {
+			return nil, fmt.Errorf("drop %d of the batch: %w", i, err)
+		}
+	}
+
+	ids := make([]int64, len(b.Requests))
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		drops := slices.Clone(b.Drops)
+		for i := range b.Requests {
+			r := &b.Requests[i]
+			id, err := insertRequest(ctx, tx, r)
+			if err != nil {
+				return err
+			}
+			switch id {
+			case windowFull:
+				// The capture role decides about the limit before it
+				// answers; this guards the count if it ever got it
+				// wrong. The request is counted instead of stored.
+				drops = append(drops, store.Drop{
+					Reason: store.DropLimitReached, GroupID: r.GroupID, Count: 1, At: r.ReceivedAt,
+				})
+				ids[i] = 0
+			case windowGone:
+				ids[i] = 0
+			default:
+				ids[i] = id
+			}
+		}
+		for _, d := range drops {
+			if err := addDrop(ctx, tx, d); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// Results of insertRequest that are not an ID.
+const (
+	windowGone int64 = -1 // the group was deleted after the request arrived
+	windowFull int64 = -2 // the window has reached its limit
+)
+
+// insertRequest counts the request in its window and stores it. The window
+// is counted first, so that a request never exceeds the limit, and closed
+// when the request fills it.
+func insertRequest(ctx context.Context, tx *sql.Tx, r *store.Request) (int64, error) {
+	res, err := tx.ExecContext(ctx, `UPDATE capture_windows SET captured = captured + 1
+		WHERE id = ? AND group_id = ? AND captured < capture_limit`, r.WindowID, r.GroupID)
+	if err != nil {
+		return 0, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return 0, err
+	} else if n == 0 {
+		var one int
+		err := tx.QueryRowContext(ctx, "SELECT 1 FROM capture_windows WHERE id = ? AND group_id = ?",
+			r.WindowID, r.GroupID).Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			return windowGone, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+		return windowFull, nil
+	}
+	at := micros(r.ReceivedAt)
+	if _, err := tx.ExecContext(ctx, `UPDATE capture_windows SET stopped_at = ?, stop_reason = 'limit'
+		WHERE id = ? AND stopped_at IS NULL AND captured >= capture_limit`, at, r.WindowID); err != nil {
+		return 0, err
+	}
+
+	var parseError, status any
+	if r.ParseError != "" {
+		parseError = r.ParseError
+	}
+	if r.ResponseStatus != 0 {
+		status = r.ResponseStatus
+	}
+	var id int64
+	if err := tx.QueryRowContext(ctx, `INSERT INTO requests
+		(group_id, window_id, received_at, peer_addr, proto, method, target, host, head, head_size,
+		 body_size, body_size_exact, body_stored, parse_error, response_status)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		r.GroupID, r.WindowID, at, r.PeerAddr,
+		nullBlob(r.Proto), nullBlob(r.Method), nullBlob(r.Target), nullBlob(r.Host),
+		blob(r.Head), r.HeadSize, r.BodySize, r.BodySizeExact, len(r.Body),
+		parseError, status).Scan(&id); err != nil {
+		return 0, err
+	}
+	if len(r.Body) > 0 {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO request_bodies (request_id, body) VALUES (?, ?)",
+			id, r.Body); err != nil {
+			return 0, err
+		}
+	}
+	return id, nil
+}
+
+// checkRequest rejects a request that the capture role cannot have built
+// correctly. One wrong request fails the whole batch: that is a bug to find,
+// not input to tolerate.
+func checkRequest(r *store.Request) error {
+	switch {
+	case r.GroupID <= 0 || r.WindowID <= 0:
+		return fmt.Errorf("%w: group and window are required", store.ErrInvalid)
+	case r.ReceivedAt.IsZero():
+		return fmt.Errorf("%w: time of arrival is required", store.ErrInvalid)
+	case r.PeerAddr == "":
+		return fmt.Errorf("%w: peer address is required", store.ErrInvalid)
+	case r.HeadSize < int64(len(r.Head)):
+		return fmt.Errorf("%w: head size is smaller than the stored head", store.ErrInvalid)
+	case r.BodySize < int64(len(r.Body)):
+		return fmt.Errorf("%w: body size is smaller than the stored body", store.ErrInvalid)
+	case len(r.ParseError) > 64:
+		return fmt.Errorf("%w: parse error code is too long", store.ErrInvalid)
+	case r.ResponseStatus != 0 && (r.ResponseStatus < 100 || r.ResponseStatus > 599):
+		return fmt.Errorf("%w: response status %d", store.ErrInvalid, r.ResponseStatus)
+	}
+	return nil
+}
+
+func checkDrop(d store.Drop) error {
+	switch d.Reason {
+	case store.DropQueueFull, store.DropStorageFull:
+	case store.DropGroupStopped, store.DropLimitReached:
+		if d.GroupID == 0 {
+			return fmt.Errorf("%w: %s needs a group", store.ErrInvalid, d.Reason)
+		}
+	case store.DropNoGroup:
+		if d.GroupID != 0 {
+			return fmt.Errorf("%w: %s cannot have a group", store.ErrInvalid, d.Reason)
+		}
+	default:
+		return fmt.Errorf("%w: unknown reason %q", store.ErrInvalid, d.Reason)
+	}
+	if d.Count <= 0 || d.At.IsZero() || d.GroupID < 0 {
+		return fmt.Errorf("%w: count, time and group must be set", store.ErrInvalid)
+	}
+	return nil
+}
+
+// addDrop adds to the count of a reason and group. Only the one writer
+// changes counts, so an update followed by an insert cannot race.
+func addDrop(ctx context.Context, tx *sql.Tx, d store.Drop) error {
+	at := micros(d.At)
+	if d.GroupID == 0 {
+		res, err := tx.ExecContext(ctx, `UPDATE drop_counters SET count = count + ?, last_at = max(last_at, ?)
+			WHERE reason = ? AND group_id IS NULL`, d.Count, at, string(d.Reason))
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n > 0 {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO drop_counters (reason, group_id, count, last_at)
+			VALUES (?, NULL, ?, ?)`, string(d.Reason), d.Count, at)
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE drop_counters SET count = count + ?, last_at = max(last_at, ?)
+		WHERE reason = ? AND group_id = ?`, d.Count, at, string(d.Reason), d.GroupID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return err
+	}
+	// A count of a group that was deleted in the meantime is discarded.
+	_, err = tx.ExecContext(ctx, `INSERT INTO drop_counters (reason, group_id, count, last_at)
+		SELECT ?, id, ?, ? FROM groups WHERE id = ?`, string(d.Reason), d.Count, at, d.GroupID)
+	return err
+}
+
+const summaryColumns = `r.id, r.group_id, r.window_id, r.received_at, r.peer_addr,
+	r.proto, r.method, r.target, r.host, r.head_size, r.body_size, r.body_size_exact,
+	r.body_stored, r.parse_error, r.response_status`
+
+// Request returns a captured request with its raw bytes.
+func (s *Store) Request(ctx context.Context, id int64) (store.Request, error) {
+	var r store.Request
+	row := s.r.QueryRowContext(ctx, "SELECT "+summaryColumns+`, r.head, b.body
+		FROM requests r LEFT JOIN request_bodies b ON b.request_id = r.id WHERE r.id = ?`, id)
+	err := scanSummary(row, &r.RequestSummary, &r.Head, &r.Body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, store.ErrNotFound
+	}
+	if r.Body == nil {
+		r.Body = []byte{}
+	}
+	return r, err
+}
+
+// The queries of Requests. Each filter has its own text, so that SQLite
+// picks the index that fits it.
+var listQueries = map[[2]bool]string{
+	{false, false}: "SELECT " + summaryColumns + " FROM requests r ORDER BY r.id DESC LIMIT ?",
+	{true, false}:  "SELECT " + summaryColumns + " FROM requests r WHERE r.group_id = ? ORDER BY r.id DESC LIMIT ?",
+	{false, true}:  "SELECT " + summaryColumns + " FROM requests r WHERE r.id < ? ORDER BY r.id DESC LIMIT ?",
+	{true, true}:   "SELECT " + summaryColumns + " FROM requests r WHERE r.group_id = ? AND r.id < ? ORDER BY r.id DESC LIMIT ?",
+}
+
+// Requests lists captured requests, newest first.
+func (s *Store) Requests(ctx context.Context, f store.RequestFilter) ([]store.RequestSummary, error) {
+	if f.Limit < 1 || f.Limit > store.MaxListRequests || f.GroupID < 0 || f.BeforeID < 0 {
+		return nil, fmt.Errorf("%w: list limit must be from 1 to %d", store.ErrInvalid, store.MaxListRequests)
+	}
+	var args []any
+	if f.GroupID != 0 {
+		args = append(args, f.GroupID)
+	}
+	if f.BeforeID != 0 {
+		args = append(args, f.BeforeID)
+	}
+	args = append(args, f.Limit)
+	rows, err := s.r.QueryContext(ctx, listQueries[[2]bool{f.GroupID != 0, f.BeforeID != 0}], args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck // rows.Err is checked below
+	list := []store.RequestSummary{}
+	for rows.Next() {
+		var r store.RequestSummary
+		if err := scanSummary(rows, &r); err != nil {
+			return nil, err
+		}
+		list = append(list, r)
+	}
+	return list, rows.Err()
+}
+
+func scanSummary(sc scanner, r *store.RequestSummary, extra ...any) error {
+	var (
+		received   int64
+		parseError sql.NullString
+		status     sql.NullInt64
+	)
+	dest := append([]any{
+		&r.ID, &r.GroupID, &r.WindowID, &received, &r.PeerAddr,
+		&r.Proto, &r.Method, &r.Target, &r.Host, &r.HeadSize, &r.BodySize, &r.BodySizeExact,
+		&r.BodyStored, &parseError, &status,
+	}, extra...)
+	if err := sc.Scan(dest...); err != nil {
+		return err
+	}
+	r.ReceivedAt = fromMicros(received)
+	r.ParseError = parseError.String
+	r.ResponseStatus = int(status.Int64)
+	return nil
+}
+
+// Drops returns the counts of requests that were not recorded.
+func (s *Store) Drops(ctx context.Context) ([]store.Drop, error) {
+	rows, err := s.r.QueryContext(ctx, `SELECT reason, coalesce(group_id, 0), count, last_at
+		FROM drop_counters ORDER BY reason, group_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck // rows.Err is checked below
+	drops := []store.Drop{}
+	for rows.Next() {
+		var (
+			d      store.Drop
+			reason string
+			at     int64
+		)
+		if err := rows.Scan(&reason, &d.GroupID, &d.Count, &at); err != nil {
+			return nil, err
+		}
+		d.Reason = store.DropReason(reason)
+		d.At = fromMicros(at)
+		drops = append(drops, d)
+	}
+	return drops, rows.Err()
+}

@@ -1,0 +1,862 @@
+// SPDX-FileCopyrightText: The Skopos Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package storetest holds the conformance tests that every implementation
+// of store.Store must pass. An implementation calls Run from its own tests
+// with a factory that opens an empty store.
+package storetest
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Koebes26/skopos/internal/store"
+)
+
+// Factory opens an empty store whose clock is now. The store is closed by
+// the test.
+type Factory func(t *testing.T, now func() time.Time) store.Store
+
+// Clock is a manual clock for tests. It starts at a fixed time with whole
+// microseconds, the precision of the stores.
+type Clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+// NewClock returns a clock at a fixed time.
+func NewClock() *Clock {
+	return &Clock{t: time.Date(2026, 12, 11, 10, 0, 0, 123456000, time.UTC)}
+}
+
+// Now returns the time of the clock.
+func (c *Clock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+// Advance moves the clock forward.
+func (c *Clock) Advance(d time.Duration) time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+	return c.t
+}
+
+type env struct {
+	t     *testing.T
+	s     store.Store
+	clock *Clock
+}
+
+func open(t *testing.T, f Factory) *env {
+	t.Helper()
+	c := NewClock()
+	s := f(t, c.Now)
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+	return &env{t: t, s: s, clock: c}
+}
+
+func (e *env) ctx() context.Context { return e.t.Context() }
+
+// Spec returns a valid group spec for a prefix.
+func Spec(prefix string) store.GroupSpec {
+	return store.GroupSpec{
+		PathPrefix: prefix,
+		Limit:      25,
+		Response:   store.Response{Responder: store.ResponderStatic, Status: 200},
+	}
+}
+
+func (e *env) create(prefix string) store.Group {
+	e.t.Helper()
+	g, err := e.s.CreateGroup(e.ctx(), Spec(prefix))
+	if err != nil {
+		e.t.Fatalf("CreateGroup(%q): %v", prefix, err)
+	}
+	return g
+}
+
+func (e *env) createLimit(prefix string, limit int) store.Group {
+	e.t.Helper()
+	spec := Spec(prefix)
+	spec.Limit = limit
+	g, err := e.s.CreateGroup(e.ctx(), spec)
+	if err != nil {
+		e.t.Fatalf("CreateGroup(%q): %v", prefix, err)
+	}
+	return g
+}
+
+func (e *env) start(id int64) store.Window {
+	e.t.Helper()
+	w, err := e.s.StartGroup(e.ctx(), id)
+	if err != nil {
+		e.t.Fatalf("StartGroup(%d): %v", id, err)
+	}
+	return w
+}
+
+func (e *env) groups() []store.Group {
+	e.t.Helper()
+	gs, err := e.s.Groups(e.ctx())
+	if err != nil {
+		e.t.Fatalf("Groups: %v", err)
+	}
+	return gs
+}
+
+func (e *env) prefixes() []string {
+	e.t.Helper()
+	var ps []string
+	for i, g := range e.groups() {
+		if g.Position != i {
+			e.t.Errorf("group %q at index %d has position %d", g.PathPrefix, i, g.Position)
+		}
+		ps = append(ps, g.PathPrefix)
+	}
+	return ps
+}
+
+func (e *env) window(id int64) store.Window {
+	e.t.Helper()
+	w, err := e.s.Window(e.ctx(), id)
+	if err != nil {
+		e.t.Fatalf("Window(%d): %v", id, err)
+	}
+	return w
+}
+
+func (e *env) write(b store.Batch) []int64 {
+	e.t.Helper()
+	ids, err := e.s.WriteBatch(e.ctx(), b)
+	if err != nil {
+		e.t.Fatalf("WriteBatch: %v", err)
+	}
+	return ids
+}
+
+// Req returns a request for a window with distinct raw bytes.
+func Req(w store.Window, at time.Time, n int) store.Request {
+	head := fmt.Appendf(nil, "GET /r%d HTTP/1.1\r\nHost: example\r\n\r\n", n)
+	return store.Request{
+		RequestSummary: store.RequestSummary{
+			GroupID: w.GroupID, WindowID: w.ID, ReceivedAt: at, PeerAddr: "192.0.2.1:4711",
+			Proto: []byte("HTTP/1.1"), Method: []byte("GET"), Target: fmt.Appendf(nil, "/r%d", n),
+			Host: []byte("example"), HeadSize: int64(len(head)), ResponseStatus: 200, BodySizeExact: true,
+		},
+		Head: head,
+		Body: []byte{},
+	}
+}
+
+func wantErr(t *testing.T, err, want error, what string) {
+	t.Helper()
+	if !errors.Is(err, want) {
+		t.Errorf("%s: error %v, want %v", what, err, want)
+	}
+}
+
+// Run runs every conformance test against stores from f.
+func Run(t *testing.T, f Factory) {
+	t.Helper()
+	tests := []struct {
+		name string
+		fn   func(*env)
+	}{
+		{"CreateGroupOrder", testCreateGroupOrder},
+		{"GroupRoundTrip", testGroupRoundTrip},
+		{"GroupConflictAndInvalid", testGroupConflictAndInvalid},
+		{"UpdateGroup", testUpdateGroup},
+		{"DeleteGroup", testDeleteGroup},
+		{"ReorderGroups", testReorderGroups},
+		{"StartStop", testStartStop},
+		{"StartStopAll", testStartStopAll},
+		{"NotFound", testNotFound},
+		{"WriteAndReadRequest", testWriteAndReadRequest},
+		{"Limit", testLimit},
+		{"StoppedWindowStillStores", testStoppedWindowStillStores},
+		{"DeletedGroupDiscarded", testDeletedGroupDiscarded},
+		{"IDsNotReused", testIDsNotReused},
+		{"Drops", testDrops},
+		{"BatchIsAtomic", testBatchIsAtomic},
+		{"ListRequests", testListRequests},
+		{"ConcurrentBatches", testConcurrentBatches},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) { tc.fn(open(t, f)) })
+	}
+}
+
+func testCreateGroupOrder(e *env) {
+	t := e.t
+	e.create("/a")
+	e.create("/")
+	e.create("/b")
+	e.create("/c")
+	// New groups go above the catch-all group.
+	if got, want := e.prefixes(), []string{"/a", "/b", "/c", "/"}; !slices.Equal(got, want) {
+		t.Fatalf("order = %q, want %q", got, want)
+	}
+}
+
+func testGroupRoundTrip(e *env) {
+	t := e.t
+	spec := store.GroupSpec{
+		PathPrefix: "/hook",
+		Host:       "api.example",
+		Limit:      7,
+		Response: store.Response{
+			Responder: store.ResponderStatic,
+			Status:    202,
+			Headers: []store.Header{
+				{Name: "X-A", Value: "1"}, {Name: "Set-Cookie", Value: "a=1"}, {Name: "Set-Cookie", Value: "b=2"},
+			},
+			Body: []byte("{\"ok\":true}\x00\xff"),
+		},
+	}
+	g, err := e.s.CreateGroup(e.ctx(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.ID == 0 || g.Running() || !g.CreatedAt.Equal(e.clock.Now()) {
+		t.Errorf("created group = %+v", g)
+	}
+	got := e.groups()
+	if len(got) != 1 {
+		t.Fatalf("Groups = %+v", got)
+	}
+	if !specEqual(got[0].GroupSpec, spec) {
+		t.Errorf("stored spec = %+v, want %+v", got[0].GroupSpec, spec)
+	}
+}
+
+func specEqual(a, b store.GroupSpec) bool {
+	return a.PathPrefix == b.PathPrefix && a.Host == b.Host && a.Limit == b.Limit &&
+		a.Response.Responder == b.Response.Responder && a.Response.Status == b.Response.Status &&
+		slices.Equal(a.Response.Headers, b.Response.Headers) && bytes.Equal(a.Response.Body, b.Response.Body)
+}
+
+func testGroupConflictAndInvalid(e *env) {
+	t := e.t
+	e.create("/a")
+	_, err := e.s.CreateGroup(e.ctx(), Spec("/a"))
+	wantErr(t, err, store.ErrConflict, "same prefix and host")
+
+	other := Spec("/a")
+	other.Host = "example"
+	if _, err := e.s.CreateGroup(e.ctx(), other); err != nil {
+		t.Errorf("same prefix, other host: %v", err)
+	}
+
+	for name, mutate := range map[string]func(*store.GroupSpec){
+		"empty prefix":  func(s *store.GroupSpec) { s.PathPrefix = "" },
+		"limit 0":       func(s *store.GroupSpec) { s.Limit = 0 },
+		"limit too big": func(s *store.GroupSpec) { s.Limit = store.MaxLimit + 1 },
+		"status 199":    func(s *store.GroupSpec) { s.Response.Status = 199 },
+		"status 600":    func(s *store.GroupSpec) { s.Response.Status = 600 },
+		"responder":     func(s *store.GroupSpec) { s.Response.Responder = "openapi" },
+		"body too big":  func(s *store.GroupSpec) { s.Response.Body = make([]byte, store.MaxResponseBodyBytes+1) },
+	} {
+		spec := Spec("/x")
+		mutate(&spec)
+		_, err := e.s.CreateGroup(e.ctx(), spec)
+		wantErr(t, err, store.ErrInvalid, name)
+	}
+	if n := len(e.groups()); n != 2 {
+		t.Errorf("%d groups after rejected creates, want 2", n)
+	}
+}
+
+func testUpdateGroup(e *env) {
+	t := e.t
+	a := e.create("/a")
+	e.create("/b")
+	w := e.start(a.ID)
+
+	spec := Spec("/a2")
+	spec.Limit = 3
+	spec.Response.Status = 418
+	g, err := e.s.UpdateGroup(e.ctx(), a.ID, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !specEqual(g.GroupSpec, spec) || g.Position != 0 {
+		t.Errorf("updated = %+v", g)
+	}
+	// The open window keeps the limit it started with.
+	if g.Window == nil || g.Window.ID != w.ID || g.Window.Limit != 25 {
+		t.Errorf("window after update = %+v", g.Window)
+	}
+
+	_, err = e.s.UpdateGroup(e.ctx(), a.ID, Spec("/b"))
+	wantErr(t, err, store.ErrConflict, "update to an existing prefix")
+	bad := Spec("/a")
+	bad.Limit = 0
+	_, err = e.s.UpdateGroup(e.ctx(), a.ID, bad)
+	wantErr(t, err, store.ErrInvalid, "update to an invalid limit")
+}
+
+func testDeleteGroup(e *env) {
+	t := e.t
+	e.create("/a")
+	b := e.create("/b")
+	e.create("/c")
+	w := e.start(b.ID)
+	ids := e.write(store.Batch{
+		Requests: []store.Request{Req(w, e.clock.Now(), 1)},
+		Drops:    []store.Drop{{Reason: store.DropGroupStopped, GroupID: b.ID, Count: 2, At: e.clock.Now()}},
+	})
+
+	if err := e.s.DeleteGroup(e.ctx(), b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := e.prefixes(), []string{"/a", "/c"}; !slices.Equal(got, want) {
+		t.Errorf("order after delete = %q, want %q", got, want)
+	}
+	// Windows, requests and counts go with the group.
+	_, err := e.s.Request(e.ctx(), ids[0])
+	wantErr(t, err, store.ErrNotFound, "request of a deleted group")
+	_, err = e.s.Window(e.ctx(), w.ID)
+	wantErr(t, err, store.ErrNotFound, "window of a deleted group")
+	if drops, err := e.s.Drops(e.ctx()); err != nil || len(drops) != 0 {
+		t.Errorf("Drops = %+v, %v", drops, err)
+	}
+	wantErr(t, e.s.DeleteGroup(e.ctx(), b.ID), store.ErrNotFound, "delete twice")
+	// The freed prefix can be used again.
+	e.create("/b")
+}
+
+func testReorderGroups(e *env) {
+	t := e.t
+	a, b, c := e.create("/a"), e.create("/b"), e.create("/c")
+	if err := e.s.ReorderGroups(e.ctx(), []int64{c.ID, a.ID, b.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := e.prefixes(), []string{"/c", "/a", "/b"}; !slices.Equal(got, want) {
+		t.Fatalf("order = %q, want %q", got, want)
+	}
+	for name, ids := range map[string][]int64{
+		"missing":   {c.ID, a.ID},
+		"duplicate": {c.ID, a.ID, a.ID},
+		"unknown":   {c.ID, a.ID, b.ID, b.ID + 100},
+		"replaced":  {c.ID, a.ID, b.ID + 100},
+		"empty":     nil,
+	} {
+		wantErr(t, e.s.ReorderGroups(e.ctx(), ids), store.ErrConflict, name)
+	}
+	if got, want := e.prefixes(), []string{"/c", "/a", "/b"}; !slices.Equal(got, want) {
+		t.Errorf("order after rejected reorders = %q, want %q", got, want)
+	}
+}
+
+func testStartStop(e *env) {
+	t := e.t
+	g := e.createLimit("/a", 5)
+	w := e.start(g.ID)
+	if !w.Open() || w.GroupID != g.ID || w.Limit != 5 || w.Captured != 0 || !w.StartedAt.Equal(e.clock.Now()) {
+		t.Fatalf("window = %+v", w)
+	}
+	// Starting a running group keeps its window.
+	e.clock.Advance(time.Second)
+	if again := e.start(g.ID); again.ID != w.ID || !again.StartedAt.Equal(w.StartedAt) {
+		t.Errorf("second start = %+v, want window %d", again, w.ID)
+	}
+	if gs := e.groups(); gs[0].Window == nil || gs[0].Window.ID != w.ID {
+		t.Errorf("group window = %+v", gs[0].Window)
+	}
+
+	stopAt := e.clock.Advance(time.Second)
+	if err := e.s.StopGroup(e.ctx(), g.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := e.window(w.ID)
+	if got.Open() || got.StopReason != store.StopManual || !got.StoppedAt.Equal(stopAt) {
+		t.Errorf("stopped window = %+v", got)
+	}
+	if e.groups()[0].Running() {
+		t.Error("group still running")
+	}
+	if err := e.s.StopGroup(e.ctx(), g.ID); err != nil {
+		t.Errorf("stopping a stopped group: %v", err)
+	}
+	if e.window(w.ID).StoppedAt != stopAt {
+		t.Error("second stop changed the window")
+	}
+
+	// A new start opens a new window with the full limit.
+	next := e.start(g.ID)
+	if next.ID == w.ID || next.Captured != 0 || !next.Open() {
+		t.Errorf("restart = %+v", next)
+	}
+}
+
+func testStartStopAll(e *env) {
+	t := e.t
+	a := e.create("/a")
+	e.create("/b")
+	e.create("/c")
+	wa := e.start(a.ID)
+	if err := e.s.StartAll(e.ctx()); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range e.groups() {
+		if !g.Running() {
+			t.Errorf("group %q not running", g.PathPrefix)
+		}
+	}
+	if e.groups()[0].Window.ID != wa.ID {
+		t.Error("start all replaced the window of a running group")
+	}
+	if err := e.s.StopAll(e.ctx()); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range e.groups() {
+		if g.Running() {
+			t.Errorf("group %q still running", g.PathPrefix)
+		}
+	}
+	if w := e.window(wa.ID); w.StopReason != store.StopManual {
+		t.Errorf("window after stop all = %+v", w)
+	}
+}
+
+func testNotFound(e *env) {
+	t := e.t
+	if gs := e.groups(); gs == nil || len(gs) != 0 {
+		t.Errorf("Groups of an empty store = %#v, want an empty list", gs)
+	}
+	if drops, err := e.s.Drops(e.ctx()); err != nil || drops == nil || len(drops) != 0 {
+		t.Errorf("Drops of an empty store = %#v, %v, want an empty list", drops, err)
+	}
+	const missing = 4242
+	_, err := e.s.UpdateGroup(e.ctx(), missing, Spec("/a"))
+	wantErr(t, err, store.ErrNotFound, "UpdateGroup")
+	wantErr(t, e.s.DeleteGroup(e.ctx(), missing), store.ErrNotFound, "DeleteGroup")
+	_, err = e.s.StartGroup(e.ctx(), missing)
+	wantErr(t, err, store.ErrNotFound, "StartGroup")
+	wantErr(t, e.s.StopGroup(e.ctx(), missing), store.ErrNotFound, "StopGroup")
+	_, err = e.s.Request(e.ctx(), missing)
+	wantErr(t, err, store.ErrNotFound, "Request")
+	_, err = e.s.Window(e.ctx(), missing)
+	wantErr(t, err, store.ErrNotFound, "Window")
+}
+
+func testWriteAndReadRequest(e *env) {
+	t := e.t
+	g := e.create("/a")
+	w := e.start(g.ID)
+
+	full := store.Request{
+		RequestSummary: store.RequestSummary{
+			GroupID: g.ID, WindowID: w.ID, ReceivedAt: e.clock.Now(), PeerAddr: "[2001:db8::1]:443",
+			// Hostile bytes stay bytes: NUL, invalid UTF-8, control characters.
+			Proto: []byte("HTTP/1.1"), Method: []byte("G\x00T"), Target: []byte("/a?\xff\xfe=\x1b[31m"),
+			Host:     []byte{},
+			HeadSize: 9000, BodySize: 5000, BodySizeExact: false,
+			ParseError: "bad_header", ResponseStatus: 0,
+		},
+		Head: []byte("G\x00T /a?\xff\xfe=\x1b[31m HTTP/1.1\r\nHost:\r\n\r\n"),
+		Body: []byte("\x00\x01\x02body\xff"),
+	}
+	unreadable := Req(w, e.clock.Now(), 2)
+	unreadable.Proto, unreadable.Method, unreadable.Target, unreadable.Host = nil, nil, nil, nil
+
+	ids := e.write(store.Batch{Requests: []store.Request{full, unreadable}})
+	if len(ids) != 2 || ids[0] == 0 || ids[1] <= ids[0] {
+		t.Fatalf("ids = %v", ids)
+	}
+
+	got, err := e.s.Request(e.ctx(), ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	full.ID = ids[0]
+	full.BodyStored = int64(len(full.Body))
+	requestEqual(t, got, full)
+
+	got, err = e.s.Request(e.ctx(), ids[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Values that could not be read stay distinct from empty values.
+	if got.Proto != nil || got.Method != nil || got.Target != nil || got.Host != nil {
+		t.Errorf("unreadable values = %q %q %q %q, want nil", got.Proto, got.Method, got.Target, got.Host)
+	}
+	if got.Body == nil || len(got.Body) != 0 || got.BodyStored != 0 {
+		t.Errorf("empty body = %q, stored %d", got.Body, got.BodyStored)
+	}
+
+	if w := e.window(w.ID); w.Captured != 2 || !w.Open() {
+		t.Errorf("window after two requests = %+v", w)
+	}
+}
+
+func requestEqual(t *testing.T, got, want store.Request) {
+	t.Helper()
+	g, w := got.RequestSummary, want.RequestSummary
+	if g.ID != w.ID || g.GroupID != w.GroupID || g.WindowID != w.WindowID || !g.ReceivedAt.Equal(w.ReceivedAt) ||
+		g.PeerAddr != w.PeerAddr || g.HeadSize != w.HeadSize || g.BodySize != w.BodySize ||
+		g.BodySizeExact != w.BodySizeExact || g.BodyStored != w.BodyStored || g.ParseError != w.ParseError ||
+		g.ResponseStatus != w.ResponseStatus {
+		t.Errorf("summary = %+v\nwant      %+v", g, w)
+	}
+	for name, pair := range map[string][2][]byte{
+		"proto": {g.Proto, w.Proto}, "method": {g.Method, w.Method}, "target": {g.Target, w.Target},
+		"host": {g.Host, w.Host}, "head": {got.Head, want.Head}, "body": {got.Body, want.Body},
+	} {
+		if !bytes.Equal(pair[0], pair[1]) || (pair[0] == nil) != (pair[1] == nil) {
+			t.Errorf("%s = %q, want %q", name, pair[0], pair[1])
+		}
+	}
+}
+
+func testLimit(e *env) {
+	t := e.t
+	g := e.createLimit("/a", 3)
+	w := e.start(g.ID)
+	t0 := e.clock.Now()
+	var reqs []store.Request
+	for i := range 3 {
+		reqs = append(reqs, Req(w, t0.Add(time.Duration(i)*time.Second), i))
+	}
+	e.write(store.Batch{Requests: reqs[:2]})
+	if got := e.window(w.ID); got.Captured != 2 || !got.Open() {
+		t.Fatalf("window = %+v", got)
+	}
+	e.write(store.Batch{Requests: reqs[2:]})
+	got := e.window(w.ID)
+	// The request that fills the window stops it, at its time of arrival.
+	if got.Captured != 3 || got.StopReason != store.StopLimit || !got.StoppedAt.Equal(reqs[2].ReceivedAt) {
+		t.Fatalf("full window = %+v", got)
+	}
+	if e.groups()[0].Running() {
+		t.Error("group still running after its limit")
+	}
+
+	// A request beyond the limit is counted, not stored.
+	extra := Req(w, t0.Add(time.Minute), 9)
+	ids := e.write(store.Batch{Requests: []store.Request{extra}})
+	if ids[0] != 0 {
+		t.Errorf("request beyond the limit got id %d", ids[0])
+	}
+	if got := e.window(w.ID); got.Captured != 3 {
+		t.Errorf("captured = %d, want 3", got.Captured)
+	}
+	drops, err := e.s.Drops(e.ctx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(drops) != 1 || drops[0].Reason != store.DropLimitReached || drops[0].GroupID != g.ID || drops[0].Count != 1 {
+		t.Errorf("Drops = %+v", drops)
+	}
+	if list := e.list(store.RequestFilter{Limit: 10}); len(list) != 3 {
+		t.Errorf("%d requests stored, want 3", len(list))
+	}
+}
+
+func testStoppedWindowStillStores(e *env) {
+	t := e.t
+	g := e.create("/a")
+	w := e.start(g.ID)
+	// A request that arrived before the stop is answered and must be
+	// stored, even if the batch is written after the stop.
+	r := Req(w, e.clock.Now(), 1)
+	e.clock.Advance(time.Second)
+	if err := e.s.StopGroup(e.ctx(), g.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ids := e.write(store.Batch{Requests: []store.Request{r}}); ids[0] == 0 {
+		t.Error("request of a stopped window was discarded")
+	}
+	if got := e.window(w.ID); got.Captured != 1 || got.StopReason != store.StopManual {
+		t.Errorf("window = %+v", got)
+	}
+}
+
+func testDeletedGroupDiscarded(e *env) {
+	t := e.t
+	a, b := e.create("/a"), e.create("/b")
+	wa, wb := e.start(a.ID), e.start(b.ID)
+	ra, rb := Req(wa, e.clock.Now(), 1), Req(wb, e.clock.Now(), 2)
+	if err := e.s.DeleteGroup(e.ctx(), a.ID); err != nil {
+		t.Fatal(err)
+	}
+	ids := e.write(store.Batch{
+		Requests: []store.Request{ra, rb},
+		Drops: []store.Drop{
+			{Reason: store.DropGroupStopped, GroupID: a.ID, Count: 1, At: e.clock.Now()},
+			{Reason: store.DropGroupStopped, GroupID: b.ID, Count: 1, At: e.clock.Now()},
+		},
+	})
+	if ids[0] != 0 || ids[1] == 0 {
+		t.Errorf("ids = %v, want the first discarded", ids)
+	}
+	drops, err := e.s.Drops(e.ctx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(drops) != 1 || drops[0].GroupID != b.ID {
+		t.Errorf("Drops = %+v, want only group %d", drops, b.ID)
+	}
+
+	// A request whose window belongs to another group is refused as well.
+	mixed := Req(wb, e.clock.Now(), 3)
+	mixed.GroupID = a.ID
+	if ids := e.write(store.Batch{Requests: []store.Request{mixed}}); ids[0] != 0 {
+		t.Error("request with a window of another group was stored")
+	}
+}
+
+func testIDsNotReused(e *env) {
+	t := e.t
+	a := e.create("/a")
+	ids := e.write(store.Batch{Requests: []store.Request{Req(e.start(a.ID), e.clock.Now(), 1)}})
+	if err := e.s.DeleteGroup(e.ctx(), a.ID); err != nil {
+		t.Fatal(err)
+	}
+	b := e.create("/b")
+	next := e.write(store.Batch{Requests: []store.Request{Req(e.start(b.ID), e.clock.Now(), 2)}})
+	if next[0] <= ids[0] {
+		t.Errorf("new request got id %d after deleted id %d", next[0], ids[0])
+	}
+}
+
+func testDrops(e *env) {
+	t := e.t
+	g := e.create("/a")
+	t0 := e.clock.Now()
+	t1 := t0.Add(time.Minute)
+	e.write(store.Batch{Drops: []store.Drop{
+		{Reason: store.DropNoGroup, Count: 2, At: t0},
+		{Reason: store.DropGroupStopped, GroupID: g.ID, Count: 1, At: t0},
+		{Reason: store.DropQueueFull, GroupID: g.ID, Count: 4, At: t0},
+		{Reason: store.DropStorageFull, Count: 1, At: t0},
+	}})
+	e.write(store.Batch{Drops: []store.Drop{
+		{Reason: store.DropNoGroup, Count: 3, At: t1},
+		{Reason: store.DropGroupStopped, GroupID: g.ID, Count: 1, At: t0.Add(-time.Hour)},
+	}})
+	drops, err := e.s.Drops(e.ctx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[store.DropReason]store.Drop{
+		store.DropNoGroup:      {Reason: store.DropNoGroup, Count: 5, At: t1},
+		store.DropGroupStopped: {Reason: store.DropGroupStopped, GroupID: g.ID, Count: 2, At: t0},
+		store.DropQueueFull:    {Reason: store.DropQueueFull, GroupID: g.ID, Count: 4, At: t0},
+		store.DropStorageFull:  {Reason: store.DropStorageFull, Count: 1, At: t0},
+	}
+	if len(drops) != len(want) {
+		t.Fatalf("Drops = %+v", drops)
+	}
+	for _, d := range drops {
+		w := want[d.Reason]
+		if d.GroupID != w.GroupID || d.Count != w.Count || !d.At.Equal(w.At) {
+			t.Errorf("drop %s = %+v, want %+v", d.Reason, d, w)
+		}
+	}
+
+	for name, d := range map[string]store.Drop{
+		"unknown reason":        {Reason: "other", Count: 1, At: t0},
+		"stopped without group": {Reason: store.DropGroupStopped, Count: 1, At: t0},
+		"limit without group":   {Reason: store.DropLimitReached, Count: 1, At: t0},
+		"no group with group":   {Reason: store.DropNoGroup, GroupID: g.ID, Count: 1, At: t0},
+		"zero count":            {Reason: store.DropNoGroup, At: t0},
+		"negative count":        {Reason: store.DropNoGroup, Count: -1, At: t0},
+		"without time":          {Reason: store.DropNoGroup, Count: 1},
+		"negative group":        {Reason: store.DropQueueFull, GroupID: -1, Count: 1, At: t0},
+	} {
+		_, err := e.s.WriteBatch(e.ctx(), store.Batch{Drops: []store.Drop{d}})
+		wantErr(t, err, store.ErrInvalid, name)
+	}
+}
+
+func testBatchIsAtomic(e *env) {
+	t := e.t
+	g := e.create("/a")
+	w := e.start(g.ID)
+	good := Req(w, e.clock.Now(), 1)
+	for name, mutate := range map[string]func(*store.Request){
+		"head larger than its size": func(r *store.Request) { r.HeadSize = int64(len(r.Head)) - 1 },
+		"body larger than its size": func(r *store.Request) { r.Body = []byte("abc"); r.BodySize = 2 },
+		"no window":                 func(r *store.Request) { r.WindowID = 0 },
+		"no time":                   func(r *store.Request) { r.ReceivedAt = time.Time{} },
+		"no peer":                   func(r *store.Request) { r.PeerAddr = "" },
+		"status":                    func(r *store.Request) { r.ResponseStatus = 99 },
+	} {
+		bad := Req(w, e.clock.Now(), 2)
+		mutate(&bad)
+		_, err := e.s.WriteBatch(e.ctx(), store.Batch{
+			Requests: []store.Request{good, bad},
+			Drops:    []store.Drop{{Reason: store.DropNoGroup, Count: 1, At: e.clock.Now()}},
+		})
+		wantErr(t, err, store.ErrInvalid, name)
+	}
+	if list := e.list(store.RequestFilter{Limit: 10}); len(list) != 0 {
+		t.Errorf("%d requests stored from rejected batches", len(list))
+	}
+	if got := e.window(w.ID); got.Captured != 0 {
+		t.Errorf("captured = %d after rejected batches", got.Captured)
+	}
+	if drops, _ := e.s.Drops(e.ctx()); len(drops) != 0 {
+		t.Errorf("Drops = %+v after rejected batches", drops)
+	}
+}
+
+func (e *env) list(f store.RequestFilter) []store.RequestSummary {
+	e.t.Helper()
+	list, err := e.s.Requests(e.ctx(), f)
+	if err != nil {
+		e.t.Fatalf("Requests(%+v): %v", f, err)
+	}
+	return list
+}
+
+func testListRequests(e *env) {
+	t := e.t
+	a, b := e.create("/a"), e.create("/b")
+	wa, wb := e.start(a.ID), e.start(b.ID)
+	var reqs []store.Request
+	for i := range 6 {
+		w := wa
+		if i%2 == 1 {
+			w = wb
+		}
+		reqs = append(reqs, Req(w, e.clock.Advance(time.Second), i))
+	}
+	ids := e.write(store.Batch{Requests: reqs})
+
+	idsOf := func(list []store.RequestSummary) []int64 {
+		var out []int64
+		for _, r := range list {
+			out = append(out, r.ID)
+		}
+		return out
+	}
+	all := e.list(store.RequestFilter{Limit: 100})
+	if got, want := idsOf(all), []int64{ids[5], ids[4], ids[3], ids[2], ids[1], ids[0]}; !slices.Equal(got, want) {
+		t.Errorf("all = %v, want %v", got, want)
+	}
+	if !bytes.Equal(all[0].Target, reqs[5].Target) || all[0].HeadSize != reqs[5].HeadSize {
+		t.Errorf("summary = %+v", all[0])
+	}
+	if got, want := idsOf(e.list(store.RequestFilter{GroupID: a.ID, Limit: 100})), []int64{ids[4], ids[2], ids[0]}; !slices.Equal(got, want) {
+		t.Errorf("group a = %v, want %v", got, want)
+	}
+	page := e.list(store.RequestFilter{Limit: 2})
+	if got, want := idsOf(page), []int64{ids[5], ids[4]}; !slices.Equal(got, want) {
+		t.Errorf("first page = %v, want %v", got, want)
+	}
+	next := e.list(store.RequestFilter{Limit: 2, BeforeID: page[1].ID})
+	if got, want := idsOf(next), []int64{ids[3], ids[2]}; !slices.Equal(got, want) {
+		t.Errorf("second page = %v, want %v", got, want)
+	}
+	if got, want := idsOf(e.list(store.RequestFilter{GroupID: b.ID, BeforeID: ids[5], Limit: 1})), []int64{ids[3]}; !slices.Equal(got, want) {
+		t.Errorf("group b after %d = %v, want %v", ids[5], got, want)
+	}
+	if empty := e.list(store.RequestFilter{GroupID: 999, Limit: 5}); empty == nil || len(empty) != 0 {
+		t.Errorf("unknown group = %#v, want an empty list", empty)
+	}
+
+	for name, f := range map[string]store.RequestFilter{
+		"limit 0":         {},
+		"limit too big":   {Limit: store.MaxListRequests + 1},
+		"negative group":  {GroupID: -1, Limit: 1},
+		"negative before": {BeforeID: -1, Limit: 1},
+	} {
+		_, err := e.s.Requests(e.ctx(), f)
+		wantErr(t, err, store.ErrInvalid, name)
+	}
+}
+
+// testConcurrentBatches writes from several goroutines into windows that
+// fill up, while groups are started and stopped. The counts must add up:
+// every request is either stored or counted as beyond the limit.
+func testConcurrentBatches(e *env) {
+	t := e.t
+	const (
+		groups = 3
+		// Fewer places than requests, so that some go beyond the limit.
+		limit     = 30
+		writers   = 4
+		batches   = 10
+		batchSize = 3
+	)
+	var windows []store.Window
+	for i := range groups {
+		g := e.createLimit(fmt.Sprintf("/g%d", i), limit)
+		windows = append(windows, e.start(g.ID))
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, writers+1)
+	for wr := range writers {
+		wg.Go(func() {
+			for n := range batches {
+				var b store.Batch
+				for k := range batchSize {
+					w := windows[(wr+n+k)%groups]
+					b.Requests = append(b.Requests, Req(w, e.clock.Now(), wr*1000+n*10+k))
+				}
+				if _, err := e.s.WriteBatch(e.ctx(), b); err != nil {
+					errs <- err
+					return
+				}
+			}
+		})
+	}
+	wg.Go(func() {
+		for range batches {
+			if _, err := e.s.Groups(e.ctx()); err != nil {
+				errs <- err
+				return
+			}
+			if err := e.s.StopAll(e.ctx()); err != nil {
+				errs <- err
+				return
+			}
+		}
+	})
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	total := writers * batches * batchSize
+	stored := len(e.list(store.RequestFilter{Limit: store.MaxListRequests}))
+	var captured int
+	for _, w := range windows {
+		got := e.window(w.ID)
+		if got.Captured > limit {
+			t.Errorf("window %d captured %d, limit %d", w.ID, got.Captured, limit)
+		}
+		captured += got.Captured
+	}
+	var dropped int64
+	drops, err := e.s.Drops(e.ctx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range drops {
+		dropped += d.Count
+	}
+	if dropped == 0 || stored != groups*limit {
+		t.Errorf("stored %d with %d dropped; the test must fill every window", stored, dropped)
+	}
+	if stored != captured || int64(stored)+dropped != int64(total) {
+		t.Errorf("stored %d, captured %d, dropped %d, total %d", stored, captured, dropped, total)
+	}
+}

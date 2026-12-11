@@ -18,6 +18,7 @@ import (
 	"github.com/Koebes26/skopos/internal/capture"
 	"github.com/Koebes26/skopos/internal/config"
 	"github.com/Koebes26/skopos/internal/httpx"
+	"github.com/Koebes26/skopos/internal/store/sqlite"
 	"github.com/Koebes26/skopos/internal/ui"
 )
 
@@ -49,10 +50,24 @@ type listener struct {
 	ln     net.Listener
 }
 
-// Run opens a listener for each role in cfg and serves until ctx ends or a
-// listener fails. On the way out it stops accepting connections and lets
-// running requests finish for at most cfg.ShutdownTimeout.
-func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Ready) error {
+// Run opens the store, then a listener for each role in cfg, and serves until
+// ctx ends or a listener fails. On the way out it stops accepting
+// connections, lets running requests finish for at most cfg.ShutdownTimeout
+// and closes the store.
+func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Ready) (err error) {
+	// The store comes first: a database that cannot be opened or migrated
+	// stops the process before it accepts a single request.
+	st, err := sqlite.Open(ctx, sqlite.Options{Dir: cfg.DataDir, Logger: logger})
+	if err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	defer func() {
+		if cerr := st.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("store: close: %w", cerr))
+		}
+	}()
+	logger.LogAttrs(ctx, slog.LevelInfo, "store opened", slog.String("dir", cfg.DataDir))
+
 	var servers []listener
 	if cfg.Has(config.RoleCapture) {
 		s := httpx.NewServer(capture.Handler(), httpx.Limits{

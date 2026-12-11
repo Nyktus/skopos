@@ -1,0 +1,326 @@
+// SPDX-FileCopyrightText: The Skopos Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package sqlite
+
+import (
+	"bytes"
+	"database/sql"
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Koebes26/skopos/internal/store/migrate"
+	"github.com/Koebes26/skopos/internal/store/storetest"
+)
+
+func TestConformance(t *testing.T) {
+	storetest.Run(t, func(t *testing.T, now func() time.Time) store.Store {
+		t.Helper()
+		s, err := Open(t.Context(), Options{Dir: t.TempDir(), Now: now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	})
+}
+
+func openDir(t *testing.T, dir string) *Store {
+	t.Helper()
+	s, err := Open(t.Context(), Options{Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestMigrateFreshAndReopen(t *testing.T) {
+	dir := t.TempDir()
+	s := openDir(t, dir)
+	g, err := s.CreateGroup(t.Context(), storetest.Spec("/a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s = openDir(t, dir)
+	defer s.Close() //nolint:errcheck // test cleanup
+	var n int
+	if err := s.r.QueryRowContext(t.Context(), "SELECT count(*) FROM schema_migrations").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("%d migrations recorded after reopening, want 1", n)
+	}
+	gs, err := s.Groups(t.Context())
+	if err != nil || len(gs) != 1 || gs[0].ID != g.ID {
+		t.Errorf("groups after reopening = %+v, %v", gs, err)
+	}
+}
+
+// tamper changes the recorded migrations of the database in dir.
+func tamper(t *testing.T, dir, stmt string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(dir, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close() //nolint:errcheck // test cleanup
+	if _, err := db.ExecContext(t.Context(), stmt); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRefusesForeignSchema(t *testing.T) {
+	for name, tc := range map[string]struct {
+		stmt string
+		want error
+	}{
+		"changed migration": {"UPDATE schema_migrations SET checksum = x'00' WHERE version = 1", migrate.ErrChanged},
+		"newer schema":      {"INSERT INTO schema_migrations VALUES (2, x'00', 0)", migrate.ErrNewer},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := openDir(t, dir).Close(); err != nil {
+				t.Fatal(err)
+			}
+			tamper(t, dir, tc.stmt)
+			s, err := Open(t.Context(), Options{Dir: dir})
+			if err == nil {
+				_ = s.Close()
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Open = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestPermissions checks that the database, its write-ahead log and its
+// index are readable by the owner only, whatever the umask.
+func TestPermissions(t *testing.T) {
+	old := syscall.Umask(0)
+	t.Cleanup(func() { syscall.Umask(old) })
+
+	dir := filepath.Join(t.TempDir(), "data", "nested")
+	s := openDir(t, dir)
+	defer s.Close() //nolint:errcheck // test cleanup
+	if _, err := s.CreateGroup(t.Context(), storetest.Spec("/a")); err != nil {
+		t.Fatal(err)
+	}
+	// A read keeps the write-ahead log and its index open.
+	if _, err := s.Groups(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o700 {
+		t.Errorf("data directory mode %v, want 0700", perm)
+	}
+	for _, name := range []string{FileName, FileName + "-wal", FileName + "-shm"} {
+		fi, err := os.Stat(filepath.Join(dir, name))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if perm := fi.Mode().Perm(); perm != 0o600 {
+			t.Errorf("%s mode %v, want 0600", name, perm)
+		}
+	}
+}
+
+func TestWarnsAboutOpenDirectory(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil { //nolint:gosec // G302: the test needs a directory others can read
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	s, err := Open(t.Context(), Options{Dir: dir, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close() //nolint:errcheck // test cleanup
+	if !strings.Contains(logs.String(), "data directory is accessible to other users") {
+		t.Errorf("no warning in %q", logs.String())
+	}
+	// The directory may be a mount point; Skopos leaves it alone.
+	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Errorf("directory changed: %v, %v", fi.Mode(), err)
+	}
+}
+
+func TestConnectionSettings(t *testing.T) {
+	s := openDir(t, t.TempDir())
+	defer s.Close() //nolint:errcheck // test cleanup
+	for _, db := range []struct {
+		name string
+		db   *sql.DB
+		want map[string]string
+	}{
+		{"writer", s.w, map[string]string{
+			"journal_mode": "wal", "foreign_keys": "1", "synchronous": "1", "temp_store": "2",
+			"trusted_schema": "0", "busy_timeout": "5000", "query_only": "0",
+		}},
+		{"reader", s.r, map[string]string{
+			"journal_mode": "wal", "foreign_keys": "1", "synchronous": "1", "temp_store": "2",
+			"trusted_schema": "0", "busy_timeout": "5000", "query_only": "1",
+		}},
+	} {
+		for pragma, want := range db.want {
+			var got string
+			if err := db.db.QueryRowContext(t.Context(), "PRAGMA "+pragma).Scan(&got); err != nil {
+				t.Fatalf("%s: PRAGMA %s: %v", db.name, pragma, err)
+			}
+			if got != want {
+				t.Errorf("%s: %s = %s, want %s", db.name, pragma, got, want)
+			}
+		}
+	}
+	if _, err := s.r.ExecContext(t.Context(), "DELETE FROM groups"); err == nil {
+		t.Error("the reader pool can write")
+	}
+}
+
+// TestDirectoryNames checks that characters with a meaning in a URI stay
+// part of the path and cannot add parameters.
+func TestDirectoryNames(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "a?_query_only=0&mode=ro#x %41")
+	s := openDir(t, dir)
+	defer s.Close() //nolint:errcheck // test cleanup
+	if _, err := s.CreateGroup(t.Context(), storetest.Spec("/a")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, FileName)); err != nil {
+		t.Errorf("database not in the named directory: %v", err)
+	}
+}
+
+func TestRejectsBadDirectory(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	notDB := t.TempDir()
+	if err := os.WriteFile(filepath.Join(notDB, FileName), []byte("not a database, but long enough to look like one"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, dir := range map[string]string{
+		"relative":       "data",
+		"a file":         file,
+		"not a database": notDB,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, err := Open(t.Context(), Options{Dir: dir})
+			if err == nil {
+				_ = s.Close()
+				t.Fatal("Open succeeded")
+			}
+		})
+	}
+}
+
+func TestCheckJournalMode(t *testing.T) {
+	if err := checkJournalMode("wal"); err != nil {
+		t.Errorf("wal: %v", err)
+	}
+	for _, mode := range []string{"delete", "truncate", "memory", "off", ""} {
+		if checkJournalMode(mode) == nil {
+			t.Errorf("%q accepted", mode)
+		}
+	}
+}
+
+// TestCheckRequest covers the checks before a batch is written. The schema
+// has its own checks for some of them; each layer is tested on its own.
+func TestCheckRequest(t *testing.T) {
+	w := store.Window{ID: 1, GroupID: 1}
+	at := time.Unix(1, 0)
+	if err := checkRequest(new(storetest.Req(w, at, 1))); err != nil {
+		t.Fatalf("valid request: %v", err)
+	}
+	for name, mutate := range map[string]func(*store.Request){
+		"no group":                  func(r *store.Request) { r.GroupID = 0 },
+		"no window":                 func(r *store.Request) { r.WindowID = 0 },
+		"no time":                   func(r *store.Request) { r.ReceivedAt = time.Time{} },
+		"no peer":                   func(r *store.Request) { r.PeerAddr = "" },
+		"head larger than its size": func(r *store.Request) { r.HeadSize = int64(len(r.Head)) - 1 },
+		"body larger than its size": func(r *store.Request) { r.Body = []byte("abc"); r.BodySize = 2 },
+		"long parse error":          func(r *store.Request) { r.ParseError = strings.Repeat("x", 65) },
+		"status 99":                 func(r *store.Request) { r.ResponseStatus = 99 },
+		"status 600":                func(r *store.Request) { r.ResponseStatus = 600 },
+	} {
+		r := storetest.Req(w, at, 1)
+		mutate(&r)
+		if err := checkRequest(&r); !errors.Is(err, store.ErrInvalid) {
+			t.Errorf("%s: %v, want ErrInvalid", name, err)
+		}
+	}
+}
+
+// TestSchemaConstraints writes past the store's own checks, so that the
+// constraints of the schema are tested on their own.
+func TestSchemaConstraints(t *testing.T) {
+	s := openDir(t, t.TempDir())
+	defer s.Close() //nolint:errcheck // test cleanup
+	ctx := t.Context()
+	g, err := s.CreateGroup(ctx, storetest.Spec("/a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := s.StartGroup(ctx, g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertRequest := `INSERT INTO requests (group_id, window_id, received_at, peer_addr, head, head_size,
+		body_size, body_size_exact, body_stored, parse_error, response_status) VALUES (?, ?, 1, 'p', ?, ?, ?, 1, ?, ?, ?)`
+	for name, tc := range map[string]struct {
+		stmt string
+		args []any
+	}{
+		"captured over limit":     {"UPDATE capture_windows SET captured = capture_limit + 1 WHERE id = ?", []any{w.ID}},
+		"negative captured":       {"UPDATE capture_windows SET captured = -1 WHERE id = ?", []any{w.ID}},
+		"second open window":      {"INSERT INTO capture_windows (group_id, started_at, capture_limit) VALUES (?, 1, 5)", []any{g.ID}},
+		"reason without stop":     {"UPDATE capture_windows SET stop_reason = 'manual' WHERE id = ?", []any{w.ID}},
+		"stop without reason":     {"UPDATE capture_windows SET stopped_at = 1 WHERE id = ?", []any{w.ID}},
+		"unknown stop reason":     {"UPDATE capture_windows SET stopped_at = 1, stop_reason = 'other' WHERE id = ?", []any{w.ID}},
+		"window limit 0":          {"INSERT INTO capture_windows (group_id, started_at, stopped_at, stop_reason, capture_limit) VALUES (?, 1, 2, 'manual', 0)", []any{g.ID}},
+		"group limit 0":           {"UPDATE groups SET capture_limit = 0", nil},
+		"group limit over max":    {"UPDATE groups SET capture_limit = 10001", nil},
+		"negative position":       {"UPDATE groups SET position = -1", nil},
+		"empty prefix":            {"UPDATE groups SET path_prefix = ''", nil},
+		"status 199":              {"UPDATE groups SET response_status = 199", nil},
+		"unknown responder":       {"UPDATE groups SET responder = 'openapi'", nil},
+		"response body too large": {"UPDATE groups SET response_body = zeroblob(65537)", nil},
+		"text in a blob column":   {"UPDATE groups SET response_body = 'text'", nil},
+		"head larger than size":   {insertRequest, []any{g.ID, w.ID, []byte("abc"), 2, 0, 0, nil, nil}},
+		"stored more than size":   {insertRequest, []any{g.ID, w.ID, []byte("a"), 1, 1, 2, nil, nil}},
+		"empty parse error":       {insertRequest, []any{g.ID, w.ID, []byte("a"), 1, 0, 0, "", nil}},
+		"response status 99":      {insertRequest, []any{g.ID, w.ID, []byte("a"), 1, 0, 0, nil, 99}},
+		"window of other group":   {insertRequest, []any{g.ID + 1, w.ID, []byte("a"), 1, 0, 0, nil, nil}},
+		"drop without group":      {"INSERT INTO drop_counters VALUES ('group_stopped', NULL, 1, 1)", nil},
+		"no group with group":     {"INSERT INTO drop_counters VALUES ('no_group', ?, 1, 1)", []any{g.ID}},
+		"drop count 0":            {"INSERT INTO drop_counters VALUES ('no_group', NULL, 0, 1)", nil},
+		"unknown drop reason":     {"INSERT INTO drop_counters VALUES ('other', NULL, 1, 1)", nil},
+	} {
+		if _, err := s.w.ExecContext(ctx, tc.stmt, tc.args...); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if _, err := s.w.ExecContext(ctx, "INSERT INTO drop_counters VALUES ('no_group', NULL, 1, 1)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.ExecContext(ctx, "INSERT INTO drop_counters VALUES ('no_group', NULL, 1, 1)"); err == nil {
+		t.Error("second count for the same reason without group: accepted")
+	}
+}

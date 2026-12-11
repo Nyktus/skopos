@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -28,6 +30,7 @@ func testConfig(t *testing.T, env ...string) *config.Config {
 	// need it to get free ports.
 	cfg.Capture.Addr = "127.0.0.1:0"
 	cfg.UI.Addr = "127.0.0.1:0"
+	cfg.DataDir = t.TempDir()
 	return cfg
 }
 
@@ -195,5 +198,24 @@ func TestRunFailsOnPortConflict(t *testing.T) {
 	}
 	if ready {
 		t.Error("a listener served although another one could not open")
+	}
+}
+
+func TestRunFailsWithoutStore(t *testing.T) {
+	cfg := testConfig(t)
+	// A file where the data directory should be.
+	cfg.DataDir = filepath.Join(cfg.DataDir, "file")
+	if err := os.WriteFile(cfg.DataDir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ready := false
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err := Run(ctx, cfg, slog.New(slog.DiscardHandler), func(config.Role, net.Addr) { ready = true })
+	if err == nil || !strings.Contains(err.Error(), "store") {
+		t.Fatalf("Run = %v, want a store error", err)
+	}
+	if ready {
+		t.Error("a listener served although the store could not open")
 	}
 }

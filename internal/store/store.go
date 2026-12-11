@@ -1,0 +1,274 @@
+// SPDX-FileCopyrightText: The Skopos Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package store defines what Skopos keeps: groups, their capture windows,
+// captured requests and the counts of requests it did not record. The
+// interface follows the use cases of the capture and UI roles instead of
+// offering generic access to tables, so that every implementation enforces
+// the same rules. The conformance tests in package storetest define the
+// expected behavior.
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// Errors that callers can test for with errors.Is.
+var (
+	// ErrNotFound means that the group or request does not exist.
+	ErrNotFound = errors.New("not found")
+	// ErrConflict means that the change collides with the existing state,
+	// such as a second group for the same host and path prefix, or an
+	// order that does not name every group exactly once.
+	ErrConflict = errors.New("conflict")
+	// ErrInvalid means that a value is outside the range the store
+	// accepts. Package group checks values before they reach the store;
+	// this is the last line of defense.
+	ErrInvalid = errors.New("invalid value")
+)
+
+// Limits that the store enforces.
+const (
+	MinLimit             = 1
+	MaxLimit             = 10000
+	MaxResponseBodyBytes = 64 << 10
+	MaxListRequests      = 1000
+)
+
+// Responder selects how a group answers the requests it records.
+type Responder string
+
+// The responders that exist.
+const (
+	// ResponderStatic sends the same status, headers and body every time.
+	ResponderStatic Responder = "static"
+)
+
+// Header is one header field of a configured response. A slice of them
+// keeps order and duplicates.
+type Header struct {
+	Name  string
+	Value string
+}
+
+// Response is the answer of a group to every request it records.
+type Response struct {
+	Responder Responder
+	Status    int
+	Headers   []Header
+	Body      []byte
+}
+
+// GroupSpec holds the settings of a group that an analyst chooses.
+type GroupSpec struct {
+	// PathPrefix is the checked and normalized path prefix.
+	PathPrefix string
+	// Host is the checked host name in lower case without a default port,
+	// or empty for any host.
+	Host     string
+	Limit    int
+	Response Response
+}
+
+// Group is a group with its place in the order and its open capture window.
+type Group struct {
+	ID int64
+	GroupSpec
+	// Position is the place in the order, starting at 0. The first group
+	// in the order that matches takes the request.
+	Position  int
+	CreatedAt time.Time
+	// Window is the open capture window, or nil when the group is stopped.
+	Window *Window
+}
+
+// Running reports whether the group records requests.
+func (g *Group) Running() bool {
+	return g.Window != nil
+}
+
+// StopReason says why a capture window ended.
+type StopReason string
+
+// The reasons a capture window ends.
+const (
+	StopManual StopReason = "manual"
+	StopLimit  StopReason = "limit"
+)
+
+// Window is a capture window: the period from starting a group to its stop.
+type Window struct {
+	ID        int64
+	GroupID   int64
+	StartedAt time.Time
+	// StoppedAt and StopReason are zero while the window is open.
+	StoppedAt  time.Time
+	StopReason StopReason
+	// Limit is the limit of the group when the window started. A changed
+	// limit applies from the next window on.
+	Limit    int
+	Captured int
+}
+
+// Open reports whether the window still records requests.
+func (w *Window) Open() bool {
+	return w.StopReason == ""
+}
+
+// RequestSummary holds what a list of captured requests shows. Values that
+// come from the request are bytes as received; nil means that Skopos could
+// not read the value, which differs from an empty value.
+type RequestSummary struct {
+	ID         int64
+	GroupID    int64
+	WindowID   int64
+	ReceivedAt time.Time
+	// PeerAddr is the address of the direct peer, formatted by Skopos.
+	PeerAddr string
+	Proto    []byte
+	Method   []byte
+	Target   []byte
+	Host     []byte
+	// HeadSize is the real size of the request line and headers.
+	HeadSize int64
+	// BodySize is the real size of the body or, if BodySizeExact is false,
+	// a lower bound.
+	BodySize      int64
+	BodySizeExact bool
+	// BodyStored is the number of body bytes that were kept. The body was
+	// truncated when it is smaller than BodySize.
+	BodyStored int64
+	// ParseError is a code set by Skopos when the request did not parse,
+	// empty otherwise. It never contains captured data.
+	ParseError string
+	// ResponseStatus is the status Skopos answered with, or 0 if it closed
+	// the connection without an answer.
+	ResponseStatus int
+}
+
+// Request is a captured request with its raw bytes. Structure such as the
+// header list, query parameters and cookies is derived from Head when it is
+// read, so that it never disagrees with the raw bytes.
+type Request struct {
+	RequestSummary
+	// Head is the request line and headers as received, at most as many
+	// bytes as the limit allowed.
+	Head []byte
+	Body []byte
+}
+
+// DropReason says why a request was not recorded.
+type DropReason string
+
+// The reasons a request is not recorded.
+const (
+	// DropQueueFull: the queue to the store was full.
+	DropQueueFull DropReason = "queue_full"
+	// DropStorageFull: the stored bytes reached their limit.
+	DropStorageFull DropReason = "storage_full"
+	// DropGroupStopped: the matching group was stopped.
+	DropGroupStopped DropReason = "group_stopped"
+	// DropLimitReached: the capture window of the matching group was full.
+	DropLimitReached DropReason = "limit_reached"
+	// DropNoGroup: no group matched.
+	DropNoGroup DropReason = "no_group"
+)
+
+// Drop counts requests that were not recorded for one reason and group
+// since the last batch.
+type Drop struct {
+	Reason DropReason
+	// GroupID is 0 when the request matched no group.
+	GroupID int64
+	Count   int64
+	// At is when the last of these requests arrived.
+	At time.Time
+}
+
+// Batch is what the capture role writes in one transaction.
+type Batch struct {
+	Requests []Request
+	Drops    []Drop
+}
+
+// RequestFilter selects captured requests for a list.
+type RequestFilter struct {
+	// GroupID restricts the list to one group; 0 lists all groups.
+	GroupID int64
+	// BeforeID continues a list after its last entry; 0 starts with the
+	// newest request.
+	BeforeID int64
+	// Limit is the maximum number of entries, at most MaxListRequests.
+	Limit int
+}
+
+// Store keeps the state of Skopos. All methods are safe for concurrent use.
+type Store interface {
+	// CreateGroup adds a stopped group. It goes to the end of the order,
+	// but above the first group on "/", which catches the rest.
+	CreateGroup(ctx context.Context, spec GroupSpec) (Group, error)
+	// UpdateGroup changes the settings of a group. An open window keeps
+	// the limit it started with.
+	UpdateGroup(ctx context.Context, id int64, spec GroupSpec) (Group, error)
+	// DeleteGroup removes a group with its windows, requests and counts.
+	DeleteGroup(ctx context.Context, id int64) error
+	// Groups lists all groups in their order.
+	Groups(ctx context.Context) ([]Group, error)
+	// ReorderGroups puts the groups in the order of ids, which must name
+	// every group exactly once.
+	ReorderGroups(ctx context.Context, ids []int64) error
+
+	// StartGroup opens a capture window with the full limit. A group that
+	// is already running keeps its window.
+	StartGroup(ctx context.Context, id int64) (Window, error)
+	// StopGroup closes the open window of a group. Stopping a stopped
+	// group changes nothing.
+	StopGroup(ctx context.Context, id int64) error
+	// StartAll and StopAll do the same for every group, in one
+	// transaction.
+	StartAll(ctx context.Context) error
+	StopAll(ctx context.Context) error
+
+	// WriteBatch stores captured requests and counts of dropped ones in
+	// one transaction. It counts each request in its window and closes a
+	// window that reaches its limit. Requests and counts of a group that
+	// was deleted in the meantime are discarded. It returns the ID of
+	// each request in the order of the batch, 0 for a discarded one.
+	WriteBatch(ctx context.Context, b Batch) ([]int64, error)
+
+	// Request returns a captured request with its raw bytes.
+	Request(ctx context.Context, id int64) (Request, error)
+	// Requests lists captured requests, newest first, without raw bytes.
+	Requests(ctx context.Context, f RequestFilter) ([]RequestSummary, error)
+	// Window returns a capture window.
+	Window(ctx context.Context, id int64) (Window, error)
+	// Drops returns the counts of requests that were not recorded.
+	Drops(ctx context.Context) ([]Drop, error)
+
+	// Close releases the store. Calls after Close fail.
+	Close() error
+}
+
+// Check reports values outside the ranges the store accepts, wrapped in
+// ErrInvalid. The rules of paths, hosts and response headers belong to
+// package group.
+func (s GroupSpec) Check() error {
+	switch {
+	case s.PathPrefix == "" || len(s.PathPrefix) > 1024:
+		return fmt.Errorf("%w: path prefix must have 1 to 1024 bytes", ErrInvalid)
+	case len(s.Host) > 260:
+		return fmt.Errorf("%w: host must not be longer than 260 bytes", ErrInvalid)
+	case s.Limit < MinLimit || s.Limit > MaxLimit:
+		return fmt.Errorf("%w: limit must be from %d to %d", ErrInvalid, MinLimit, MaxLimit)
+	case s.Response.Responder != ResponderStatic:
+		return fmt.Errorf("%w: unknown responder %q", ErrInvalid, s.Response.Responder)
+	case s.Response.Status < 200 || s.Response.Status > 599:
+		return fmt.Errorf("%w: response status must be from 200 to 599", ErrInvalid)
+	case len(s.Response.Body) > MaxResponseBodyBytes:
+		return fmt.Errorf("%w: response body must not be longer than %d bytes", ErrInvalid, MaxResponseBodyBytes)
+	}
+	return nil
+}
