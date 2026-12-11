@@ -154,7 +154,7 @@ func Req(w store.Window, at time.Time, n int) store.Request {
 		RequestSummary: store.RequestSummary{
 			GroupID: w.GroupID, WindowID: w.ID, ReceivedAt: at, PeerAddr: "192.0.2.1:4711",
 			Proto: []byte("HTTP/1.1"), Method: []byte("GET"), Target: fmt.Appendf(nil, "/r%d", n),
-			Host: []byte("example"), HeadSize: int64(len(head)), ResponseStatus: 200, BodySizeExact: true,
+			Path: fmt.Appendf(nil, "/r%d", n), Host: []byte("example"), HeadSize: int64(len(head)), ResponseStatus: 200, BodySizeExact: true,
 		},
 		Head: head,
 		Body: []byte{},
@@ -178,6 +178,7 @@ func Run(t *testing.T, f Factory) {
 		{"CreateGroupOrder", testCreateGroupOrder},
 		{"GroupRoundTrip", testGroupRoundTrip},
 		{"GroupConflictAndInvalid", testGroupConflictAndInvalid},
+		{"MaxGroups", testMaxGroups},
 		{"UpdateGroup", testUpdateGroup},
 		{"DeleteGroup", testDeleteGroup},
 		{"ReorderGroups", testReorderGroups},
@@ -291,6 +292,23 @@ func testGroupConflictAndInvalid(e *env) {
 	if n := len(e.groups()); n != 2 {
 		t.Errorf("%d groups after rejected creates, want 2", n)
 	}
+}
+
+func testMaxGroups(e *env) {
+	t := e.t
+	for i := range store.MaxGroups {
+		e.create(fmt.Sprintf("/g%d", i))
+	}
+	_, err := e.s.CreateGroup(e.ctx(), Spec("/one-more"))
+	wantErr(t, err, store.ErrConflict, "group beyond the maximum")
+	if n := len(e.groups()); n != store.MaxGroups {
+		t.Errorf("%d groups, want %d", n, store.MaxGroups)
+	}
+	// Room again after a delete.
+	if err := e.s.DeleteGroup(e.ctx(), e.groups()[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	e.create("/one-more")
 }
 
 func testUpdateGroup(e *env) {
@@ -476,16 +494,16 @@ func testWriteAndReadRequest(e *env) {
 		RequestSummary: store.RequestSummary{
 			GroupID: g.ID, WindowID: w.ID, ReceivedAt: e.clock.Now(), PeerAddr: "[2001:db8::1]:443",
 			// Hostile bytes stay bytes: NUL, invalid UTF-8, control characters.
-			Proto: []byte("HTTP/1.1"), Method: []byte("G\x00T"), Target: []byte("/a?\xff\xfe=\x1b[31m"),
-			Host:     []byte{},
+			Proto: []byte("HTTP/1.1"), Method: []byte("G\x00T"), Target: []byte("/a%00?\xff\xfe=\x1b[31m"),
+			Path: []byte("/a\x00"), Host: []byte{},
 			HeadSize: 9000, BodySize: 5000, BodySizeExact: false,
 			ParseError: "bad_header", ResponseStatus: 0,
 		},
-		Head: []byte("G\x00T /a?\xff\xfe=\x1b[31m HTTP/1.1\r\nHost:\r\n\r\n"),
+		Head: []byte("G\x00T /a%00?\xff\xfe=\x1b[31m HTTP/1.1\r\nHost:\r\n\r\n"),
 		Body: []byte("\x00\x01\x02body\xff"),
 	}
 	unreadable := Req(w, e.clock.Now(), 2)
-	unreadable.Proto, unreadable.Method, unreadable.Target, unreadable.Host = nil, nil, nil, nil
+	unreadable.Proto, unreadable.Method, unreadable.Target, unreadable.Path, unreadable.Host = nil, nil, nil, nil, nil
 
 	ids := e.write(store.Batch{Requests: []store.Request{full, unreadable}})
 	if len(ids) != 2 || ids[0] == 0 || ids[1] <= ids[0] {
@@ -505,8 +523,8 @@ func testWriteAndReadRequest(e *env) {
 		t.Fatal(err)
 	}
 	// Values that could not be read stay distinct from empty values.
-	if got.Proto != nil || got.Method != nil || got.Target != nil || got.Host != nil {
-		t.Errorf("unreadable values = %q %q %q %q, want nil", got.Proto, got.Method, got.Target, got.Host)
+	if got.Proto != nil || got.Method != nil || got.Target != nil || got.Path != nil || got.Host != nil {
+		t.Errorf("unreadable values = %q %q %q %q %q, want nil", got.Proto, got.Method, got.Target, got.Path, got.Host)
 	}
 	if got.Body == nil || len(got.Body) != 0 || got.BodyStored != 0 {
 		t.Errorf("empty body = %q, stored %d", got.Body, got.BodyStored)
@@ -527,7 +545,7 @@ func requestEqual(t *testing.T, got, want store.Request) {
 		t.Errorf("summary = %+v\nwant      %+v", g, w)
 	}
 	for name, pair := range map[string][2][]byte{
-		"proto": {g.Proto, w.Proto}, "method": {g.Method, w.Method}, "target": {g.Target, w.Target},
+		"proto": {g.Proto, w.Proto}, "method": {g.Method, w.Method}, "target": {g.Target, w.Target}, "path": {g.Path, w.Path},
 		"host": {g.Host, w.Host}, "head": {got.Head, want.Head}, "body": {got.Body, want.Body},
 	} {
 		if !bytes.Equal(pair[0], pair[1]) || (pair[0] == nil) != (pair[1] == nil) {
@@ -890,6 +908,7 @@ func testListBoundsValues(e *env) {
 	w := e.start(g.ID)
 	long := Req(w, e.clock.Now(), 1)
 	long.Target = bytes.Repeat([]byte{'t'}, 3*store.MaxListValueBytes)
+	long.Path = bytes.Repeat([]byte{'p'}, store.MaxListValueBytes+2)
 	long.Host = bytes.Repeat([]byte{'h'}, store.MaxListValueBytes+1)
 	long.Head = append(append([]byte("GET "), long.Target...), " HTTP/1.1\r\n\r\n"...)
 	long.HeadSize = int64(len(long.Head))
@@ -907,8 +926,10 @@ func testListBoundsValues(e *env) {
 		t.Errorf("long request: id %d, shortened %v", got.ID, got.Shortened)
 	}
 	if !bytes.Equal(got.Target, long.Target[:store.MaxListValueBytes]) ||
+		!bytes.Equal(got.Path, long.Path[:store.MaxListValueBytes]) ||
 		!bytes.Equal(got.Host, long.Host[:store.MaxListValueBytes]) || !bytes.Equal(got.Method, long.Method) {
-		t.Errorf("list values: target %d bytes, host %d bytes, method %q", len(got.Target), len(got.Host), got.Method)
+		t.Errorf("list values: target %d bytes, path %d bytes, host %d bytes, method %q",
+			len(got.Target), len(got.Path), len(got.Host), got.Method)
 	}
 	short := list[0]
 	if short.Shortened || short.Target != nil || short.Proto != nil || short.Host == nil || len(short.Host) != 0 {
@@ -919,7 +940,8 @@ func testListBoundsValues(e *env) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if full.Shortened || !bytes.Equal(full.Target, long.Target) || !bytes.Equal(full.Host, long.Host) {
+	if full.Shortened || !bytes.Equal(full.Target, long.Target) || !bytes.Equal(full.Path, long.Path) ||
+		!bytes.Equal(full.Host, long.Host) {
 		t.Errorf("full request: shortened %v, target %d bytes, host %d bytes", full.Shortened, len(full.Target), len(full.Host))
 	}
 }

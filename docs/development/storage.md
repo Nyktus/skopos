@@ -7,13 +7,14 @@ Skopos keeps its state behind the interface in `internal/store`. The SQLite impl
 - Methods follow the use cases of the capture and UI roles: create, reorder, start and stop groups; write a batch; read and list requests. There is no generic access to tables.
 - `WriteBatch` is the only way captured requests reach the store. It counts each request in its window and stops a window that reaches its limit, in the same transaction. A request beyond the limit is counted as dropped, never stored. Requests and counts of a group that was deleted in the meantime are discarded.
 - Deleting a group deletes its windows, requests and counts.
+- There are at most `store.MaxGroups` groups, because the capture role checks every request against all of them. The rules of paths, hosts and responses live in `internal/group` (see [groups.md](groups.md)); the store only refuses what it cannot keep faithfully.
 - Errors that callers act on are `store.ErrNotFound`, `store.ErrConflict` and `store.ErrInvalid`, tested with `errors.Is`.
 
 ## Schema
 
 - Everything that comes from a captured request is stored as bytes (`BLOB`, later `bytea`), exactly as received. `NULL` means that Skopos could not read a value, which differs from an empty value. Text columns hold only values that Skopos created or checked.
 - Text values are valid UTF-8 without NUL (`store.ValidText`). PostgreSQL rejects anything else in `text`, and JSON would replace invalid UTF-8 silently, so the store refuses such values instead of changing them. Host names are stored in lower case, so that one host cannot get two groups for the same prefix.
-- Lists of requests carry at most `store.MaxListValueBytes` of the protocol, method, target and host each and say when they cut a value; the full request has them whole. A list of hostile requests with huge heads therefore stays small.
+- Lists of requests carry at most `store.MaxListValueBytes` of the protocol, method, target, matched path and host each and say when they cut a value; the full request has them whole. A list of hostile requests with huge heads therefore stays small.
 - Structure derived from the raw bytes, such as the header list, query parameters and cookies, is not stored. It is computed from the stored head when a request is read, so that it never disagrees with the raw bytes and improvements of the parser apply to requests captured earlier.
 - Bodies live in their own table, so that lists of requests never read them.
 - Times are microseconds since the Unix epoch, UTC, which is the precision of PostgreSQL.

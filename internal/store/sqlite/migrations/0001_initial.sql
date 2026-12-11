@@ -55,6 +55,8 @@ CREATE TABLE requests (
     proto           BLOB,
     method          BLOB,
     target          BLOB,
+    -- The path the request was matched by: decoded from target, not cleaned.
+    path            BLOB,
     host            BLOB,
     head            BLOB    NOT NULL,
     head_size       INTEGER NOT NULL CHECK (head_size >= length(head)),

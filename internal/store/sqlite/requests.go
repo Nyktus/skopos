@@ -107,11 +107,11 @@ func insertRequest(ctx context.Context, tx *sql.Tx, r *store.Request) (int64, er
 	}
 	var id int64
 	if err := tx.QueryRowContext(ctx, `INSERT INTO requests
-		(group_id, window_id, received_at, peer_addr, proto, method, target, host, head, head_size,
+		(group_id, window_id, received_at, peer_addr, proto, method, target, path, host, head, head_size,
 		 body_size, body_size_exact, body_stored, parse_error, response_status)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 		r.GroupID, r.WindowID, at, r.PeerAddr,
-		nullBlob(r.Proto), nullBlob(r.Method), nullBlob(r.Target), nullBlob(r.Host),
+		nullBlob(r.Proto), nullBlob(r.Method), nullBlob(r.Target), nullBlob(r.Path), nullBlob(r.Host),
 		blob(r.Head), r.HeadSize, r.BodySize, r.BodySizeExact, len(r.Body),
 		parseError, status).Scan(&id); err != nil {
 		return 0, err
@@ -205,14 +205,14 @@ func addDrop(ctx context.Context, tx *sql.Tx, d store.Drop) error {
 // would make an empty value look unreadable.
 var (
 	summaryColumns = `r.id, r.group_id, r.window_id, r.received_at, r.peer_addr,
-	r.proto, r.method, r.target, r.host, r.head_size, r.body_size, r.body_size_exact,
+	r.proto, r.method, r.target, r.path, r.host, r.head_size, r.body_size, r.body_size_exact,
 	r.body_stored, r.parse_error, r.response_status, 0`
 	listColumns = fmt.Sprintf(`r.id, r.group_id, r.window_id, r.received_at, r.peer_addr,
-	%[2]s, %[3]s, %[4]s, %[5]s,
+	%[2]s, %[3]s, %[4]s, %[5]s, %[6]s,
 	r.head_size, r.body_size, r.body_size_exact, r.body_stored, r.parse_error, r.response_status,
-	max(coalesce(length(r.proto), 0), coalesce(length(r.method), 0),
-	    coalesce(length(r.target), 0), coalesce(length(r.host), 0)) > %[1]d`,
-		store.MaxListValueBytes, cut("r.proto"), cut("r.method"), cut("r.target"), cut("r.host"))
+	max(coalesce(length(r.proto), 0), coalesce(length(r.method), 0), coalesce(length(r.target), 0),
+	    coalesce(length(r.path), 0), coalesce(length(r.host), 0)) > %[1]d`,
+		store.MaxListValueBytes, cut("r.proto"), cut("r.method"), cut("r.target"), cut("r.path"), cut("r.host"))
 )
 
 // cut shortens a column to MaxListValueBytes; col is a constant of this
@@ -283,7 +283,7 @@ func scanSummary(sc scanner, r *store.RequestSummary, extra ...any) error {
 	)
 	dest := append([]any{
 		&r.ID, &r.GroupID, &r.WindowID, &received, &r.PeerAddr,
-		&r.Proto, &r.Method, &r.Target, &r.Host, &r.HeadSize, &r.BodySize, &r.BodySizeExact,
+		&r.Proto, &r.Method, &r.Target, &r.Path, &r.Host, &r.HeadSize, &r.BodySize, &r.BodySizeExact,
 		&r.BodyStored, &parseError, &status, &r.Shortened,
 	}, extra...)
 	if err := sc.Scan(dest...); err != nil {

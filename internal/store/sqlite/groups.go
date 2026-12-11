@@ -45,6 +45,13 @@ func (s *Store) CreateGroup(ctx context.Context, spec store.GroupSpec) (store.Gr
 	}
 	var g store.Group
 	err = s.tx(ctx, func(tx *sql.Tx) error {
+		var n int
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM groups").Scan(&n); err != nil {
+			return err
+		}
+		if n >= store.MaxGroups {
+			return fmt.Errorf("%w: at most %d groups", store.ErrConflict, store.MaxGroups)
+		}
 		var pos sql.NullInt64
 		if spec.PathPrefix != "/" {
 			if err := tx.QueryRowContext(ctx,

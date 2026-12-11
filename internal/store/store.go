@@ -34,11 +34,14 @@ var (
 
 // Limits that the store enforces.
 const (
-	MinLimit             = 1
-	MaxLimit             = 10000
+	MinLimit = 1
+	MaxLimit = 10000
+	// MaxGroups bounds the number of groups, because the capture role
+	// checks every request against all of them.
+	MaxGroups            = 200
 	MaxResponseBodyBytes = 64 << 10
 	MaxListRequests      = 1000
-	// MaxListValueBytes bounds each of Proto, Method, Target and Host in
+	// MaxListValueBytes bounds each of Proto, Method, Target, Path and Host in
 	// a list, so that a list of hostile requests with huge heads cannot
 	// take an unbounded amount of memory.
 	MaxListValueBytes = 1024
@@ -137,7 +140,10 @@ type RequestSummary struct {
 	Proto    []byte
 	Method   []byte
 	Target   []byte
-	Host     []byte
+	// Path is the path that the request was matched by: decoded from
+	// Target, but not cleaned. It is nil when Target has no path.
+	Path []byte
+	Host []byte
 	// HeadSize is the real size of the request line and headers.
 	HeadSize int64
 	// BodySize is the real size of the body or, if BodySizeExact is false,
@@ -147,7 +153,7 @@ type RequestSummary struct {
 	// BodyStored is the number of body bytes that were kept. The body was
 	// truncated when it is smaller than BodySize.
 	BodyStored int64
-	// Shortened reports that a list cut Proto, Method, Target or Host to
+	// Shortened reports that a list cut Proto, Method, Target, Path or Host to
 	// MaxListValueBytes. Request returns them whole.
 	Shortened bool
 	// ParseError is a code set by Skopos when the request did not parse,
@@ -218,7 +224,8 @@ type RequestFilter struct {
 // Store keeps the state of Skopos. All methods are safe for concurrent use.
 type Store interface {
 	// CreateGroup adds a stopped group. It goes to the end of the order,
-	// but above the first group on "/", which catches the rest.
+	// but above the first group on "/", which catches the rest. With
+	// MaxGroups groups, it fails with ErrConflict.
 	CreateGroup(ctx context.Context, spec GroupSpec) (Group, error)
 	// UpdateGroup changes the settings of a group. An open window keeps
 	// the limit it started with.
