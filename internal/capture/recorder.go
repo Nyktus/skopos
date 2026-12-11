@@ -224,7 +224,12 @@ func (r *Recorder) write(ctx context.Context, batch []entry) []entry {
 		// counted as such, by group. Retrying them would let a broken
 		// database fill the memory.
 		for _, e := range batch {
-			drops = append(drops, store.Drop{Reason: store.DropStoreError, GroupID: e.req.GroupID, Count: 1, At: e.req.ReceivedAt})
+			// A count the store refuses would fail every later batch;
+			// a recorded request always has a group and a time, so this
+			// only guards against a bug elsewhere.
+			if e.req.GroupID > 0 && !e.req.ReceivedAt.IsZero() {
+				drops = append(drops, store.Drop{Reason: store.DropStoreError, GroupID: e.req.GroupID, Count: 1, At: e.req.ReceivedAt})
+			}
 		}
 		r.drops.Restore(drops)
 		r.logger.LogAttrs(ctx, slog.LevelError, "writing captured requests failed",

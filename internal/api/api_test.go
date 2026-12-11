@@ -21,6 +21,7 @@ import (
 
 	"github.com/Koebes26/skopos/internal/auth"
 	"github.com/Koebes26/skopos/internal/group"
+	"github.com/Koebes26/skopos/internal/rawhttp"
 	"github.com/Koebes26/skopos/internal/store"
 	"github.com/Koebes26/skopos/internal/store/sqlite"
 	"github.com/Koebes26/skopos/internal/ui"
@@ -338,13 +339,13 @@ func TestIDs(t *testing.T) {
 	if g.ID != 1 {
 		t.Fatalf("id %d", g.ID)
 	}
-	for _, id := range []string{"0", "01", "+1", "-1", "1.0", "1e0", "0x1", "9007199254740992", "99999999999999999999", "a", "1%00", "%2B1"} {
+	for _, id := range []string{"0", "01", "+1", "-1", "1.0", "1e0", "0x1", "9007199254740992", "99999999999999999999", "a", "1%00", "%2B1", "%31"} {
 		e.wantError(http.StatusNotFound, "not_found", http.MethodGet, "/api/groups/"+id, "")
 		e.wantError(http.StatusNotFound, "not_found", http.MethodGet, "/api/requests/"+id, "")
 	}
 	e.want(http.StatusOK, http.MethodGet, "/api/groups/1", "", nil)
 	e.wantError(http.StatusNotFound, "not_found", http.MethodGet, "/api/groups/9007199254740991", "")
-	for _, q := range []string{"group=0", "before=x", "limit=0", "limit=1001", "limit=x", "group=1&group=2", "before=01"} {
+	for _, q := range []string{"group=0", "before=x", "limit=0", "limit=1001", "limit=x", "group=1&group=2", "before=01", "limit=+10", "limit=%2B10", "limit=010", "limit=%201"} {
 		e.wantError(http.StatusBadRequest, "invalid", http.MethodGet, "/api/requests?"+q, "")
 	}
 }
@@ -845,5 +846,112 @@ func TestAnomalyRangesBounded(t *testing.T) {
 	if codes["chunk_extension"] != maxRanges+50 || codes["chunked_trailer_fields"] != maxRanges+1 ||
 		codes["field_without_colon"] != maxRanges+2 || codes["bare_lf"] != maxRanges+3 {
 		t.Errorf("counts %v", codes)
+	}
+}
+
+// TestHTTP10IgnoresTransferEncoding: net/http frames the body of an HTTP/1.0
+// request by Content-Length even with Transfer-Encoding, and so does the
+// detail; the field is shown as an anomaly.
+func TestHTTP10IgnoresTransferEncoding(t *testing.T) {
+	e := newEnv(t)
+	g := e.createGroup("/a")
+	w, _ := e.st.StartGroup(t.Context(), g.ID)
+	ids, err := e.st.WriteBatch(t.Context(), store.Batch{Requests: []store.Request{
+		request(w, []byte("GET / HTTP/1.0\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n"), []byte("hello")),
+		request(w, []byte("GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"), []byte("5\nhello\n0\n\n")),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _ := e.detail(ids[0])
+	codes := map[string]anomalyJSON{}
+	for _, a := range d.Anomalies {
+		codes[a.Code] = a
+	}
+	if d.Body.Framing != framingContentLength || d.Body.Decode != nil || codes["transfer_encoding_ignored"].Count != 1 ||
+		codes["chunked_malformed"].Count != 0 {
+		t.Errorf("HTTP/1.0 body %+v, anomalies %+v", d.Body, d.Anomalies)
+	}
+	e.wantError(http.StatusConflict, "conflict", http.MethodGet, fmt.Sprintf("/api/requests/%d/body/decoded", ids[0]), "")
+
+	// Line feeds alone in the framing of a chunked body are an anomaly
+	// of the body.
+	d, _ = e.detail(ids[1])
+	var bare *anomalyJSON
+	for i := range d.Anomalies {
+		if d.Anomalies[i].Code == "bare_lf" {
+			bare = &d.Anomalies[i]
+		}
+	}
+	if bare == nil || bare.In != "body" || bare.Count != 4 || len(bare.Ranges) != 4 || bare.Ranges[0] != (span{1, 2}) {
+		t.Errorf("bare LF in the body: %+v", d.Anomalies)
+	}
+}
+
+func TestExtensionsCountedBeyondChunkList(t *testing.T) {
+	e := newEnv(t)
+	g := e.createGroup("/a")
+	w, _ := e.st.StartGroup(t.Context(), g.ID)
+	body := []byte(strings.Repeat("1;x\r\na\r\n", rawhttp.MaxChunks+10) + "0\r\n\r\n")
+	ids, err := e.st.WriteBatch(t.Context(), store.Batch{Requests: []store.Request{
+		request(w, []byte("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"), body),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _ := e.detail(ids[0])
+	for _, a := range d.Anomalies {
+		if a.Code == "chunk_extension" && (a.Count != rawhttp.MaxChunks+10 || len(a.Ranges) != maxRanges) {
+			t.Errorf("extensions %d, ranges %d", a.Count, len(a.Ranges))
+		}
+	}
+	if d.Body.ChunksDropped != 11 {
+		t.Errorf("chunks dropped %d", d.Body.ChunksDropped)
+	}
+}
+
+// TestLargestGroupWithEscapes: a client that escapes every non-ASCII
+// character still fits the largest valid group into the body limit.
+func TestLargestGroupWithEscapes(t *testing.T) {
+	e := newEnv(t)
+	// Two-byte characters grow most: six bytes of "\u00e9" for two.
+	value := strings.Repeat(`\u00e9`, group.MaxHeaderValueBytes/2)
+	headers := make([]string, group.MaxResponseHeaders)
+	for i := range headers {
+		headers[i] = fmt.Sprintf(`{"name":"X-%s","value":"%s"}`, strings.Repeat("n", group.MaxHeaderNameBytes-5), value)
+	}
+	body := fmt.Sprintf(`{"path_prefix":"/%s","host":"%s","limit":1,"response":{"responder":"static","status":200,"headers":[%s],"body":"%s"}}`,
+		strings.Repeat(`\u00e9`, (group.MaxPrefixBytes-1)/2), strings.Repeat("h", group.MaxHostBytes),
+		strings.Join(headers, ","), base64.StdEncoding.EncodeToString(make([]byte, group.MaxResponseBodyBytes)))
+	if len(body) > MaxBodyBytes {
+		t.Fatalf("largest group has %d bytes", len(body))
+	}
+	resp := e.do(http.MethodPost, "/api/groups", body)
+	// The host is too long for a name of letters only once the port is
+	// counted; any answer but 413 shows that the body was read.
+	if resp.Code == http.StatusRequestEntityTooLarge {
+		t.Errorf("largest group refused: %s", resp.Body)
+	}
+}
+
+func TestDownloadErrorsAreJSON(t *testing.T) {
+	e := newEnv(t)
+	g := e.createGroup("/a")
+	w, _ := e.st.StartGroup(t.Context(), g.ID)
+	ids, err := e.st.WriteBatch(t.Context(), store.Batch{Requests: []store.Request{
+		request(w, []byte("POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\n"), []byte("0123456789")),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/requests/%d/body", ids[0]), nil)
+	r.Header.Set("Range", "bytes=999999-")
+	resp := httptest.NewRecorder()
+	e.h.ServeHTTP(resp, r)
+	var out errorBody
+	if resp.Code != http.StatusRequestedRangeNotSatisfiable || resp.Header().Get("Content-Type") != "application/json" ||
+		json.Unmarshal(resp.Body.Bytes(), &out) != nil || out.Error.Code != "range_not_satisfiable" ||
+		resp.Header().Get("Content-Disposition") != "" {
+		t.Errorf("unsatisfiable range: %d %v %s", resp.Code, resp.Header(), resp.Body)
 	}
 }

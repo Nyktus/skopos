@@ -21,6 +21,7 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Koebes26/skopos/internal/group"
@@ -28,9 +29,10 @@ import (
 )
 
 // MaxBodyBytes bounds the body of a request to the API. The largest valid
-// body is a group with a response body of 64 KiB in Base64 and 32 headers of
-// 4 KiB.
-const MaxBodyBytes = 256 << 10
+// body is a group with a response body of 64 KiB in Base64 and 32 header
+// values of 4 KiB, which grow up to three times when a client escapes
+// every non-ASCII character, as many JSON encoders do by default.
+const MaxBodyBytes = 512 << 10
 
 // maxID is the largest ID the API accepts, the largest integer that a
 // JSON number keeps exactly in a browser.
@@ -177,13 +179,15 @@ func decode(w http.ResponseWriter, r *http.Request, v any, emptyOK bool) bool {
 }
 
 // pathID reads the ID in the path. Only the canonical decimal form of 1 to
-// 2^53-1 is accepted, so that one ID has one spelling.
+// 2^53-1 is accepted, so that one ID has one spelling: ServeMux decodes
+// percent escapes in wildcards, so a path with any escape is refused.
 func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	id, ok := parseID(r.PathValue("id"))
-	if !ok {
+	if !ok || strings.Contains(r.URL.EscapedPath(), "%") {
 		writeError(w, http.StatusNotFound, "not_found", "not found")
+		return 0, false
 	}
-	return id, ok
+	return id, true
 }
 
 func parseID(s string) (int64, bool) {

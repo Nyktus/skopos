@@ -62,12 +62,12 @@ func (a *api) listRequests(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if v, ok := q["limit"]; ok {
-		n, err := strconv.Atoi(v[0])
-		if len(v) != 1 || err != nil || n < 1 || n > store.MaxListRequests {
+		n, valid := parseID(v[0])
+		if len(v) != 1 || !valid || n > store.MaxListRequests {
 			writeError(w, http.StatusBadRequest, "invalid", "limit must be from 1 to "+strconv.Itoa(store.MaxListRequests))
 			return
 		}
-		f.Limit = n
+		f.Limit = int(n)
 	}
 	list, err := a.st.Requests(r.Context(), f)
 	if err != nil {
@@ -142,7 +142,39 @@ func serveBytes(w http.ResponseWriter, r *http.Request, id int64, part string, b
 	// captured bytes.
 	h.Set("Content-Type", "application/octet-stream")
 	h.Set("Content-Disposition", `attachment; filename="request-`+strconv.FormatInt(id, 10)+"-"+part+`.bin"`)
-	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(b))
+	http.ServeContent(&download{ResponseWriter: w}, r, "", time.Time{}, bytes.NewReader(b))
+}
+
+// download turns the plain-text errors of http.ServeContent, such as an
+// unsatisfiable range, into the JSON errors of the API.
+type download struct {
+	http.ResponseWriter
+	failed bool
+}
+
+func (d *download) WriteHeader(status int) {
+	if status < http.StatusBadRequest {
+		d.ResponseWriter.WriteHeader(status)
+		return
+	}
+	d.failed = true
+	d.Header().Del("Content-Disposition")
+	switch status {
+	case http.StatusRequestedRangeNotSatisfiable:
+		writeError(d.ResponseWriter, status, "range_not_satisfiable", "the range is outside the bytes")
+	case http.StatusPreconditionFailed:
+		writeError(d.ResponseWriter, status, "precondition_failed", "a precondition failed")
+	default:
+		writeError(d.ResponseWriter, status, "invalid", "the request cannot be served")
+	}
+}
+
+// Write drops the text that http.ServeContent writes after an error.
+func (d *download) Write(p []byte) (int, error) {
+	if d.failed {
+		return len(p), nil
+	}
+	return d.ResponseWriter.Write(p)
 }
 
 type dropJSON struct {

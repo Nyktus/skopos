@@ -223,6 +223,9 @@ type Chunked struct {
 	// ChunksDropped counts the chunks beyond MaxChunks, whose data is in
 	// Data all the same.
 	ChunksDropped int
+	// Extensions counts the chunks with an extension, dropped ones
+	// included.
+	Extensions int
 	// Trailers are the trailer fields. Their offsets count from the start
 	// of the body; they are never folded.
 	Trailers        []Field
@@ -234,8 +237,11 @@ type Chunked struct {
 	// Data holds what was decoded until then.
 	Err   error
 	ErrAt int
-	// BareLF reports a line that ended with LF alone.
-	BareLF bool
+	// BareLFs holds the offsets of the line feeds that ended a line of
+	// the framing alone, at most MaxChunks of them; BareLFCount counts
+	// all.
+	BareLFs     []int
+	BareLFCount int
 }
 
 // Complete reports whether the body ended.
@@ -269,7 +275,7 @@ func DecodeChunked(b []byte) Chunked {
 		if n := len(l); n > 0 && l[n-1] == '\r' {
 			l = l[:n-1]
 		} else {
-			c.BareLF = true
+			c.bareLF(pos + i)
 		}
 		return l, pos + i + 1, true
 	}
@@ -305,7 +311,7 @@ func DecodeChunked(b []byte) Chunked {
 		// the input, which the last case catches.
 		switch {
 		case pos < len(b) && b[pos] == '\n':
-			c.BareLF = true
+			c.bareLF(pos)
 			pos++
 		case pos < len(b) && b[pos] == '\r':
 			if pos+1 == len(b) {
@@ -350,7 +356,17 @@ func DecodeChunked(b []byte) Chunked {
 	}
 }
 
+func (c *Chunked) bareLF(at int) {
+	c.BareLFCount++
+	if len(c.BareLFs) < MaxChunks {
+		c.BareLFs = append(c.BareLFs, at)
+	}
+}
+
 func (c *Chunked) addChunk(ch Chunk) {
+	if ch.Extension {
+		c.Extensions++
+	}
 	if len(c.Chunks) >= MaxChunks {
 		c.ChunksDropped++
 		return

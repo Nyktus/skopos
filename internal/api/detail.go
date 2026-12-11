@@ -5,6 +5,7 @@ package api
 
 import (
 	"bytes"
+	"net/http"
 
 	"github.com/Koebes26/skopos/internal/rawhttp"
 	"github.com/Koebes26/skopos/internal/store"
@@ -219,13 +220,21 @@ func fieldsOf(fields []rawhttp.Field) []fieldJSON {
 }
 
 func framingOf(h *rawhttp.Head) string {
-	if _, ok := h.Get("Transfer-Encoding"); ok {
+	if _, ok := h.Get("Transfer-Encoding"); ok && !beforeHTTP11(h) {
 		return framingChunked
 	}
 	if _, ok := h.Get("Content-Length"); ok {
 		return framingContentLength
 	}
 	return framingNone
+}
+
+// beforeHTTP11 reports a request line with a protocol before HTTP/1.1, for
+// which net/http ignores Transfer-Encoding and frames the body by
+// Content-Length. A protocol that does not parse is not judged.
+func beforeHTTP11(h *rawhttp.Head) bool {
+	major, minor, ok := http.ParseHTTPVersion(string(h.Proto))
+	return ok && (major < 1 || major == 1 && minor < 1)
 }
 
 func bodyOf(body []byte, h *rawhttp.Head) (bodyJSON, *rawhttp.Chunked) {
@@ -372,17 +381,25 @@ func anomaliesOf(req store.Request, h *rawhttp.Head, c *rawhttp.Chunked) []anoma
 			return cl(f) || te(f)
 		})
 	}
+	if hasTE && beforeHTTP11(h) {
+		as.addFields("transfer_encoding_ignored", h.Fields, te)
+	}
 	if c != nil {
-		var ranges []span
-		n := 0
-		for _, ch := range c.Chunks {
-			if ch.Extension {
-				n++
-				ranges = append(ranges, span{ch.Start, ch.Data})
+		if c.BareLFCount > 0 {
+			ranges := make([]span, 0, min(len(c.BareLFs), maxRanges))
+			for _, at := range c.BareLFs[:min(len(c.BareLFs), maxRanges)] {
+				ranges = append(ranges, span{at, at + 1})
 			}
+			as.add("bare_lf", inBody, ranges, c.BareLFCount)
 		}
-		if n > 0 {
-			as.add("chunk_extension", inBody, ranges, n)
+		if c.Extensions > 0 {
+			var ranges []span
+			for _, ch := range c.Chunks {
+				if ch.Extension && len(ranges) < maxRanges {
+					ranges = append(ranges, span{ch.Start, ch.Data})
+				}
+			}
+			as.add("chunk_extension", inBody, ranges, c.Extensions)
 		}
 		if n := len(c.Trailers) + c.TrailersDropped; n > 0 {
 			var tr []span

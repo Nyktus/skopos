@@ -351,6 +351,27 @@ func TestRecorderWriteFailure(t *testing.T) {
 	}
 }
 
+// TestRecorderLostWithoutGroupBlocksNothing: a lost request without a group
+// or a time is not counted, so that the store does not refuse the counts
+// of every later batch.
+func TestRecorderLostWithoutGroupBlocksNothing(t *testing.T) {
+	w := &fakeWriter{}
+	r, usage, drops := newTestRecorder(t, w, 10, 1<<20, nil)
+	w.fail = errors.New("disk full")
+	for _, req := range []store.Request{{}, {RequestSummary: store.RequestSummary{GroupID: 3}}, {RequestSummary: store.RequestSummary{ReceivedAt: time.Unix(1, 0)}}} {
+		usage.Reserve(10)
+		r.Reserve(10)
+		r.Commit(req, 10, 10)
+	}
+	go r.Run(t.Context())
+	if err := r.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := drops.Take(); len(got) != 0 {
+		t.Errorf("counts of requests without group or time: %+v", got)
+	}
+}
+
 func TestRecorderCloseGivesUp(t *testing.T) {
 	r, _, _ := newTestRecorder(t, &fakeWriter{}, 1, 100, nil)
 	// Run never started: Close must not wait forever.

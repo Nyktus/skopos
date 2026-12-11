@@ -188,9 +188,9 @@ func TestDecodeChunked(t *testing.T) {
 	} {
 		c := DecodeChunked([]byte(tc.in))
 		if string(c.Data) != tc.data || c.Complete() != tc.complete || (c.Err != nil) != tc.err ||
-			len(c.Chunks) != tc.chunks || len(c.Trailers) != tc.trailer || c.BareLF != tc.bareLF {
+			len(c.Chunks) != tc.chunks || len(c.Trailers) != tc.trailer || (c.BareLFCount > 0) != tc.bareLF {
 			t.Errorf("%s: data %q complete %v err %v chunks %d trailers %d bareLF %v", tc.name,
-				c.Data, c.Complete(), c.Err, len(c.Chunks), len(c.Trailers), c.BareLF)
+				c.Data, c.Complete(), c.Err, len(c.Chunks), len(c.Trailers), c.BareLFCount)
 		}
 		if tc.ext && !c.Chunks[0].Extension {
 			t.Errorf("%s: extension not reported", tc.name)
@@ -216,11 +216,33 @@ func TestDecodeChunkedOffsets(t *testing.T) {
 	}
 }
 
+func TestDecodeChunkedBareLF(t *testing.T) {
+	in := []byte("5\nhel\nl\r\n0\r\nT: 1\n\n")
+	c := DecodeChunked(in)
+	// The LF inside the data is data, not framing.
+	if !slices.Equal(c.BareLFs, []int{1, 16, 17}) || c.BareLFCount != 3 || string(c.Data) != "hel\nl" {
+		t.Errorf("bare LFs %v (%d), data %q", c.BareLFs, c.BareLFCount, c.Data)
+	}
+	// After chunk data.
+	c = DecodeChunked([]byte("1\r\na\n0\r\n\r\n"))
+	if !slices.Equal(c.BareLFs, []int{4}) || !c.Complete() {
+		t.Errorf("bare LF after data: %v", c.BareLFs)
+	}
+	// After chunk data that ends with a CR.
+	c = DecodeChunked([]byte("2\r\na\r\n0\r\n\r\n"))
+	if !slices.Equal(c.BareLFs, []int{5}) || string(c.Data) != "a\r" {
+		t.Errorf("bare LF after a CR of data: %v %q", c.BareLFs, c.Data)
+	}
+}
+
 func TestDecodeChunkedBounds(t *testing.T) {
-	in := strings.Repeat("1\r\na\r\n", MaxChunks+3) + "0\r\n" + strings.Repeat("T: 1\r\n", MaxFields+2) + "\r\n"
+	in := strings.Repeat("1;x\r\na\n", MaxChunks+3) + "0\r\n" + strings.Repeat("T: 1\r\n", MaxFields+2) + "\r\n"
 	c := DecodeChunked([]byte(in))
-	if len(c.Chunks) != MaxChunks || c.ChunksDropped != 4 || len(c.Data) != MaxChunks+3 {
-		t.Errorf("%d chunks, %d dropped, %d bytes", len(c.Chunks), c.ChunksDropped, len(c.Data))
+	if len(c.Chunks) != MaxChunks || c.ChunksDropped != 4 || len(c.Data) != MaxChunks+3 || c.Extensions != MaxChunks+3 {
+		t.Errorf("%d chunks, %d dropped, %d bytes, %d extensions", len(c.Chunks), c.ChunksDropped, len(c.Data), c.Extensions)
+	}
+	if len(c.BareLFs) != MaxChunks || c.BareLFCount != MaxChunks+3 {
+		t.Errorf("%d bare LFs kept of %d", len(c.BareLFs), c.BareLFCount)
 	}
 	if len(c.Trailers) != MaxFields || c.TrailersDropped != 2 || !c.Complete() {
 		t.Errorf("%d trailers, %d dropped, complete %v", len(c.Trailers), c.TrailersDropped, c.Complete())
@@ -267,6 +289,18 @@ func FuzzDecodeChunked(f *testing.F) {
 		}
 		if c.ChunksDropped == 0 && !bytes.Equal(data, c.Data) {
 			t.Fatalf("chunks hold %q, data %q", data, c.Data)
+		}
+		if len(c.BareLFs) > c.BareLFCount || len(c.BareLFs) > MaxChunks {
+			t.Fatalf("%d bare LFs of %d", len(c.BareLFs), c.BareLFCount)
+		}
+		// The byte before a bare LF may be a CR of the chunk data.
+		for _, at := range c.BareLFs {
+			if in[at] != '\n' {
+				t.Fatalf("bare LF at %d in %q", at, in)
+			}
+		}
+		if c.Err == nil && c.ChunksDropped == 0 && c.Extensions != len(slices.DeleteFunc(slices.Clone(c.Chunks), func(ch Chunk) bool { return !ch.Extension })) {
+			t.Fatalf("%d extensions counted", c.Extensions)
 		}
 		for _, tr := range c.Trailers {
 			if !bytes.HasPrefix(in[tr.Start:tr.End], tr.Name) ||
