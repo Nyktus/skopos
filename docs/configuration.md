@@ -52,8 +52,8 @@ Basic authentication sends the credentials with every request. Outside loopback,
 
 ### Data directory
 
-Skopos keeps its database in `skopos.db` in the data directory, next to the files `skopos.db-wal` and `skopos.db-shm` of SQLite's write-ahead log. All three are created with mode `0600`. An existing directory or database file that other users can access is left as it is and reported with a warning at start, because the directory may be a mount point that Skopos does not own.
+Skopos keeps its database in `skopos.db` in the data directory, next to the files `skopos.db-wal` and `skopos.db-shm` of SQLite's write-ahead log. All three are created with mode `0600`. An existing directory or database file that other users can access, including a write-ahead log left from a copy, is left as it is and reported with a warning at start, because the directory may be a mount point that Skopos does not own.
 
 At start, Skopos brings the schema of the database up to date in one transaction. It refuses to start if the database was created by a build with a different schema, or by a newer build.
 
-The data directory must be on a local file system. SQLite's write-ahead log needs memory shared between processes; where a file system cannot provide it, such as many network file systems, Skopos refuses to start. To back up the database, stop Skopos and copy all three files.
+The data directory must be on a local file system. SQLite's write-ahead log needs memory shared between processes, which many network file systems do not provide reliably; Skopos refuses to start if SQLite cannot use the write-ahead log. To back up the database, stop Skopos and copy all three files.

@@ -13,7 +13,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Errors that callers can test for with errors.Is.
@@ -36,6 +38,10 @@ const (
 	MaxLimit             = 10000
 	MaxResponseBodyBytes = 64 << 10
 	MaxListRequests      = 1000
+	// MaxListValueBytes bounds each of Proto, Method, Target and Host in
+	// a list, so that a list of hostile requests with huge heads cannot
+	// take an unbounded amount of memory.
+	MaxListValueBytes = 1024
 )
 
 // Responder selects how a group answers the requests it records.
@@ -141,6 +147,9 @@ type RequestSummary struct {
 	// BodyStored is the number of body bytes that were kept. The body was
 	// truncated when it is smaller than BodySize.
 	BodyStored int64
+	// Shortened reports that a list cut Proto, Method, Target or Host to
+	// MaxListValueBytes. Request returns them whole.
+	Shortened bool
 	// ParseError is a code set by Skopos when the request did not parse,
 	// empty otherwise. It never contains captured data.
 	ParseError string
@@ -188,7 +197,8 @@ type Drop struct {
 	At time.Time
 }
 
-// Batch is what the capture role writes in one transaction.
+// Batch is what the capture role writes in one transaction. The store sets
+// the ID and BodyStored of each request itself and ignores Shortened.
 type Batch struct {
 	Requests []Request
 	Drops    []Drop
@@ -254,13 +264,20 @@ type Store interface {
 
 // Check reports values outside the ranges the store accepts, wrapped in
 // ErrInvalid. The rules of paths, hosts and response headers belong to
-// package group.
+// package group; the store only rejects what it cannot keep faithfully and
+// what would get past its own uniqueness rules.
 func (s GroupSpec) Check() error {
 	switch {
 	case s.PathPrefix == "" || len(s.PathPrefix) > 1024:
 		return fmt.Errorf("%w: path prefix must have 1 to 1024 bytes", ErrInvalid)
+	case !ValidText(s.PathPrefix):
+		return fmt.Errorf("%w: path prefix must be valid UTF-8 without NUL", ErrInvalid)
 	case len(s.Host) > 260:
 		return fmt.Errorf("%w: host must not be longer than 260 bytes", ErrInvalid)
+	case !ValidText(s.Host) || strings.ToLower(s.Host) != s.Host:
+		// Two spellings of one host would get past the uniqueness of
+		// host and prefix.
+		return fmt.Errorf("%w: host must be valid UTF-8 in lower case without NUL", ErrInvalid)
 	case s.Limit < MinLimit || s.Limit > MaxLimit:
 		return fmt.Errorf("%w: limit must be from %d to %d", ErrInvalid, MinLimit, MaxLimit)
 	case s.Response.Responder != ResponderStatic:
@@ -270,5 +287,18 @@ func (s GroupSpec) Check() error {
 	case len(s.Response.Body) > MaxResponseBodyBytes:
 		return fmt.Errorf("%w: response body must not be longer than %d bytes", ErrInvalid, MaxResponseBodyBytes)
 	}
+	for _, h := range s.Response.Headers {
+		if !ValidText(h.Name) || !ValidText(h.Value) {
+			return fmt.Errorf("%w: response headers must be valid UTF-8 without NUL", ErrInvalid)
+		}
+	}
 	return nil
+}
+
+// ValidText reports whether s can be kept in a text column of every store:
+// PostgreSQL rejects invalid UTF-8 and NUL in text, and JSON would replace
+// invalid UTF-8 silently. Captured values are bytes and never pass through
+// this check.
+func ValidText(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsRune(s, 0)
 }

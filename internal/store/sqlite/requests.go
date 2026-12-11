@@ -134,14 +134,14 @@ func checkRequest(r *store.Request) error {
 		return fmt.Errorf("%w: group and window are required", store.ErrInvalid)
 	case r.ReceivedAt.IsZero():
 		return fmt.Errorf("%w: time of arrival is required", store.ErrInvalid)
-	case r.PeerAddr == "":
-		return fmt.Errorf("%w: peer address is required", store.ErrInvalid)
+	case r.PeerAddr == "" || len(r.PeerAddr) > 128 || !store.ValidText(r.PeerAddr):
+		return fmt.Errorf("%w: peer address must be text of 1 to 128 bytes", store.ErrInvalid)
 	case r.HeadSize < int64(len(r.Head)):
 		return fmt.Errorf("%w: head size is smaller than the stored head", store.ErrInvalid)
 	case r.BodySize < int64(len(r.Body)):
 		return fmt.Errorf("%w: body size is smaller than the stored body", store.ErrInvalid)
-	case len(r.ParseError) > 64:
-		return fmt.Errorf("%w: parse error code is too long", store.ErrInvalid)
+	case len(r.ParseError) > 64 || !store.ValidText(r.ParseError):
+		return fmt.Errorf("%w: parse error code must be text of at most 64 bytes", store.ErrInvalid)
 	case r.ResponseStatus != 0 && (r.ResponseStatus < 100 || r.ResponseStatus > 599):
 		return fmt.Errorf("%w: response status %d", store.ErrInvalid, r.ResponseStatus)
 	}
@@ -199,9 +199,28 @@ func addDrop(ctx context.Context, tx *sql.Tx, d store.Drop) error {
 	return err
 }
 
-const summaryColumns = `r.id, r.group_id, r.window_id, r.received_at, r.peer_addr,
+// summaryColumns reads the values of a request whole; listColumns cuts
+// them for lists. substr and length count bytes on a BLOB. Only long values
+// go through substr, because substr turns an empty BLOB into NULL, which
+// would make an empty value look unreadable.
+var (
+	summaryColumns = `r.id, r.group_id, r.window_id, r.received_at, r.peer_addr,
 	r.proto, r.method, r.target, r.host, r.head_size, r.body_size, r.body_size_exact,
-	r.body_stored, r.parse_error, r.response_status`
+	r.body_stored, r.parse_error, r.response_status, 0`
+	listColumns = fmt.Sprintf(`r.id, r.group_id, r.window_id, r.received_at, r.peer_addr,
+	%[2]s, %[3]s, %[4]s, %[5]s,
+	r.head_size, r.body_size, r.body_size_exact, r.body_stored, r.parse_error, r.response_status,
+	max(coalesce(length(r.proto), 0), coalesce(length(r.method), 0),
+	    coalesce(length(r.target), 0), coalesce(length(r.host), 0)) > %[1]d`,
+		store.MaxListValueBytes, cut("r.proto"), cut("r.method"), cut("r.target"), cut("r.host"))
+)
+
+// cut shortens a column to MaxListValueBytes; col is a constant of this
+// package.
+func cut(col string) string {
+	return fmt.Sprintf("CASE WHEN length(%[1]s) > %[2]d THEN substr(%[1]s, 1, %[2]d) ELSE %[1]s END",
+		col, store.MaxListValueBytes)
+}
 
 // Request returns a captured request with its raw bytes.
 func (s *Store) Request(ctx context.Context, id int64) (store.Request, error) {
@@ -221,10 +240,10 @@ func (s *Store) Request(ctx context.Context, id int64) (store.Request, error) {
 // The queries of Requests. Each filter has its own text, so that SQLite
 // picks the index that fits it.
 var listQueries = map[[2]bool]string{
-	{false, false}: "SELECT " + summaryColumns + " FROM requests r ORDER BY r.id DESC LIMIT ?",
-	{true, false}:  "SELECT " + summaryColumns + " FROM requests r WHERE r.group_id = ? ORDER BY r.id DESC LIMIT ?",
-	{false, true}:  "SELECT " + summaryColumns + " FROM requests r WHERE r.id < ? ORDER BY r.id DESC LIMIT ?",
-	{true, true}:   "SELECT " + summaryColumns + " FROM requests r WHERE r.group_id = ? AND r.id < ? ORDER BY r.id DESC LIMIT ?",
+	{false, false}: "SELECT " + listColumns + " FROM requests r ORDER BY r.id DESC LIMIT ?",
+	{true, false}:  "SELECT " + listColumns + " FROM requests r WHERE r.group_id = ? ORDER BY r.id DESC LIMIT ?",
+	{false, true}:  "SELECT " + listColumns + " FROM requests r WHERE r.id < ? ORDER BY r.id DESC LIMIT ?",
+	{true, true}:   "SELECT " + listColumns + " FROM requests r WHERE r.group_id = ? AND r.id < ? ORDER BY r.id DESC LIMIT ?",
 }
 
 // Requests lists captured requests, newest first.
@@ -265,7 +284,7 @@ func scanSummary(sc scanner, r *store.RequestSummary, extra ...any) error {
 	dest := append([]any{
 		&r.ID, &r.GroupID, &r.WindowID, &received, &r.PeerAddr,
 		&r.Proto, &r.Method, &r.Target, &r.Host, &r.HeadSize, &r.BodySize, &r.BodySizeExact,
-		&r.BodyStored, &parseError, &status,
+		&r.BodyStored, &parseError, &status, &r.Shortened,
 	}, extra...)
 	if err := sc.Scan(dest...); err != nil {
 		return err

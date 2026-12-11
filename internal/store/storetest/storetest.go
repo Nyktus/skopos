@@ -192,6 +192,7 @@ func Run(t *testing.T, f Factory) {
 		{"Drops", testDrops},
 		{"BatchIsAtomic", testBatchIsAtomic},
 		{"ListRequests", testListRequests},
+		{"ListBoundsValues", testListBoundsValues},
 		{"ConcurrentBatches", testConcurrentBatches},
 	}
 	for _, tc := range tests {
@@ -268,6 +269,19 @@ func testGroupConflictAndInvalid(e *env) {
 		"status 600":    func(s *store.GroupSpec) { s.Response.Status = 600 },
 		"responder":     func(s *store.GroupSpec) { s.Response.Responder = "openapi" },
 		"body too big":  func(s *store.GroupSpec) { s.Response.Body = make([]byte, store.MaxResponseBodyBytes+1) },
+		// Text that a store cannot keep faithfully, or a second spelling
+		// of a host that would get past the uniqueness of host and prefix.
+		"prefix not UTF-8":   func(s *store.GroupSpec) { s.PathPrefix = "/\xff" },
+		"prefix with NUL":    func(s *store.GroupSpec) { s.PathPrefix = "/a\x00" },
+		"host in upper case": func(s *store.GroupSpec) { s.Host = "Example" },
+		"host not UTF-8":     func(s *store.GroupSpec) { s.Host = "\xfe" },
+		"host with NUL":      func(s *store.GroupSpec) { s.Host = "a\x00" },
+		"header name not UTF-8": func(s *store.GroupSpec) {
+			s.Response.Headers = []store.Header{{Name: "X-\xff", Value: "1"}}
+		},
+		"header value with NUL": func(s *store.GroupSpec) {
+			s.Response.Headers = []store.Header{{Name: "X-A", Value: "a\x00b"}}
+		},
 	} {
 		spec := Spec("/x")
 		mutate(&spec)
@@ -694,6 +708,7 @@ func testBatchIsAtomic(e *env) {
 		"no window":                 func(r *store.Request) { r.WindowID = 0 },
 		"no time":                   func(r *store.Request) { r.ReceivedAt = time.Time{} },
 		"no peer":                   func(r *store.Request) { r.PeerAddr = "" },
+		"peer not UTF-8":            func(r *store.Request) { r.PeerAddr = "\xff" },
 		"status":                    func(r *store.Request) { r.ResponseStatus = 99 },
 	} {
 		bad := Req(w, e.clock.Now(), 2)
@@ -765,6 +780,11 @@ func testListRequests(e *env) {
 	}
 	if got, want := idsOf(e.list(store.RequestFilter{GroupID: b.ID, BeforeID: ids[5], Limit: 1})), []int64{ids[3]}; !slices.Equal(got, want) {
 		t.Errorf("group b after %d = %v, want %v", ids[5], got, want)
+	}
+	for _, r := range all {
+		if r.Shortened {
+			t.Errorf("short request %d marked as shortened", r.ID)
+		}
 	}
 	if empty := e.list(store.RequestFilter{GroupID: 999, Limit: 5}); empty == nil || len(empty) != 0 {
 		t.Errorf("unknown group = %#v, want an empty list", empty)
@@ -858,5 +878,48 @@ func testConcurrentBatches(e *env) {
 	}
 	if stored != captured || int64(stored)+dropped != int64(total) {
 		t.Errorf("stored %d, captured %d, dropped %d, total %d", stored, captured, dropped, total)
+	}
+}
+
+// testListBoundsValues checks that a list cuts long values, so that a list
+// of hostile requests with huge heads stays small, and that the full
+// request still has them whole.
+func testListBoundsValues(e *env) {
+	t := e.t
+	g := e.create("/a")
+	w := e.start(g.ID)
+	long := Req(w, e.clock.Now(), 1)
+	long.Target = bytes.Repeat([]byte{'t'}, 3*store.MaxListValueBytes)
+	long.Host = bytes.Repeat([]byte{'h'}, store.MaxListValueBytes+1)
+	long.Head = append(append([]byte("GET "), long.Target...), " HTTP/1.1\r\n\r\n"...)
+	long.HeadSize = int64(len(long.Head))
+	unreadable := Req(w, e.clock.Now(), 2)
+	unreadable.Proto, unreadable.Method, unreadable.Target = nil, nil, nil
+	unreadable.Host = []byte{}
+	ids := e.write(store.Batch{Requests: []store.Request{long, unreadable}})
+
+	list := e.list(store.RequestFilter{Limit: 10})
+	if len(list) != 2 {
+		t.Fatalf("list = %+v", list)
+	}
+	got := list[1]
+	if got.ID != ids[0] || !got.Shortened {
+		t.Errorf("long request: id %d, shortened %v", got.ID, got.Shortened)
+	}
+	if !bytes.Equal(got.Target, long.Target[:store.MaxListValueBytes]) ||
+		!bytes.Equal(got.Host, long.Host[:store.MaxListValueBytes]) || !bytes.Equal(got.Method, long.Method) {
+		t.Errorf("list values: target %d bytes, host %d bytes, method %q", len(got.Target), len(got.Host), got.Method)
+	}
+	short := list[0]
+	if short.Shortened || short.Target != nil || short.Proto != nil || short.Host == nil || len(short.Host) != 0 {
+		t.Errorf("list keeps nil and empty apart: target nil %v, proto nil %v, host nil %v len %d", short.Target == nil, short.Proto == nil, short.Host == nil, len(short.Host))
+	}
+
+	full, err := e.s.Request(e.ctx(), ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full.Shortened || !bytes.Equal(full.Target, long.Target) || !bytes.Equal(full.Host, long.Host) {
+		t.Errorf("full request: shortened %v, target %d bytes, host %d bytes", full.Shortened, len(full.Target), len(full.Host))
 	}
 }

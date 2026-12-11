@@ -148,9 +148,17 @@ func prepareFiles(ctx context.Context, dir string, logger *slog.Logger) (string,
 	if !fi.Mode().IsRegular() {
 		return "", fmt.Errorf("database file %s is not a regular file", strconv.Quote(path))
 	}
-	if fi.Mode().Perm()&0o077 != 0 {
-		logger.LogAttrs(ctx, slog.LevelWarn, "the database file is accessible to other users; restrict it to mode 0600",
-			slog.String("path", path), slog.String("mode", fi.Mode().Perm().String()))
+	// SQLite keeps the modes of a write-ahead log and index that exist
+	// already, for example from a copy.
+	for _, name := range []string{path, path + "-wal", path + "-shm"} {
+		fi, err := os.Stat(name)
+		if err != nil {
+			continue
+		}
+		if fi.Mode().Perm()&0o077 != 0 {
+			logger.LogAttrs(ctx, slog.LevelWarn, "a database file is accessible to other users; restrict it to mode 0600",
+				slog.String("path", name), slog.String("mode", fi.Mode().Perm().String()))
+		}
 	}
 	return path, nil
 }

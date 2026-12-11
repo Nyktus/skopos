@@ -12,6 +12,8 @@ Skopos keeps its state behind the interface in `internal/store`. The SQLite impl
 ## Schema
 
 - Everything that comes from a captured request is stored as bytes (`BLOB`, later `bytea`), exactly as received. `NULL` means that Skopos could not read a value, which differs from an empty value. Text columns hold only values that Skopos created or checked.
+- Text values are valid UTF-8 without NUL (`store.ValidText`). PostgreSQL rejects anything else in `text`, and JSON would replace invalid UTF-8 silently, so the store refuses such values instead of changing them. Host names are stored in lower case, so that one host cannot get two groups for the same prefix.
+- Lists of requests carry at most `store.MaxListValueBytes` of the protocol, method, target and host each and say when they cut a value; the full request has them whole. A list of hostile requests with huge heads therefore stays small.
 - Structure derived from the raw bytes, such as the header list, query parameters and cookies, is not stored. It is computed from the stored head when a request is read, so that it never disagrees with the raw bytes and improvements of the parser apply to requests captured earlier.
 - Bodies live in their own table, so that lists of requests never read them.
 - Times are microseconds since the Unix epoch, UTC, which is the precision of PostgreSQL.

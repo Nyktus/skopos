@@ -254,6 +254,10 @@ func TestCheckRequest(t *testing.T) {
 		"no window":                 func(r *store.Request) { r.WindowID = 0 },
 		"no time":                   func(r *store.Request) { r.ReceivedAt = time.Time{} },
 		"no peer":                   func(r *store.Request) { r.PeerAddr = "" },
+		"peer not UTF-8":            func(r *store.Request) { r.PeerAddr = "\xff" },
+		"peer with NUL":             func(r *store.Request) { r.PeerAddr = "a\x00" },
+		"peer too long":             func(r *store.Request) { r.PeerAddr = strings.Repeat("a", 129) },
+		"parse error not UTF-8":     func(r *store.Request) { r.ParseError = "\xff" },
 		"head larger than its size": func(r *store.Request) { r.HeadSize = int64(len(r.Head)) - 1 },
 		"body larger than its size": func(r *store.Request) { r.Body = []byte("abc"); r.BodySize = 2 },
 		"long parse error":          func(r *store.Request) { r.ParseError = strings.Repeat("x", 65) },
@@ -322,5 +326,26 @@ func TestSchemaConstraints(t *testing.T) {
 	}
 	if _, err := s.w.ExecContext(ctx, "INSERT INTO drop_counters VALUES ('no_group', NULL, 1, 1)"); err == nil {
 		t.Error("second count for the same reason without group: accepted")
+	}
+}
+
+// TestWarnsAboutOpenLog covers a write-ahead log that exists before the
+// start, for example from a copy: SQLite keeps its mode.
+func TestWarnsAboutOpenLog(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, FileName+"-wal"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(dir, FileName+"-wal"), 0o644); err != nil { //nolint:gosec // G302: the test needs a file others can read
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	s, err := Open(t.Context(), Options{Dir: dir, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close() //nolint:errcheck // test cleanup
+	if !strings.Contains(logs.String(), FileName+"-wal") {
+		t.Errorf("no warning about the write-ahead log in %q", logs.String())
 	}
 }
