@@ -1,0 +1,111 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - asciicheck
+    - bidichk
+    - bodyclose
+    - contextcheck
+    - copyloopvar
+    - depguard
+    - durationcheck
+    - errchkjson
+    - errname
+    - errorlint
+    - exhaustive
+    - fatcontext
+    - forbidigo
+    - gocheckcompilerdirectives
+    - gocritic
+    - godot
+    - gosec
+    - intrange
+    - misspell
+    - nilerr
+    - noctx
+    - nolintlint
+    - perfsprint
+    - revive
+    - rowserrcheck
+    - sloglint
+    - sqlclosecheck
+    - thelper
+    - unconvert
+    - unparam
+    - usestdlibvars
+
+  settings:
+    depguard:
+      rules:
+        main:
+          list-mode: lax
+          deny:
+            - pkg: math/rand$
+              desc: use crypto/rand for anything security-relevant, math/rand/v2 otherwise
+            - pkg: log$
+              desc: use log/slog
+            - pkg: html/template
+              desc: the server renders no markup; the web UI shows captured data as text
+            - pkg: os/exec
+              desc: Skopos runs no external programs
+        # The capture role faces untrusted networks. It holds no code of the
+        # web UI, its API or the sign-in, so that no route of the UI can be
+        # reached through it by mistake.
+        capture:
+          list-mode: lax
+          files:
+            - "**/internal/capture/**"
+          deny:
+            - pkg: github.com/Koebes26/skopos/internal/ui
+              desc: the capture role holds no code of the web UI
+            - pkg: github.com/Koebes26/skopos/internal/auth
+              desc: the capture role holds no code of the web UI
+
+    exhaustive:
+      default-signifies-exhaustive: true
+
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^(fmt\.Print.*|print|println)$
+          msg: write to an explicit io.Writer or use the logger
+        - pattern: ^os\.(Getenv|LookupEnv|Environ)$
+          msg: read configuration through the config package
+        - pattern: ^http\.(Get|Post|PostForm|Head)$
+          msg: Skopos sends no requests because of captured data
+
+    godot:
+      scope: declarations
+
+    misspell:
+      locale: US
+
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+
+    sloglint:
+      no-global: all
+      context: scope
+      static-msg: true
+      msg-style: lowercased
+      key-naming-case: snake
+
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters: [gosec]
+        text: G101
+      - path: internal/config/
+        linters: [forbidigo]
+        text: os\.(Getenv|LookupEnv|Environ)
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/Koebes26/skopos

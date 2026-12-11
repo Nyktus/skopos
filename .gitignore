@@ -1,0 +1,48 @@
+# Local files and notes
+/.localdev/
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.cer
+*.p12
+*.pfx
+
+# Runtime data: database, generated certificates
+/data/
+*.db
+*.db-shm
+*.db-wal
+
+# Web UI: the build output goes into the binary, the placeholder keeps the directory
+/web/node_modules/
+/web/dist/*
+!/web/dist/.gitkeep
+
+# Go
+/bin/
+/dist/
+*.test
+*.out
+*.coverprofile
+coverage.*
+go.work
+go.work.sum
+
+# Node
+node_modules/
+*.tsbuildinfo
+
+# Editors and operating systems
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+
+# Personal AI agent settings
+.claude/settings.local.json
+CLAUDE.local.md
