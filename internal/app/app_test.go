@@ -277,3 +277,17 @@ func TestRunRecordsAndFlushesOnShutdown(t *testing.T) {
 		t.Errorf("drops %+v", drops)
 	}
 }
+
+// TestRunReportsUnwrittenQueue: when the queue cannot be written within the
+// shutdown timeout, Run says so instead of returning as if all was stored.
+func TestRunReportsUnwrittenQueue(t *testing.T) {
+	cfg := testConfig(t, config.EnvRoles+"=capture")
+	_, stop := runApp(t, cfg)
+	// Too short for the writer to finish; listeners without connections
+	// still shut down at once.
+	cfg.ShutdownTimeout = time.Nanosecond
+	err := stop()
+	if err == nil || !strings.Contains(err.Error(), "queue was not written") {
+		t.Errorf("Run = %v, want the unwritten queue reported", err)
+	}
+}

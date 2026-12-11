@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Koebes26/skopos/internal/group"
 	"github.com/Koebes26/skopos/internal/rawhttp"
 	"github.com/Koebes26/skopos/internal/store"
 )
@@ -56,7 +57,7 @@ func TestConnSortsBytes(t *testing.T) {
 		c, peer, _ := pipeConn(t, connLimits{head: 1024, body: 1024})
 		feed(t, c, peer, []byte(head+body[:4]), step)
 		h := rawhttp.ParseHead(c.head())
-		c.startBody(h.End, &rawhttp.ChunkScanner{})
+		c.startBody(h.End, &rawhttp.ChunkScanner{}, 1024)
 		feed(t, c, peer, []byte(body[4:]+tail), step)
 		rec := c.finish()
 		if string(rec.head) != head || string(rec.body) != body || rec.bodySize != int64(len(body)) || !rec.bodyDone ||
@@ -82,7 +83,7 @@ func TestConnBodyAndTrailingLimits(t *testing.T) {
 	c, peer, _ := pipeConn(t, connLimits{head: 1024, body: 5})
 	head := "POST / HTTP/1.1\r\n\r\n"
 	feed(t, c, peer, []byte(head), 64)
-	c.startBody(len(head), &lengthFramer{remain: 10})
+	c.startBody(len(head), &lengthFramer{remain: 10}, 10)
 	trailing := strings.Repeat("t", store.MaxTrailingBytes+10)
 	feed(t, c, peer, []byte("0123456789"+trailing), 100)
 	rec := c.finish()
@@ -101,7 +102,7 @@ func TestConnBrokenFramingTakesEverything(t *testing.T) {
 	c, peer, _ := pipeConn(t, connLimits{head: 1024, body: 1024})
 	head := "POST / HTTP/1.1\r\n\r\n"
 	feed(t, c, peer, []byte(head), 64)
-	c.startBody(len(head), &rawhttp.ChunkScanner{})
+	c.startBody(len(head), &rawhttp.ChunkScanner{}, 1024)
 	rest := "zz\r\nabc\r\n0\r\n\r\nGET / HTTP/1.1\r\n\r\n"
 	feed(t, c, peer, []byte(rest), 3)
 	rec := c.finish()
@@ -378,4 +379,65 @@ func TestBodyError(t *testing.T) {
 			t.Errorf("%+v: %q, want %q", tc, got, tc.want)
 		}
 	}
+}
+
+// TestRequestOwnsItsBytes: a queued request must not keep the buffers of its
+// connection alive, and must not change when they do.
+func TestRequestOwnsItsBytes(t *testing.T) {
+	for _, framing := range []string{"length", "chunked"} {
+		t.Run(framing, func(t *testing.T) {
+			c, peer, _ := pipeConn(t, connLimits{head: 1024, body: 1024})
+			head := "POST /a%2Fb?x=1 HTTP/1.1\r\nHost: h.example\r\nContent-Length: 3\r\n\r\n"
+			body, f, bound := "abc", framer(&lengthFramer{remain: 3}), int64(3)
+			if framing == "chunked" {
+				head = "POST /a%2Fb?x=1 HTTP/1.1\r\nHost: h.example\r\nTransfer-Encoding: chunked\r\n\r\n"
+				body, f, bound = "3\r\nabc\r\n0\r\n\r\n", &rawhttp.ChunkScanner{}, 1024
+			}
+			feed(t, c, peer, []byte(head), 64)
+			parsed := rawhttp.ParseHead(c.head())
+			path, _ := group.ParseTarget(parsed.Target, nil)
+			d := group.Decision{Path: path, Group: 1, Window: 2, Responder: staticOK(t)}
+			c.startBody(parsed.End, f, bound)
+			feed(t, c, peer, []byte(body+"tail"), 2)
+			rec := c.finish()
+			req := newRequest(rec, &d, "")
+
+			want := []string{"POST", "/a%2Fb?x=1", "HTTP/1.1", "h.example", "/a/b", head, body, "tail"}
+			got := func() []string {
+				return []string{
+					string(req.Method), string(req.Target), string(req.Proto), string(req.Host),
+					string(req.Path), string(req.Head), string(req.Body), string(req.Trailing),
+				}
+			}
+			if strings.Join(got(), "|") != strings.Join(want, "|") {
+				t.Fatalf("request %q", got())
+			}
+			// The head buffer of the connection is larger than the head and
+			// stays with the connection: overwrite it.
+			c.mu.Lock()
+			pre := c.pre[:cap(c.pre)]
+			for i := range pre {
+				pre[i] = 'X'
+			}
+			c.mu.Unlock()
+			// Body and trailing buffers are handed over; the connection
+			// keeps counting but never writes to them again.
+			feed(t, c, peer, []byte("late"), 4)
+			if strings.Join(got(), "|") != strings.Join(want, "|") {
+				t.Errorf("request changed with the connection: %q", got())
+			}
+			if cap(req.Body) != len(req.Body) || cap(req.Trailing) != len(req.Trailing) {
+				t.Errorf("spare capacity: body %d/%d, trailing %d/%d", len(req.Body), cap(req.Body), len(req.Trailing), cap(req.Trailing))
+			}
+		})
+	}
+}
+
+func staticOK(t *testing.T) group.Responder {
+	t.Helper()
+	r, err := group.NewResponder(store.Response{Responder: store.ResponderStatic, Status: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }

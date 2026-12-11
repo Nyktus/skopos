@@ -55,8 +55,8 @@ type listener struct {
 
 // Run opens the store, then a listener for each role in cfg, and serves until
 // ctx ends or a listener fails. On the way out it stops accepting
-// connections, lets running requests finish for at most cfg.ShutdownTimeout
-// and closes the store.
+// connections, lets running requests finish and writes what the capture role
+// queued, all within cfg.ShutdownTimeout, and closes the store.
 func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Ready) (err error) {
 	// The store comes first: a database that cannot be opened or migrated
 	// stops the process before it accepts a single request.
@@ -72,15 +72,27 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 	logger.LogAttrs(ctx, slog.LevelInfo, "store opened", slog.String("dir", cfg.DataDir))
 
 	var servers []listener
-	var capt *capture.Server
-	if cfg.Has(config.RoleCapture) {
-		router, err := group.NewRouter(ctx, st)
-		if err != nil {
-			return fmt.Errorf("capture: %w", err)
+	// flush writes what the capture role queued; nil without the role or
+	// once it ran.
+	var flush func(context.Context) error
+	// On a return before serving, the queue is empty, but the writer still
+	// has to stop before the store closes. This runs before the store
+	// closes, because it was deferred later.
+	defer func() {
+		if flush != nil {
+			fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+			defer cancel()
+			err = errors.Join(err, flush(fctx))
 		}
-		capt, err = capture.NewServer(ctx, st, router, captureOptions(cfg), logger)
-		if err != nil {
-			return err
+	}()
+	if cfg.Has(config.RoleCapture) {
+		router, rerr := group.NewRouter(ctx, st)
+		if rerr != nil {
+			return fmt.Errorf("capture: %w", rerr)
+		}
+		capt, cerr := capture.NewServer(ctx, st, router, captureOptions(cfg), logger)
+		if cerr != nil {
+			return cerr
 		}
 		capt.HTTP.Addr = cfg.Capture.Addr
 		servers = append(servers, listener{role: config.RoleCapture, server: capt.HTTP, wrap: capt.Listener})
@@ -89,17 +101,14 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 			defer close(writerDone)
 			capt.Run(ctx)
 		}()
-		// Runs before the store closes: what is queued is written, within
-		// the shutdown timeout of its own.
-		defer func() {
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
-			defer cancel()
-			if cerr := capt.Close(ctx); cerr != nil {
-				err = errors.Join(err, cerr)
-				return
+		flush = func(ctx context.Context) error {
+			flush = nil
+			if err := capt.Close(ctx); err != nil {
+				return err
 			}
 			<-writerDone
-		}()
+			return nil
+		}
 	}
 	if cfg.Has(config.RoleUI) {
 		opts := ui.Options{Hosts: cfg.UI.Hosts}
@@ -160,11 +169,19 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 		logger.LogAttrs(context.WithoutCancel(ctx), slog.LevelError, "listener failed, shutting down",
 			slog.String("error", fmt.Sprint(err)))
 	}
-	runErrs = append(runErrs, shutdown(context.WithoutCancel(ctx), servers, cfg.ShutdownTimeout))
+	// One deadline for finishing requests and writing the queue, so that
+	// a stop takes no longer than the timeout an operator configured.
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+	defer cancel()
+	runErrs = append(runErrs, shutdown(sctx, servers))
 	// Shutdown and Close make every Serve return. Wait for all of them, so
 	// that no goroutine outlives Run and no second failure goes unreported.
 	for range running {
 		runErrs = append(runErrs, <-errs)
+	}
+	// The listeners are closed: nothing is queued any more.
+	if flush != nil {
+		runErrs = append(runErrs, flush(sctx))
 	}
 	return errors.Join(runErrs...)
 }
@@ -185,9 +202,7 @@ func captureOptions(cfg *config.Config) capture.Options {
 	}
 }
 
-func shutdown(ctx context.Context, servers []listener, timeout time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+func shutdown(ctx context.Context, servers []listener) error {
 	var errs []error
 	for _, s := range servers {
 		if err := s.server.Shutdown(ctx); err != nil {

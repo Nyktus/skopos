@@ -176,10 +176,15 @@ func (c *Conn) head() []byte {
 }
 
 // startBody tells the connection where the head ends and how the body is
-// framed. The bytes kept beyond the head are sorted at once.
-func (c *Conn) startBody(headEnd int, f framer) {
+// framed. The bytes kept beyond the head are sorted at once. bodyBound is
+// the most body bytes the request can have kept; the buffer for them is
+// allocated once, so that it does not grow past what it holds.
+func (c *Conn) startBody(headEnd int, f framer, bodyBound int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if n := min(bodyBound, c.limits.body); n > 0 {
+		c.body = make([]byte, 0, n)
+	}
 	headEnd = min(max(headEnd, 0), len(c.pre))
 	rest := c.pre[headEnd:]
 	c.pre = c.pre[:headEnd:headEnd]

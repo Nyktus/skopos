@@ -15,7 +15,7 @@ Skopos reads its configuration from environment variables only. It checks all of
 | `SKOPOS_CAPTURE_ADDR` | `:8080` | Listen address of the capture listener. |
 | `SKOPOS_UI_ADDR` | `127.0.0.1:9090` | Listen address of the web UI. Must differ from the capture address. The container image sets `:9090`. |
 | `SKOPOS_UI_HOSTS` | `localhost,127.0.0.1,::1` | Host names the web UI answers to, without a port, separated by a comma. Requests with any other `Host` header get `403`, which protects a UI on loopback against DNS rebinding. Add the name under which analysts reach the UI. |
-| `SKOPOS_SHUTDOWN_TIMEOUT` | `10s` | How long running requests may take to finish after `SIGTERM` or `SIGINT`. |
+| `SKOPOS_SHUTDOWN_TIMEOUT` | `10s` | How long running requests may take to finish after `SIGTERM` or `SIGINT`, together with writing the captured requests that still wait for the store. |
 
 ## Sign-in
 

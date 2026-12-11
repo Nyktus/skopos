@@ -122,23 +122,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	c.startBody(headEnd, framerFor(r))
+	c.startBody(headEnd, framerFor(r), h.bodyBound(r))
 	limitHit, readErr := drain(r.Body, h.maxRead)
 	rec := c.finish()
 
-	req := store.Request{
-		RequestSummary: store.RequestSummary{
-			GroupID: d.Group, WindowID: d.Window, ReceivedAt: rec.first, PeerAddr: r.RemoteAddr,
-			Proto: head.Proto, Method: head.Method, Target: head.Target, Path: d.Path, Host: hostHeader(&head),
-			HeadSize: int64(len(rec.head)), BodySize: rec.bodySize, BodySizeExact: rec.bodyDone,
-			TrailingSize: rec.trailingSize, ResponseStatus: d.Responder.Status(),
-		},
-		// The head is copied out of the connection's buffer, which may be
-		// larger, so that the queue holds no more memory than it counts.
-		Head:     bytes.Clone(rec.head),
-		Body:     nonNil(rec.body),
-		Trailing: nonNil(rec.trailing),
-	}
+	req := newRequest(rec, &d, code)
+	req.PeerAddr = r.RemoteAddr
 	if req.ReceivedAt.IsZero() {
 		req.ReceivedAt = h.now()
 	}
@@ -148,6 +137,45 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.usage.Cancel(reserved - size)
 	h.rec.Commit(req, reserved, size)
 	d.Responder.Respond(w, r)
+}
+
+// newRequest builds the record of a request from what its connection
+// recorded, so that a queued request holds the bytes it is counted with and
+// no more. The head is copied out of the connection's head buffer, which is
+// larger; the request line and the Host field are read again from the copy,
+// so that they share its memory. Body and trailing bytes are handed over
+// without spare capacity: after finish, the connection no longer writes to
+// them.
+func newRequest(rec recording, d *group.Decision, code string) store.Request {
+	head := bytes.Clone(rec.head)
+	parsed, _ := parseHead(head)
+	host := hostHeader(&parsed)
+	path := bytes.Clone(d.Path)
+	if code != ErrParserPanic {
+		// The same function the router used, on the same bytes.
+		path, _ = group.ParseTarget(parsed.Target, host)
+	}
+	return store.Request{
+		RequestSummary: store.RequestSummary{
+			GroupID: d.Group, WindowID: d.Window, ReceivedAt: rec.first,
+			Proto: parsed.Proto, Method: parsed.Method, Target: parsed.Target, Path: path, Host: host,
+			HeadSize: int64(len(rec.head)), BodySize: rec.bodySize, BodySizeExact: rec.bodyDone,
+			TrailingSize: rec.trailingSize, ResponseStatus: d.Responder.Status(),
+		},
+		Head:     head,
+		Body:     fit(rec.body),
+		Trailing: fit(rec.trailing),
+	}
+}
+
+// fit returns b without spare capacity, never nil. A buffer that grew while
+// bytes arrived has room beyond its length, which the queue would hold but
+// not count.
+func fit(b []byte) []byte {
+	if b != nil && cap(b) == len(b) {
+		return b
+	}
+	return append(make([]byte, 0, len(b)), b...)
 }
 
 // bodyBound is the most body bytes a request can have stored.
@@ -244,11 +272,4 @@ func bodyError(code string, rec recording, limitHit bool, readErr error) string 
 func cutShort(err error) bool {
 	var ne net.Error
 	return errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) || errors.As(err, &ne)
-}
-
-func nonNil(b []byte) []byte {
-	if b == nil {
-		return []byte{}
-	}
-	return b
 }
