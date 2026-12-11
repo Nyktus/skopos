@@ -39,6 +39,13 @@ func grp(id int64, prefix, host string, w *store.Window) store.Group {
 	return store.Group{ID: id, GroupSpec: s, Window: w}
 }
 
+// limited is a group whose last window ended at its limit.
+func limited(id int64, prefix string) store.Group {
+	g := grp(id, prefix, "", nil)
+	g.LastStop = store.StopLimit
+	return g
+}
+
 func win(id int64, limit, captured int) *store.Window {
 	return &store.Window{ID: id, Limit: limit, Captured: captured}
 }
@@ -60,6 +67,7 @@ func TestRouteOrderAndState(t *testing.T) {
 		grp(2, "/api", "", nil), // stopped
 		grp(3, "/", "only.example", win(13, 25, 0)),
 		grp(4, "/full", "", win(14, 5, 5)),
+		limited(6, "/done"),
 		grp(5, "/", "", win(15, 25, 0)),
 	)
 	r := newRouter(t, l)
@@ -78,6 +86,7 @@ func TestRouteOrderAndState(t *testing.T) {
 		{"/api/v1", "only.example", 1, 11, ""}, // order wins over host
 		{"/full/a", "h", 4, 0, store.DropLimitReached},
 		{"/fullx", "h", 5, 15, ""},
+		{"/done/x", "h", 6, 0, store.DropLimitReached}, // window closed by the store at its limit
 		{"*", "h", 5, 15, ""},
 		{"/%61pi/v1", "h", 1, 11, ""},
 		{"/api%2Fv1", "h", 1, 11, ""},
@@ -303,6 +312,14 @@ func TestServiceKeepsRouterCurrent(t *testing.T) {
 	if err != nil || string(got.Path) != "/hook/a" {
 		t.Fatalf("stored path = %q, %v", got.Path, err)
 	}
+	// After the store closed the window, a reload must not turn the full
+	// group into a stopped one.
+	if err := r.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if d := r.Route([]byte("/hook/a"), []byte("api.example")); d.Drop != store.DropLimitReached {
+		t.Fatalf("full group after reload: %+v", d)
+	}
 
 	// Start opens a new window with the full limit.
 	if _, err := svc.Start(ctx, hook.ID); err != nil {
@@ -342,6 +359,43 @@ func TestServiceKeepsRouterCurrent(t *testing.T) {
 	}
 	if d := r.Route([]byte("/hook"), []byte("api.example")); d.Drop != store.DropNoGroup {
 		t.Fatalf("after delete: %+v", d)
+	}
+}
+
+// cancelAfter cancels the caller's context right after the store accepted a
+// stop, like a client that goes away.
+type cancelAfter struct {
+	store.Store
+	cancel context.CancelFunc
+}
+
+func (c cancelAfter) StopGroup(ctx context.Context, id int64) error {
+	err := c.Store.StopGroup(ctx, id)
+	c.cancel()
+	return err
+}
+
+func TestServiceReloadsAfterTheCallerLeft(t *testing.T) {
+	t.Parallel()
+	st := openStore(t)
+	r := newRouter(t, st)
+	setup := NewService(st, r.Reload)
+	g, err := setup.Create(t.Context(), spec("/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setup.Start(t.Context(), g.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	svc := NewService(cancelAfter{Store: st, cancel: cancel}, r.Reload)
+	if err := svc.Stop(ctx, g.ID); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if d := r.Route([]byte("/"), nil); d.Drop != store.DropGroupStopped {
+		t.Fatalf("capture still records after the stop: %+v", d)
 	}
 }
 

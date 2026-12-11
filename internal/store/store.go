@@ -92,6 +92,11 @@ type Group struct {
 	CreatedAt time.Time
 	// Window is the open capture window, or nil when the group is stopped.
 	Window *Window
+	// LastStop says why the last capture window ended. It is empty while
+	// the group runs and for a group that never ran. The capture role
+	// uses it to count requests to a group that stopped at its limit as
+	// such, also after a restart.
+	LastStop StopReason
 }
 
 // Running reports whether the group records requests.

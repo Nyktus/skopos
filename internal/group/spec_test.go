@@ -34,6 +34,8 @@ func TestNormalizePrefix(t *testing.T) {
 	invalid := []string{
 		"", "test", " /test", "/a?b", "/a#b", "/a%41", "//", "/a//b", "/test//",
 		"/.", "/..", "/a/./b", "/a/../b", "/a/..", "/a\x00", "/a\x1b[31m", "/a\x7f", "/a\u0085",
+		// Format characters: bidirectional controls, zero-width characters.
+		"/a\u202e", "/a\u200b", "/\ufeffa", "/a\u2066b",
 		"/\xff", "/" + strings.Repeat("a", MaxPrefixBytes),
 	}
 	for _, in := range invalid {
@@ -70,7 +72,9 @@ func TestNormalizeHost(t *testing.T) {
 	invalid := []string{
 		":80", "example.com:", "example.com:0", "example.com:65536", "example.com:080", "example.com:+80",
 		"example.com:80:80", "exa mple", "exa/mple", "exämple", "a\x00", "[::1", "[::1]x", "[192.0.2.1]",
-		"[fe80::1%25eth0]", "[zz]", "user@example.com", strings.Repeat("a", MaxHostBytes+1),
+		"[fe80::1%25eth0]", "[zz]", "user@example.com",
+		// Unicode case folding must not turn these into ASCII.
+		"\u212aample.com", "\u0130nfo.example", strings.Repeat("a", MaxHostBytes+1),
 	}
 	for _, in := range invalid {
 		if got, err := NormalizeHost(in); !errors.Is(err, store.ErrInvalid) {

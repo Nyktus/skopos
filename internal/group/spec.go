@@ -62,8 +62,8 @@ func NormalizePrefix(p string) (string, error) {
 		return "", invalid("path prefix must be valid UTF-8")
 	case strings.ContainsAny(p, "?#%"):
 		return "", invalid("path prefix must not contain ?, # or %%")
-	case strings.IndexFunc(p, unicode.IsControl) >= 0:
-		return "", invalid("path prefix must not contain control characters")
+	case strings.IndexFunc(p, invisible) >= 0:
+		return "", invalid("path prefix must not contain control or format characters")
 	case strings.Contains(p, "//"):
 		return "", invalid("path prefix must not contain empty segments")
 	}
@@ -81,7 +81,9 @@ func NormalizePrefix(p string) (string, error) {
 // NormalizeHost checks the host of a group and returns it in lower case
 // without the default port 80. An empty host stands for any host. A
 // trailing dot stays: "example.com." is a different Host header, and a
-// group without a host catches it.
+// group without a host catches it. Only ASCII letters are lowered, because
+// Unicode case folding would turn characters such as the Kelvin sign into
+// ASCII and accept a host that was never written in ASCII.
 func NormalizeHost(h string) (string, error) {
 	if h == "" {
 		return "", nil
@@ -89,7 +91,7 @@ func NormalizeHost(h string) (string, error) {
 	if len(h) > MaxHostBytes {
 		return "", invalid("host must not be longer than %d bytes", MaxHostBytes)
 	}
-	h = strings.ToLower(h)
+	h = string(lowerASCII([]byte(h)))
 	name, port := h, ""
 	if strings.HasPrefix(h, "[") {
 		end := strings.IndexByte(h, ']')
@@ -125,6 +127,13 @@ func NormalizeHost(h string) (string, error) {
 		}
 	}
 	return name + port, nil
+}
+
+// invisible reports control characters and format characters such as
+// bidirectional controls and zero-width spaces. A prefix with one of them
+// would look like a different prefix in the UI and in logs.
+func invisible(r rune) bool {
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 }
 
 func hostByte(c byte) bool {

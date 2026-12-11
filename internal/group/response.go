@@ -52,7 +52,7 @@ func CheckResponse(r store.Response) error {
 	if len(r.Body) > MaxResponseBodyBytes {
 		return invalid("response body must not be longer than %d bytes", MaxResponseBodyBytes)
 	}
-	if !bodyAllowed(r.Status) && len(r.Body) > 0 {
+	if !contentAllowed(r.Status) && len(r.Body) > 0 {
 		return invalid("a response with status %d has no body", r.Status)
 	}
 	if len(r.Headers) > MaxResponseHeaders {
@@ -66,8 +66,12 @@ func CheckResponse(r store.Response) error {
 	return nil
 }
 
-func bodyAllowed(status int) bool {
-	return status != http.StatusNoContent && status != http.StatusNotModified
+// contentAllowed reports whether a response with status may carry content
+// (RFC 9110, section 15). net/http enforces this for 204 and 304 only and
+// would send a body with 205. Without a configured length, net/http sends
+// "Content-Length: 0" with a 205, which is what HTTP asks for.
+func contentAllowed(status int) bool {
+	return status != http.StatusNoContent && status != http.StatusResetContent && status != http.StatusNotModified
 }
 
 func checkHeader(h store.Header) error {
@@ -137,7 +141,7 @@ func NewResponder(r store.Response) (Responder, error) {
 	for _, h := range r.Headers {
 		s.header.Add(h.Name, h.Value)
 	}
-	if bodyAllowed(r.Status) {
+	if contentAllowed(r.Status) {
 		s.header.Set("Content-Length", strconv.Itoa(len(r.Body)))
 	}
 	if _, ok := s.header["Content-Type"]; !ok {

@@ -66,6 +66,7 @@ func TestCheckResponse(t *testing.T) {
 		"body too big":       func(r *store.Response) { r.Body = make([]byte, MaxResponseBodyBytes+1) },
 		"204 with body":      func(r *store.Response) { r.Status, r.Body = 204, []byte("x") },
 		"304 with body":      func(r *store.Response) { r.Status, r.Body = 304, []byte("x") },
+		"205 with body":      func(r *store.Response) { r.Status, r.Body = 205, []byte("x") },
 		"too many headers":   headers(append(many, h("X-A", "1"))...),
 		"empty name":         headers(h("", "v")),
 		"name too long":      headers(h(strings.Repeat("x", MaxHeaderNameBytes+1), "v")),
@@ -206,6 +207,11 @@ func TestRespondContentTypeAndNoBody(t *testing.T) {
 	}
 	if _, ok := headerLines(head)["Content-Length"]; ok {
 		t.Errorf("204 with Content-Length: %q", head)
+	}
+
+	head, body = rawResponse(t, store.Response{Responder: store.ResponderStatic, Status: 205}, http.MethodGet)
+	if got := headerLines(head)["Content-Length"]; len(got) != 1 || got[0] != "0" || body != "" {
+		t.Errorf("205: %q %q", head, body)
 	}
 
 	head, body = rawResponse(t, store.Response{Responder: store.ResponderStatic, Status: 200}, http.MethodGet)

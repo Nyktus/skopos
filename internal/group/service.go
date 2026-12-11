@@ -29,12 +29,14 @@ func NewService(st store.Store, changed func(context.Context) error) *Service {
 }
 
 // notify runs after a change the store accepted. The change stays; the
-// error says that the capture role does not know of it yet.
+// error says that the capture role does not know of it yet. The reload does
+// not end with the caller's context: a client that goes away right after
+// the change must not leave capture with the old groups.
 func (s *Service) notify(ctx context.Context, err error) error {
 	if err != nil {
 		return err
 	}
-	if err := s.changed(ctx); err != nil {
+	if err := s.changed(context.WithoutCancel(ctx)); err != nil {
 		return fmt.Errorf("group changed, but capture is not updated: %w", err)
 	}
 	return nil

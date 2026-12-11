@@ -5,6 +5,7 @@ package group
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 )
 
@@ -123,6 +124,21 @@ func TestMatches(t *testing.T) {
 		if got := matches(tc.prefix, tc.groupHost, path, []byte(tc.host)); got != tc.want {
 			t.Errorf("matches(%q, %q, %q, %q) = %v, want %v", tc.prefix, tc.groupHost, path, tc.host, got, tc.want)
 		}
+	}
+}
+
+// TestMatchesDoesNotAllocate guards the cost of a check that runs for every
+// group on every request.
+func TestMatchesDoesNotAllocate(t *testing.T) {
+	prefix := "/" + strings.Repeat("segment/", 20) + "end"
+	path := []byte(prefix + "/x")
+	allocs := testing.AllocsPerRun(100, func() {
+		if !matches(prefix, "", path, nil) {
+			t.Fatal("no match")
+		}
+	})
+	if allocs != 0 {
+		t.Errorf("matches allocates %v times per call", allocs)
 	}
 }
 

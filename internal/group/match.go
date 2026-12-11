@@ -93,15 +93,22 @@ func unhex(c byte) byte {
 // folding turns one byte sequence into another, and removes the default
 // port. The result is a new slice.
 func normalizeRequestHost(h []byte) []byte {
-	out := make([]byte, len(h))
-	for i, c := range h {
+	out := lowerASCII(h)
+	if p := bytes.LastIndexByte(out, ':'); p > 0 && string(out[p:]) == ":80" && out[p-1] != ':' {
+		out = out[:p]
+	}
+	return out
+}
+
+// lowerASCII returns a copy of b with ASCII letters in lower case and every
+// other byte unchanged.
+func lowerASCII(b []byte) []byte {
+	out := make([]byte, len(b))
+	for i, c := range b {
 		if 'A' <= c && c <= 'Z' {
 			c += 'a' - 'A'
 		}
 		out[i] = c
-	}
-	if p := bytes.LastIndexByte(out, ':'); p > 0 && string(out[p:]) == ":80" && out[p-1] != ':' {
-		out = out[:p]
 	}
 	return out
 }

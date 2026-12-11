@@ -45,6 +45,8 @@ type entry struct {
 	responder Responder
 	// slot is the open capture window, nil when the group is stopped.
 	slot *slot
+	// full means that the group stopped at its limit.
+	full bool
 }
 
 // slot counts the places of one capture window.
@@ -103,7 +105,10 @@ func (r *Router) Reload(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("group %d: %w", g.ID, err)
 		}
-		e := entry{id: g.ID, prefix: g.PathPrefix, host: g.Host, responder: resp}
+		e := entry{
+			id: g.ID, prefix: g.PathPrefix, host: g.Host, responder: resp,
+			full: g.LastStop == store.StopLimit,
+		}
 		if w := g.Window; w != nil {
 			s := old[w.ID]
 			if s == nil {
@@ -156,6 +161,9 @@ func (d *Decision) Release() {
 // Route decides about a request from its target and Host header as they
 // arrived. The first group in the order that matches takes the request,
 // whether it runs or not: a stopped group does not pass the request on.
+// A request to a group that reached its limit counts as limit_reached, both
+// while its window is still open here and after the store closed it, so
+// that the reason does not depend on when the store wrote the batch.
 func (r *Router) Route(target, hostHeader []byte) Decision {
 	path, host := ParseTarget(target, hostHeader)
 	d := Decision{Path: path, Drop: store.DropNoGroup}
@@ -169,6 +177,8 @@ func (r *Router) Route(target, hostHeader []byte) Decision {
 		}
 		d.Group = e.id
 		switch {
+		case e.slot == nil && e.full:
+			d.Drop = store.DropLimitReached
 		case e.slot == nil:
 			d.Drop = store.DropGroupStopped
 		case !e.slot.reserve():

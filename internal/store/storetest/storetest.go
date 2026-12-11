@@ -396,6 +396,9 @@ func testReorderGroups(e *env) {
 func testStartStop(e *env) {
 	t := e.t
 	g := e.createLimit("/a", 5)
+	if got := e.groups()[0].LastStop; got != "" {
+		t.Errorf("LastStop of a new group = %q", got)
+	}
 	w := e.start(g.ID)
 	if !w.Open() || w.GroupID != g.ID || w.Limit != 5 || w.Captured != 0 || !w.StartedAt.Equal(e.clock.Now()) {
 		t.Fatalf("window = %+v", w)
@@ -417,8 +420,8 @@ func testStartStop(e *env) {
 	if got.Open() || got.StopReason != store.StopManual || !got.StoppedAt.Equal(stopAt) {
 		t.Errorf("stopped window = %+v", got)
 	}
-	if e.groups()[0].Running() {
-		t.Error("group still running")
+	if gs := e.groups(); gs[0].Running() || gs[0].LastStop != store.StopManual {
+		t.Errorf("stopped group: running %v, LastStop %q", gs[0].Running(), gs[0].LastStop)
 	}
 	if err := e.s.StopGroup(e.ctx(), g.ID); err != nil {
 		t.Errorf("stopping a stopped group: %v", err)
@@ -431,6 +434,9 @@ func testStartStop(e *env) {
 	next := e.start(g.ID)
 	if next.ID == w.ID || next.Captured != 0 || !next.Open() {
 		t.Errorf("restart = %+v", next)
+	}
+	if got := e.groups()[0].LastStop; got != "" {
+		t.Errorf("LastStop of a running group = %q", got)
 	}
 }
 
@@ -573,8 +579,16 @@ func testLimit(e *env) {
 	if got.Captured != 3 || got.StopReason != store.StopLimit || !got.StoppedAt.Equal(reqs[2].ReceivedAt) {
 		t.Fatalf("full window = %+v", got)
 	}
-	if e.groups()[0].Running() {
-		t.Error("group still running after its limit")
+	if gs := e.groups(); gs[0].Running() || gs[0].LastStop != store.StopLimit {
+		t.Errorf("group after its limit: running %v, LastStop %q", gs[0].Running(), gs[0].LastStop)
+	}
+	// The newest window counts, not the first one.
+	e.start(g.ID)
+	if err := e.s.StopGroup(e.ctx(), g.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.groups()[0].LastStop; got != store.StopManual {
+		t.Errorf("LastStop after a manual stop that followed the limit = %q", got)
 	}
 
 	// A request beyond the limit is counted, not stored.
