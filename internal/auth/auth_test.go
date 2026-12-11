@@ -149,6 +149,38 @@ func TestThrottleTableIsBounded(t *testing.T) {
 	}
 }
 
+// A full table is pruned at most once per interval, so that clients with
+// ever new addresses cannot make every request walk the table.
+func TestThrottlePrunesAtMostOncePerInterval(t *testing.T) {
+	c := newClock()
+	th := NewThrottle(2, time.Minute, 4, c.Now)
+	for i := range 4 {
+		// Empty each bucket, so that it takes two intervals to refill.
+		p := prefix(t, "192.0.2."+string(rune('1'+i))+":1")
+		th.Take(p)
+		th.Take(p)
+	}
+	// At 1.5 intervals the entries have not refilled yet: the prune finds
+	// nothing, and the new client goes to the overflow bucket.
+	c.Advance(90 * time.Second)
+	th.Take(prefix(t, "198.51.100.1:1"))
+	if th.Len() != 4 {
+		t.Fatalf("len = %d, want 4", th.Len())
+	}
+	// At 2 intervals the entries have refilled, but the last prune was only
+	// half an interval ago.
+	c.Advance(30 * time.Second)
+	th.Take(prefix(t, "198.51.100.2:1"))
+	if th.Len() != 4 {
+		t.Fatalf("pruned again within one interval: len = %d", th.Len())
+	}
+	c.Advance(30 * time.Second)
+	th.Take(prefix(t, "198.51.100.3:1"))
+	if th.Len() != 1 {
+		t.Fatalf("no prune after the interval: len = %d, want 1", th.Len())
+	}
+}
+
 func TestThrottleConcurrentTakes(t *testing.T) {
 	th := NewThrottle(DefaultBurst, time.Hour, 16, time.Now)
 	client := prefix(t, "192.0.2.9:1")

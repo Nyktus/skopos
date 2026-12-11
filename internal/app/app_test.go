@@ -5,6 +5,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -140,6 +141,38 @@ func TestRunSingleRole(t *testing.T) {
 	}
 	if err := stop(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// brokenListener fails on the first Accept, as a listener does whose socket
+// broke while serving.
+type brokenListener struct{ net.Listener }
+
+func (l brokenListener) Accept() (net.Conn, error) {
+	return nil, errors.New("accept failed")
+}
+
+func TestRunReportsEveryFailedListener(t *testing.T) {
+	orig := listen
+	t.Cleanup(func() { listen = orig })
+	listen = func(ctx context.Context, addr string) (net.Listener, error) {
+		ln, err := orig(ctx, addr)
+		return brokenListener{ln}, err
+	}
+
+	cfg := testConfig(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	// Run must return on its own, without the context ending, and name both
+	// listeners.
+	err := Run(ctx, cfg, slog.New(slog.DiscardHandler), nil)
+	if ctx.Err() != nil {
+		t.Fatal("Run waited for the context instead of returning on the failure")
+	}
+	for _, want := range []string{"capture listener: accept failed", "ui listener: accept failed"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Run = %v, want it to contain %q", err, want)
+		}
 	}
 }
 

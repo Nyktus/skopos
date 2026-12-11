@@ -31,9 +31,15 @@ func run(stderr io.Writer) int {
 	logger := newLogger(stderr, cfg)
 
 	// Container platforms stop a process with SIGTERM; a terminal sends
-	// SIGINT.
+	// SIGINT. The first signal starts a graceful shutdown. Restoring the
+	// default handling right away lets a second signal end the process at
+	// once if the shutdown hangs.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
+	go func() {
+		<-ctx.Done()
+		stop()
+	}()
 
 	if err := app.Run(ctx, cfg, logger, nil); err != nil {
 		logger.LogAttrs(context.Background(), slog.LevelError, "stopped with an error", slog.String("error", err.Error()))

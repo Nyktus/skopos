@@ -26,9 +26,10 @@ type Throttle struct {
 	maxEntries int
 	now        func() time.Time
 
-	mu       sync.Mutex
-	entries  map[netip.Prefix]*bucket
-	overflow bucket
+	mu        sync.Mutex
+	entries   map[netip.Prefix]*bucket
+	overflow  bucket
+	lastPrune time.Time
 }
 
 type bucket struct {
@@ -88,8 +89,12 @@ func (t *Throttle) bucketFor(client netip.Prefix, now time.Time) *bucket {
 	if b, ok := t.entries[client]; ok {
 		return b
 	}
-	if len(t.entries) >= t.maxEntries {
+	// Pruning walks the whole table. Doing it at most once per interval
+	// keeps an attacker who rotates addresses from making every request
+	// pay for it; no bucket refills faster than that anyway.
+	if len(t.entries) >= t.maxEntries && now.Sub(t.lastPrune) >= t.interval {
 		t.prune(now)
+		t.lastPrune = now
 	}
 	if len(t.entries) >= t.maxEntries {
 		return &t.overflow

@@ -41,9 +41,9 @@ Listener modes:
 
 - **Two listeners** (default): capture and UI on separate ports; the UI listens on loopback only unless configured otherwise.
 - **Single port**, for platforms that route one port to a container (Azure App Service): the UI answers only on a configured admin host name and always requires sign-in; every other request is captured.
+- **Separate processes:** one instance runs `capture`, another `ui`, sharing a PostgreSQL database.
 
 Sign-in is HTTP Basic authentication with one account: `SKOPOS_ADMIN_USER` (default `admin`) and `SKOPOS_ADMIN_PASSWORD`. Setting the password enables it. A UI that listens on anything but loopback requires it; without a password, the server refuses to start.
-- **Separate processes:** one instance runs `capture`, another `ui`, sharing a PostgreSQL database.
 
 ## Domain language
 

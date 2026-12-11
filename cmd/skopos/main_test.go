@@ -5,10 +5,26 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Koebes26/skopos/internal/config"
 )
+
+// cleanEnv removes every setting of Skopos from the environment for the
+// duration of the test, so that a password or address in the developer's
+// shell cannot change the outcome.
+func cleanEnv(t *testing.T) {
+	t.Helper()
+	for _, k := range config.Names() {
+		t.Setenv(k, "") // registers the restore of the original value
+		if err := os.Unsetenv(k); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
 // runWithDeadline fails the test instead of hanging when run starts serving
 // although it should have refused.
@@ -29,6 +45,7 @@ func runWithDeadline(t *testing.T) (int, string) {
 // TestRefusesOpenUIWithoutPassword checks the start rule end to end: a UI
 // that other machines can reach does not start without a password.
 func TestRefusesOpenUIWithoutPassword(t *testing.T) {
+	cleanEnv(t)
 	t.Setenv("SKOPOS_CAPTURE_ADDR", "127.0.0.1:18080")
 	t.Setenv("SKOPOS_UI_ADDR", ":19090")
 	code, out := runWithDeadline(t)
@@ -41,6 +58,7 @@ func TestRefusesOpenUIWithoutPassword(t *testing.T) {
 }
 
 func TestRefusesUnknownSetting(t *testing.T) {
+	cleanEnv(t)
 	t.Setenv("SKOPOS_CAPTURE_ADDR", "127.0.0.1:18080")
 	t.Setenv("SKOPOS_UI_ADRR", "127.0.0.1:19090")
 	if code, out := runWithDeadline(t); code != 2 || !strings.Contains(out, "SKOPOS_UI_ADRR") {

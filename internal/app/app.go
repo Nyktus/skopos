@@ -36,6 +36,13 @@ var uiLimits = httpx.Limits{
 // it to learn the port of a listener on ":0".
 type Ready func(role config.Role, addr net.Addr)
 
+// listen opens a listener. Tests replace it to make a listener fail while
+// it serves.
+var listen = func(ctx context.Context, addr string) (net.Listener, error) {
+	var lc net.ListenConfig
+	return lc.Listen(ctx, "tcp", addr)
+}
+
 type listener struct {
 	role   config.Role
 	server *http.Server
@@ -74,9 +81,8 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 
 	// Open every listener before serving any, so that a port conflict stops
 	// the process before it accepts a single request.
-	var lc net.ListenConfig
 	for i := range servers {
-		ln, err := lc.Listen(ctx, "tcp", servers[i].server.Addr)
+		ln, err := listen(ctx, servers[i].server.Addr)
 		if err != nil {
 			closeAll(servers)
 			return fmt.Errorf("%s listener: %w", servers[i].role, err)
@@ -104,16 +110,24 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 		}
 	}
 
-	var runErr error
+	var runErrs []error
+	running := len(servers)
 	select {
 	case <-ctx.Done():
 		logger.LogAttrs(context.WithoutCancel(ctx), slog.LevelInfo, "shutting down")
-	case runErr = <-errs:
+	case err := <-errs:
+		running--
+		runErrs = append(runErrs, err)
 		logger.LogAttrs(context.WithoutCancel(ctx), slog.LevelError, "listener failed, shutting down",
-			slog.String("error", fmt.Sprint(runErr)))
+			slog.String("error", fmt.Sprint(err)))
 	}
-	shutdownErr := shutdown(context.WithoutCancel(ctx), servers, cfg.ShutdownTimeout)
-	return errors.Join(runErr, shutdownErr)
+	runErrs = append(runErrs, shutdown(context.WithoutCancel(ctx), servers, cfg.ShutdownTimeout))
+	// Shutdown and Close make every Serve return. Wait for all of them, so
+	// that no goroutine outlives Run and no second failure goes unreported.
+	for range running {
+		runErrs = append(runErrs, <-errs)
+	}
+	return errors.Join(runErrs...)
 }
 
 func shutdown(ctx context.Context, servers []listener, timeout time.Duration) error {

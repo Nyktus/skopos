@@ -200,6 +200,11 @@ var known = []string{
 	EnvCaptureWriteTimeout, EnvCaptureIdleTimeout,
 }
 
+// Names returns the names of all environment variables that Load reads.
+func Names() []string {
+	return slices.Clone(known)
+}
+
 // IsLoopback reports whether a listen address accepts connections from the
 // local machine only. An empty host, as in ":9090", listens on every
 // interface and is not loopback. Host names other than "localhost" are not
