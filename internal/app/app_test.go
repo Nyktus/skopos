@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/Koebes26/skopos/internal/config"
+	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Koebes26/skopos/internal/store/sqlite"
 )
 
 func testConfig(t *testing.T, env ...string) *config.Config {
@@ -217,5 +219,61 @@ func TestRunFailsWithoutStore(t *testing.T) {
 	}
 	if ready {
 		t.Error("a listener served although the store could not open")
+	}
+}
+
+// TestRunRecordsAndFlushesOnShutdown: a request to a running group is
+// answered by the group and reaches the store before Run returns, even when
+// the writer had no time to write it on its own.
+func TestRunRecordsAndFlushesOnShutdown(t *testing.T) {
+	cfg := testConfig(t, config.EnvRoles+"=capture")
+	st, err := sqlite.Open(t.Context(), sqlite.Options{Dir: cfg.DataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := st.CreateGroup(t.Context(), store.GroupSpec{
+		PathPrefix: "/hook", Limit: 5,
+		Response: store.Response{Responder: store.ResponderStatic, Status: http.StatusAccepted},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.StartGroup(t.Context(), g.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	addrs, stop := runApp(t, cfg)
+	capture := "http://" + addrs[config.RoleCapture]
+	if status, _ := get(t, capture+"/hook/x", "", ""); status != http.StatusAccepted {
+		t.Errorf("recorded request: %d", status)
+	}
+	if status, _ := get(t, capture+"/other", "", ""); status != http.StatusNotFound {
+		t.Errorf("request without group: %d", status)
+	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err = sqlite.Open(t.Context(), sqlite.Options{Dir: cfg.DataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close() //nolint:errcheck // test cleanup
+	list, err := st.Requests(t.Context(), store.RequestFilter{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || string(list[0].Path) != "/hook/x" || list[0].ResponseStatus != http.StatusAccepted {
+		t.Errorf("stored %+v", list)
+	}
+	drops, err := st.Drops(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(drops) != 1 || drops[0].Reason != store.DropNoGroup || drops[0].Count != 1 {
+		t.Errorf("drops %+v", drops)
 	}
 }

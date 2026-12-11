@@ -27,5 +27,5 @@ Package `internal/group` decides which group takes a request, whether the group 
 - A group answers with a fixed status (200 to 599), headers and a body of at most 64 KiB. Statuses 204, 205 and 304 have no body.
 - At most 32 headers. A name is a token of at most 128 bytes; a value has at most 4 KiB, no control characters except tab and no leading or trailing white space.
 - Hop-by-hop headers (`Connection`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`) and `Content-Length` are refused: they belong to the connection, which `net/http` manages. `WWW-Authenticate` and `Proxy-Authenticate` are refused, because the capture listener never asks for credentials.
-- The response carries exactly the configured headers plus `Content-Length`, `Date` and, when the client asked for it, `Connection: close`. Without a configured `Content-Type`, none is sent: `net/http` does not guess one from the body.
+- The response carries exactly the configured headers plus `Content-Length`, `Date` and `Connection: close`, because the capture listener answers one request per connection. Without a configured `Content-Type`, none is sent: `net/http` does not guess one from the body.
 - A responder is one kind of response. The fixed answer is the only one so far; others can be added without changing the stored groups.

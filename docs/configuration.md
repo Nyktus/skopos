@@ -33,14 +33,29 @@ Basic authentication sends the credentials with every request. Outside loopback,
 
 ## Limits of the capture listener
 
+The capture listener answers one request per connection and closes it (`Connection: close`). Bytes that arrive after the request and before the answer, such as a pipelined or smuggled second request, are stored with it as trailing bytes (at most 4 KiB).
+
 | Variable | Default | Range | Meaning |
 |---|---|---|---|
 | `SKOPOS_CAPTURE_MAX_HEADER_BYTES` | `65536` | 1024 to 1048576 | Size of the request line and headers. Larger requests get `431`. |
 | `SKOPOS_CAPTURE_MAX_BODY_BYTES` | `1048576` | 0 to 67108864 | Bytes of a body that are stored. |
+| `SKOPOS_CAPTURE_MAX_READ_BYTES` | `16777216` | 0 to 1073741824 | Bytes of a body that are read to learn its size; beyond the stored part they are discarded. A larger body is stored with its size as a lower bound, and the connection is closed after the answer. Not smaller than `SKOPOS_CAPTURE_MAX_BODY_BYTES`. |
+| `SKOPOS_CAPTURE_MAX_CONNECTIONS` | `256` | 1 to 65535 | Connections served at a time. A connection beyond that is closed at once and counted. |
 | `SKOPOS_CAPTURE_READ_HEADER_TIMEOUT` | `10s` | | Time to read the request line and headers. Not longer than the read timeout. |
 | `SKOPOS_CAPTURE_READ_TIMEOUT` | `30s` | | Time to read the whole request. |
 | `SKOPOS_CAPTURE_WRITE_TIMEOUT` | `30s` | | Time to write the response. |
-| `SKOPOS_CAPTURE_IDLE_TIMEOUT` | `60s` | | Time a kept-alive connection may wait for the next request. |
+
+## Queue and stored bytes
+
+Captured requests go to the store through a queue, so that an answer never waits for the database. A request that does not fit into the queue or the store is not recorded: it gets the same `404` as a request that matches no group, and it is counted.
+
+| Variable | Default | Range | Meaning |
+|---|---|---|---|
+| `SKOPOS_QUEUE_SIZE` | `1000` | 1 to 1000000 | Requests that wait for the store. |
+| `SKOPOS_QUEUE_MAX_BYTES` | `67108864` | 1048576 to 4294967296 | Bytes of requests that wait for the store. Must hold at least one request of the largest size: header limit plus 4 KiB, body limit and 4 KiB of trailing bytes. |
+| `SKOPOS_MAX_STORAGE_BYTES` | `1073741824` | 1048576 to 1099511627776 | Captured bytes the store keeps: heads, stored bodies and trailing bytes. The database file is larger, by its own structure and its write-ahead log. When the limit is reached, new requests are counted as `storage_full`; groups keep running, and nothing is deleted on its own. Delete groups to make room. |
+
+A request is admitted when its largest possible size fits: its head, its body up to the stored limit (or its `Content-Length`, if smaller) and 4 KiB of trailing bytes. Once admitted, it counts with its real size.
 
 ## Storage and logging
 

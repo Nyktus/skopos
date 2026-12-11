@@ -63,6 +63,9 @@ CREATE TABLE requests (
     body_size       INTEGER NOT NULL CHECK (body_size >= 0),
     body_size_exact INTEGER NOT NULL CHECK (body_size_exact IN (0, 1)),
     body_stored     INTEGER NOT NULL CHECK (body_stored BETWEEN 0 AND body_size),
+    -- Bytes after the end of the request; the first of them are kept in
+    -- request_bodies.trailing.
+    trailing_size   INTEGER NOT NULL DEFAULT 0 CHECK (trailing_size >= 0),
     parse_error     TEXT    CHECK (length(parse_error) BETWEEN 1 AND 64),
     response_status INTEGER CHECK (response_status BETWEEN 100 AND 599),
     -- The window must belong to the group.
@@ -72,20 +75,24 @@ CREATE TABLE requests (
 CREATE INDEX requests_group ON requests (group_id, id);
 CREATE INDEX requests_window ON requests (window_id);
 
--- Bodies live apart, so that lists of requests never read them.
+-- Bodies and trailing bytes live apart, so that lists of requests never read
+-- them. A row exists when either is not empty.
 CREATE TABLE request_bodies (
     request_id INTEGER PRIMARY KEY REFERENCES requests (id) ON DELETE CASCADE,
-    body       BLOB NOT NULL
+    body       BLOB NOT NULL,
+    trailing   BLOB NOT NULL DEFAULT x'' CHECK (length(trailing) <= 4096)
 ) STRICT;
 
 -- Requests that were not recorded, by reason and group.
 CREATE TABLE drop_counters (
-    reason   TEXT    NOT NULL CHECK (reason IN ('queue_full', 'storage_full', 'group_stopped', 'limit_reached', 'no_group')),
+    reason   TEXT    NOT NULL CHECK (reason IN ('queue_full', 'storage_full', 'group_stopped', 'limit_reached', 'no_group',
+                                                'connection_limit', 'malformed', 'incomplete')),
     group_id INTEGER REFERENCES groups (id) ON DELETE CASCADE,
     count    INTEGER NOT NULL CHECK (count > 0),
     last_at  INTEGER NOT NULL,
     CHECK (reason NOT IN ('group_stopped', 'limit_reached') OR group_id IS NOT NULL),
-    CHECK (reason <> 'no_group' OR group_id IS NULL)
+    -- These arise before a request is matched to a group, or for none.
+    CHECK (reason NOT IN ('no_group', 'connection_limit', 'malformed', 'incomplete') OR group_id IS NULL)
 ) STRICT;
 
 CREATE UNIQUE INDEX drop_counters_key ON drop_counters (reason, coalesce(group_id, 0));

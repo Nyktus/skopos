@@ -108,17 +108,17 @@ func insertRequest(ctx context.Context, tx *sql.Tx, r *store.Request) (int64, er
 	var id int64
 	if err := tx.QueryRowContext(ctx, `INSERT INTO requests
 		(group_id, window_id, received_at, peer_addr, proto, method, target, path, host, head, head_size,
-		 body_size, body_size_exact, body_stored, parse_error, response_status)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		 body_size, body_size_exact, body_stored, trailing_size, parse_error, response_status)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 		r.GroupID, r.WindowID, at, r.PeerAddr,
 		nullBlob(r.Proto), nullBlob(r.Method), nullBlob(r.Target), nullBlob(r.Path), nullBlob(r.Host),
-		blob(r.Head), r.HeadSize, r.BodySize, r.BodySizeExact, len(r.Body),
+		blob(r.Head), r.HeadSize, r.BodySize, r.BodySizeExact, len(r.Body), r.TrailingSize,
 		parseError, status).Scan(&id); err != nil {
 		return 0, err
 	}
-	if len(r.Body) > 0 {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO request_bodies (request_id, body) VALUES (?, ?)",
-			id, r.Body); err != nil {
+	if len(r.Body) > 0 || len(r.Trailing) > 0 {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO request_bodies (request_id, body, trailing) VALUES (?, ?, ?)",
+			id, blob(r.Body), blob(r.Trailing)); err != nil {
 			return 0, err
 		}
 	}
@@ -140,6 +140,8 @@ func checkRequest(r *store.Request) error {
 		return fmt.Errorf("%w: head size is smaller than the stored head", store.ErrInvalid)
 	case r.BodySize < int64(len(r.Body)):
 		return fmt.Errorf("%w: body size is smaller than the stored body", store.ErrInvalid)
+	case len(r.Trailing) > store.MaxTrailingBytes || r.TrailingSize < int64(len(r.Trailing)):
+		return fmt.Errorf("%w: trailing bytes must fit their size and at most %d bytes", store.ErrInvalid, store.MaxTrailingBytes)
 	case len(r.ParseError) > 64 || !store.ValidText(r.ParseError):
 		return fmt.Errorf("%w: parse error code must be text of at most 64 bytes", store.ErrInvalid)
 	case r.ResponseStatus != 0 && (r.ResponseStatus < 100 || r.ResponseStatus > 599):
@@ -150,17 +152,17 @@ func checkRequest(r *store.Request) error {
 
 func checkDrop(d store.Drop) error {
 	switch d.Reason {
-	case store.DropQueueFull, store.DropStorageFull:
-	case store.DropGroupStopped, store.DropLimitReached:
-		if d.GroupID == 0 {
-			return fmt.Errorf("%w: %s needs a group", store.ErrInvalid, d.Reason)
-		}
-	case store.DropNoGroup:
-		if d.GroupID != 0 {
-			return fmt.Errorf("%w: %s cannot have a group", store.ErrInvalid, d.Reason)
-		}
+	case store.DropQueueFull, store.DropStorageFull, store.DropGroupStopped, store.DropLimitReached,
+		store.DropNoGroup, store.DropConnectionLimit, store.DropMalformed, store.DropIncomplete:
 	default:
 		return fmt.Errorf("%w: unknown reason %q", store.ErrInvalid, d.Reason)
+	}
+	required, allowed := d.Reason.Grouped()
+	if required && d.GroupID == 0 {
+		return fmt.Errorf("%w: %s needs a group", store.ErrInvalid, d.Reason)
+	}
+	if !allowed && d.GroupID != 0 {
+		return fmt.Errorf("%w: %s cannot have a group", store.ErrInvalid, d.Reason)
 	}
 	if d.Count <= 0 || d.At.IsZero() || d.GroupID < 0 {
 		return fmt.Errorf("%w: count, time and group must be set", store.ErrInvalid)
@@ -206,10 +208,10 @@ func addDrop(ctx context.Context, tx *sql.Tx, d store.Drop) error {
 var (
 	summaryColumns = `r.id, r.group_id, r.window_id, r.received_at, r.peer_addr,
 	r.proto, r.method, r.target, r.path, r.host, r.head_size, r.body_size, r.body_size_exact,
-	r.body_stored, r.parse_error, r.response_status, 0`
+	r.body_stored, r.trailing_size, r.parse_error, r.response_status, 0`
 	listColumns = fmt.Sprintf(`r.id, r.group_id, r.window_id, r.received_at, r.peer_addr,
 	%[2]s, %[3]s, %[4]s, %[5]s, %[6]s,
-	r.head_size, r.body_size, r.body_size_exact, r.body_stored, r.parse_error, r.response_status,
+	r.head_size, r.body_size, r.body_size_exact, r.body_stored, r.trailing_size, r.parse_error, r.response_status,
 	max(coalesce(length(r.proto), 0), coalesce(length(r.method), 0), coalesce(length(r.target), 0),
 	    coalesce(length(r.path), 0), coalesce(length(r.host), 0)) > %[1]d`,
 		store.MaxListValueBytes, cut("r.proto"), cut("r.method"), cut("r.target"), cut("r.path"), cut("r.host"))
@@ -225,14 +227,17 @@ func cut(col string) string {
 // Request returns a captured request with its raw bytes.
 func (s *Store) Request(ctx context.Context, id int64) (store.Request, error) {
 	var r store.Request
-	row := s.r.QueryRowContext(ctx, "SELECT "+summaryColumns+`, r.head, b.body
+	row := s.r.QueryRowContext(ctx, "SELECT "+summaryColumns+`, r.head, b.body, b.trailing
 		FROM requests r LEFT JOIN request_bodies b ON b.request_id = r.id WHERE r.id = ?`, id)
-	err := scanSummary(row, &r.RequestSummary, &r.Head, &r.Body)
+	err := scanSummary(row, &r.RequestSummary, &r.Head, &r.Body, &r.Trailing)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, store.ErrNotFound
 	}
 	if r.Body == nil {
 		r.Body = []byte{}
+	}
+	if r.Trailing == nil {
+		r.Trailing = []byte{}
 	}
 	return r, err
 }
@@ -284,7 +289,7 @@ func scanSummary(sc scanner, r *store.RequestSummary, extra ...any) error {
 	dest := append([]any{
 		&r.ID, &r.GroupID, &r.WindowID, &received, &r.PeerAddr,
 		&r.Proto, &r.Method, &r.Target, &r.Path, &r.Host, &r.HeadSize, &r.BodySize, &r.BodySizeExact,
-		&r.BodyStored, &parseError, &status, &r.Shortened,
+		&r.BodyStored, &r.TrailingSize, &parseError, &status, &r.Shortened,
 	}, extra...)
 	if err := sc.Scan(dest...); err != nil {
 		return err
@@ -318,4 +323,14 @@ func (s *Store) Drops(ctx context.Context) ([]store.Drop, error) {
 		drops = append(drops, d)
 	}
 	return drops, rows.Err()
+}
+
+// StoredBytes sums the captured bytes. length counts the bytes of a BLOB
+// from the record header, without reading the value.
+func (s *Store) StoredBytes(ctx context.Context) (int64, error) {
+	var n int64
+	err := s.r.QueryRowContext(ctx, `SELECT
+		(SELECT coalesce(sum(length(head)), 0) FROM requests) +
+		(SELECT coalesce(sum(length(body) + length(trailing)), 0) FROM request_bodies)`).Scan(&n)
+	return n, err
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/Koebes26/skopos/internal/auth"
 	"github.com/Koebes26/skopos/internal/capture"
 	"github.com/Koebes26/skopos/internal/config"
+	"github.com/Koebes26/skopos/internal/group"
 	"github.com/Koebes26/skopos/internal/httpx"
 	"github.com/Koebes26/skopos/internal/store/sqlite"
 	"github.com/Koebes26/skopos/internal/ui"
@@ -48,6 +49,8 @@ type listener struct {
 	role   config.Role
 	server *http.Server
 	ln     net.Listener
+	// wrap, if set, wraps the listener before the server serves on it.
+	wrap func(net.Listener) net.Listener
 }
 
 // Run opens the store, then a listener for each role in cfg, and serves until
@@ -69,16 +72,34 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 	logger.LogAttrs(ctx, slog.LevelInfo, "store opened", slog.String("dir", cfg.DataDir))
 
 	var servers []listener
+	var capt *capture.Server
 	if cfg.Has(config.RoleCapture) {
-		s := httpx.NewServer(capture.Handler(), httpx.Limits{
-			MaxHeaderBytes:    cfg.Capture.MaxHeaderBytes,
-			ReadHeaderTimeout: cfg.Capture.ReadHeaderTimeout,
-			ReadTimeout:       cfg.Capture.ReadTimeout,
-			WriteTimeout:      cfg.Capture.WriteTimeout,
-			IdleTimeout:       cfg.Capture.IdleTimeout,
-		}, logger, string(config.RoleCapture))
-		s.Addr = cfg.Capture.Addr
-		servers = append(servers, listener{role: config.RoleCapture, server: s})
+		router, err := group.NewRouter(ctx, st)
+		if err != nil {
+			return fmt.Errorf("capture: %w", err)
+		}
+		capt, err = capture.NewServer(ctx, st, router, captureOptions(cfg), logger)
+		if err != nil {
+			return err
+		}
+		capt.HTTP.Addr = cfg.Capture.Addr
+		servers = append(servers, listener{role: config.RoleCapture, server: capt.HTTP, wrap: capt.Listener})
+		writerDone := make(chan struct{})
+		go func() {
+			defer close(writerDone)
+			capt.Run(ctx)
+		}()
+		// Runs before the store closes: what is queued is written, within
+		// the shutdown timeout of its own.
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+			defer cancel()
+			if cerr := capt.Close(ctx); cerr != nil {
+				err = errors.Join(err, cerr)
+				return
+			}
+			<-writerDone
+		}()
 	}
 	if cfg.Has(config.RoleUI) {
 		opts := ui.Options{Hosts: cfg.UI.Hosts}
@@ -101,6 +122,9 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 		if err != nil {
 			closeAll(servers)
 			return fmt.Errorf("%s listener: %w", servers[i].role, err)
+		}
+		if servers[i].wrap != nil {
+			ln = servers[i].wrap(ln)
 		}
 		servers[i].ln = ln
 	}
@@ -143,6 +167,22 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 		runErrs = append(runErrs, <-errs)
 	}
 	return errors.Join(runErrs...)
+}
+
+func captureOptions(cfg *config.Config) capture.Options {
+	return capture.Options{
+		MaxHeaderBytes:    cfg.Capture.MaxHeaderBytes,
+		ReadHeaderTimeout: cfg.Capture.ReadHeaderTimeout,
+		ReadTimeout:       cfg.Capture.ReadTimeout,
+		WriteTimeout:      cfg.Capture.WriteTimeout,
+		HeaderSlack:       config.HeaderSlack,
+		MaxBodyBytes:      cfg.Capture.MaxBodyBytes,
+		MaxReadBytes:      cfg.Capture.MaxReadBytes,
+		MaxConnections:    cfg.Capture.MaxConnections,
+		QueueSize:         cfg.Queue.Size,
+		QueueMaxBytes:     cfg.Queue.MaxBytes,
+		MaxStorageBytes:   cfg.MaxStorageBytes,
+	}
 }
 
 func shutdown(ctx context.Context, servers []listener, timeout time.Duration) error {

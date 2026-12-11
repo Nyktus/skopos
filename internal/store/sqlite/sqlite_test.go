@@ -263,12 +263,42 @@ func TestCheckRequest(t *testing.T) {
 		"long parse error":          func(r *store.Request) { r.ParseError = strings.Repeat("x", 65) },
 		"status 99":                 func(r *store.Request) { r.ResponseStatus = 99 },
 		"status 600":                func(r *store.Request) { r.ResponseStatus = 600 },
+		"trailing over its size":    func(r *store.Request) { r.Trailing = []byte("ab"); r.TrailingSize = 1 },
+		"trailing too long": func(r *store.Request) {
+			r.Trailing = make([]byte, store.MaxTrailingBytes+1)
+			r.TrailingSize = int64(len(r.Trailing))
+		},
 	} {
 		r := storetest.Req(w, at, 1)
 		mutate(&r)
 		if err := checkRequest(&r); !errors.Is(err, store.ErrInvalid) {
 			t.Errorf("%s: %v, want ErrInvalid", name, err)
 		}
+	}
+}
+
+// TestCheckDrop covers the checks in Go on their own; the schema has the
+// same rules as a second line, tested in TestSchemaConstraints.
+func TestCheckDrop(t *testing.T) {
+	at := time.Unix(1, 0)
+	for reason, rule := range map[store.DropReason]string{
+		store.DropGroupStopped:    "required",
+		store.DropLimitReached:    "required",
+		store.DropQueueFull:       "optional",
+		store.DropStorageFull:     "optional",
+		store.DropNoGroup:         "never",
+		store.DropConnectionLimit: "never",
+		store.DropMalformed:       "never",
+		store.DropIncomplete:      "never",
+	} {
+		withGroup := checkDrop(store.Drop{Reason: reason, GroupID: 1, Count: 1, At: at})
+		without := checkDrop(store.Drop{Reason: reason, Count: 1, At: at})
+		if (withGroup == nil) != (rule != "never") || (without == nil) != (rule != "required") {
+			t.Errorf("%s: with group %v, without %v; group %s", reason, withGroup, without, rule)
+		}
+	}
+	if err := checkDrop(store.Drop{Reason: "other", Count: 1, At: at}); !errors.Is(err, store.ErrInvalid) {
+		t.Errorf("unknown reason: %v", err)
 	}
 }
 
@@ -284,6 +314,12 @@ func TestSchemaConstraints(t *testing.T) {
 	}
 	w, err := s.StartGroup(ctx, g.ID)
 	if err != nil {
+		t.Fatal(err)
+	}
+	var rid int64
+	if err := s.w.QueryRowContext(ctx, `INSERT INTO requests (group_id, window_id, received_at, peer_addr, head,
+		head_size, body_size, body_size_exact, body_stored) VALUES (?, ?, 1, 'p', x'00', 1, 0, 1, 0) RETURNING id`,
+		g.ID, w.ID).Scan(&rid); err != nil {
 		t.Fatal(err)
 	}
 	insertRequest := `INSERT INTO requests (group_id, window_id, received_at, peer_addr, head, head_size,
@@ -316,6 +352,11 @@ func TestSchemaConstraints(t *testing.T) {
 		"no group with group":     {"INSERT INTO drop_counters VALUES ('no_group', ?, 1, 1)", []any{g.ID}},
 		"drop count 0":            {"INSERT INTO drop_counters VALUES ('no_group', NULL, 0, 1)", nil},
 		"unknown drop reason":     {"INSERT INTO drop_counters VALUES ('other', NULL, 1, 1)", nil},
+		"negative trailing size":  {"UPDATE requests SET trailing_size = -1 WHERE id = ?", []any{rid}},
+		"trailing too long":       {"INSERT INTO request_bodies VALUES (?, x'', zeroblob(4097))", []any{rid}},
+		"connection with group":   {"INSERT INTO drop_counters VALUES ('connection_limit', ?, 1, 1)", []any{g.ID}},
+		"malformed with group":    {"INSERT INTO drop_counters VALUES ('malformed', ?, 1, 1)", []any{g.ID}},
+		"incomplete with group":   {"INSERT INTO drop_counters VALUES ('incomplete', ?, 1, 1)", []any{g.ID}},
 	} {
 		if _, err := s.w.ExecContext(ctx, tc.stmt, tc.args...); err == nil {
 			t.Errorf("%s: accepted", name)

@@ -1,0 +1,63 @@
+# Capture
+
+Package `internal/capture` serves the listener that faces untrusted networks. It records what arrived, as it arrived, and answers without waiting for the store. Package `internal/rawhttp` reads the raw bytes; `internal/group` decides about each request (see [groups.md](groups.md)).
+
+## One request per connection
+
+- The capture listener keeps no connection alive. Every response carries `Connection: close`, and a connection carries exactly one request.
+- Every byte on a connection therefore belongs to that request: its head, its body as framed on the wire, and the bytes that followed before the answer. Within a kept-alive connection, the boundary between two requests could only be guessed, because `net/http` reads ahead.
+- It also keeps the `404` identical: on a kept-alive connection, `net/http` closes the connection or not depending on whether the body was read, which would tell a sender whether a group recorded the request.
+- The cost, measured on loopback: a bare `net/http` server answers about 4.5 times fewer requests per second with a new connection per request than over kept-alive connections. The capture role answers close to that bound; storing is the narrower limit (see below).
+
+## Raw bytes
+
+- `Conn` wraps each accepted connection and records what `net/http` reads from it. Before the handler runs, it keeps the first bytes, at most the header limit plus the 4 KiB that `net/http` reads beyond it. The handler finds the end of the head with the own parser and tells `Conn` how the body is framed; from then on, `Conn` sorts every byte into body and trailing bytes, counting all and keeping the first ones.
+- The body is framed the way `net/http` reads it: `Transfer-Encoding: chunked` overrides `Content-Length`, as RFC 9112 requires. A chunked body is found by `rawhttp.ChunkScanner`, which is fed the bytes in pieces and keeps no more than the current line, so that the end of a body is found however large it is. The scanner is more tolerant than `net/http` (it accepts lines ending in LF alone), so that it finds the end of every body `net/http` accepts.
+- The handler reads the body through `net/http`, up to the read limit, only to make the bytes pass through `Conn`; the decoded bytes are discarded. What is stored are the bytes on the wire.
+- Trailing bytes are what `net/http` had read past the request when the answer was given, at most one read buffer. Bytes the client sends later are not read.
+
+## Parser
+
+- `rawhttp.ParseHead` keeps what `net/http` normalizes away: the order, spelling and duplicates of fields, white space before a colon, lines without a colon, folded lines and LF line endings. It never fails; a head without its empty line is reported as incomplete.
+- For every head that `net/http` accepts, the own parser ends the head at the same byte and reads the same method and target. The tests check this against `http.ReadRequest`, and the fuzz test checks it for every input.
+- The capture role matches a request by the target and `Host` field as the own parser read them, so that requests that `net/http` rejects can later be matched the same way.
+- A panic in the own parser is recovered per request; the request is then matched by what `net/http` read and stored with the code `parser_panic`.
+
+## Deciding before reading the body
+
+Every request that is not recorded takes the same path: it is decided about from its head alone, gets the identical `404`, and its body is never read. The order is:
+
+1. Match the group. No group, a stopped group or a full window: `no_group`, `group_stopped` or `limit_reached`.
+2. Reserve room in the store for the largest size the request can have: head, body up to the stored limit or its `Content-Length`, and 4 KiB of trailing bytes. No room: `storage_full`.
+3. Reserve a place in the queue, for the same size. None: `queue_full`.
+4. Only then read the body, store the request with its real size, and send the response of the group.
+
+A request turned away in step 2 or 3 gives its place in the capture window back. Because nothing was read, a client that sent `Expect: 100-continue` gets no `100 Continue` from any of these paths.
+
+## Queue and writer
+
+- The queue is bounded by count and by bytes. One goroutine writes it in batches of 100 requests or every 100 ms, together with the counts of requests that were not recorded.
+- When a write fails, the counts go into the next batch and the requests are lost; the log says how many. Retrying them would let a broken database fill the memory.
+- At shutdown, after the listener has stopped, the queue is written before the store closes, within the shutdown timeout.
+- Measured on an Apple M5 with four threads for client and server together, SQLite stores 17,000 to 21,000 requests of 512 bytes per second and about 100 MiB per second of 64 KiB bodies. Beyond that, requests are dropped as `queue_full` and counted. Matching against 200 groups costs no measurable time compared to one.
+
+## Connections that never reach a group
+
+- At most `SKOPOS_CAPTURE_MAX_CONNECTIONS` connections are served at a time. A connection beyond that is accepted and closed at once, and counted as `connection_limit`. Leaving it in the backlog of the kernel would drop it without a trace.
+- A connection that sent bytes but never reached the handler is counted when it closes: as `malformed` when `net/http` answered it itself (`400`, `431`, `501`), as `incomplete` when it ended or timed out before the head was complete. These requests are not recorded yet; they will be, matched by the own parser.
+- `net/http` rejects more than the own parser would: control characters other than tab in field values, NUL in the target, white space before a colon, two `Host` fields, differing `Content-Length` fields and transfer codings other than chunked. Such requests are counted as `malformed` until they are recorded.
+
+## Codes of recorded requests
+
+A request that was recorded although Skopos could not read it whole carries a code. Codes never contain captured data.
+
+| Code | Meaning |
+|---|---|
+| `head_unparsed` | `net/http` accepted a head whose end the own parser did not find. |
+| `parser_panic` | The own parser failed; the request was matched by what `net/http` read. |
+| `chunked_malformed` | The body broke the chunked framing; every byte after the head counts as body. |
+| `body_rejected` | `net/http` refused the framing of the body, which the own scanner accepted. |
+| `body_incomplete` | The connection ended or timed out before the body was complete. |
+| `framing_mismatch` | `net/http` and the own framing disagree about where the body ends. |
+
+A body larger than the read limit carries no code: its size is a lower bound (`BodySizeExact` is false), and the connection is closed after the answer.

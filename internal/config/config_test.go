@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -70,12 +71,15 @@ func TestDefaults(t *testing.T) {
 		t.Errorf("shutdown timeout = %v", c.ShutdownTimeout)
 	}
 	want := Capture{
-		Addr: ":8080", MaxHeaderBytes: 64 << 10, MaxBodyBytes: 1 << 20,
-		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
-		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second,
+		Addr: ":8080", MaxHeaderBytes: 64 << 10, MaxBodyBytes: 1 << 20, MaxReadBytes: 16 << 20,
+		MaxConnections: 256, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
+		WriteTimeout: 30 * time.Second,
 	}
 	if c.Capture != want {
 		t.Errorf("capture = %+v, want %+v", c.Capture, want)
+	}
+	if c.Queue != (Queue{Size: 1000, MaxBytes: 64 << 20}) || c.MaxStorageBytes != 1<<30 {
+		t.Errorf("queue = %+v, storage %d", c.Queue, c.MaxStorageBytes)
 	}
 }
 
@@ -96,7 +100,11 @@ func TestEveryKnownVariableIsAccepted(t *testing.T) {
 		EnvCaptureReadHeaderTimeout + "=2s",
 		EnvCaptureReadTimeout + "=3s",
 		EnvCaptureWriteTimeout + "=4s",
-		EnvCaptureIdleTimeout + "=5s",
+		EnvCaptureMaxReadBytes + "=4096",
+		EnvCaptureMaxConnections + "=7",
+		EnvQueueSize + "=9",
+		EnvQueueMaxBytes + "=2097152",
+		EnvMaxStorageBytes + "=3145728",
 	}
 	// The password file is the one known variable not set here; it is
 	// mutually exclusive with the password and has its own tests.
@@ -106,7 +114,9 @@ func TestEveryKnownVariableIsAccepted(t *testing.T) {
 	c := mustLoad(t, env...)
 	if c.Admin.User != "analyst" || c.Admin.Password != goodPassword || c.LogLevel != slog.LevelDebug ||
 		c.LogFormat != LogFormatText || c.DataDir != "/var/lib/skopos" || c.Capture.MaxHeaderBytes != 8192 ||
-		c.Capture.MaxBodyBytes != 0 || c.Capture.IdleTimeout != 5*time.Second || c.ShutdownTimeout != 5*time.Second {
+		c.Capture.MaxBodyBytes != 0 || c.Capture.WriteTimeout != 4*time.Second || c.ShutdownTimeout != 5*time.Second ||
+		c.Capture.MaxReadBytes != 4096 || c.Capture.MaxConnections != 7 || c.Queue.Size != 9 ||
+		c.Queue.MaxBytes != 2<<20 || c.MaxStorageBytes != 3<<20 {
 		t.Errorf("unexpected config %+v", c)
 	}
 }
@@ -306,7 +316,7 @@ func TestHosts(t *testing.T) {
 
 func TestDurationsAndSizes(t *testing.T) {
 	for _, v := range []string{"10", "0s", "-1s", "61m", "soon"} {
-		mustFail(t, EnvCaptureIdleTimeout+": "+`"`+v+`" must be a duration`, EnvCaptureIdleTimeout+"="+v)
+		mustFail(t, EnvCaptureWriteTimeout+": "+`"`+v+`" must be a duration`, EnvCaptureWriteTimeout+"="+v)
 	}
 	mustFail(t, "must not be longer than "+EnvCaptureReadTimeout,
 		EnvCaptureReadHeaderTimeout+"=20s", EnvCaptureReadTimeout+"=10s")
@@ -314,6 +324,33 @@ func TestDurationsAndSizes(t *testing.T) {
 		mustFail(t, EnvCaptureMaxHeaderBytes, EnvCaptureMaxHeaderBytes+"="+v)
 	}
 	mustFail(t, EnvCaptureMaxBodyBytes, EnvCaptureMaxBodyBytes+"=67108865")
+	mustFail(t, EnvCaptureMaxReadBytes, EnvCaptureMaxReadBytes+"=1073741825")
+	mustFail(t, EnvMaxStorageBytes, EnvMaxStorageBytes+"=1048575")
+	mustFail(t, EnvMaxStorageBytes, EnvMaxStorageBytes+"=1099511627777")
+	mustFail(t, EnvQueueMaxBytes, EnvQueueMaxBytes+"=1048575")
+	for _, v := range []string{"0", "65536", "-1", "many"} {
+		mustFail(t, EnvCaptureMaxConnections+": "+`"`+v+`" must be a number from 1 to 65535`, EnvCaptureMaxConnections+"="+v)
+	}
+	for _, v := range []string{"0", "1000001"} {
+		mustFail(t, EnvQueueSize, EnvQueueSize+"="+v)
+	}
+}
+
+func TestReadLimitCoversStoredBody(t *testing.T) {
+	mustFail(t, EnvCaptureMaxReadBytes+" must not be smaller than "+EnvCaptureMaxBodyBytes,
+		EnvCaptureMaxBodyBytes+"=2048", EnvCaptureMaxReadBytes+"=2047")
+	c := mustLoad(t, EnvCaptureMaxBodyBytes+"=2048", EnvCaptureMaxReadBytes+"=2048")
+	if c.Capture.MaxReadBytes != 2048 {
+		t.Errorf("read limit = %d", c.Capture.MaxReadBytes)
+	}
+}
+
+func TestQueueHoldsTheLargestRequest(t *testing.T) {
+	// 64 KiB head + 4 KiB slack + 1 MiB body + 4 KiB trailing bytes.
+	const largest = 64<<10 + 4<<10 + 1<<20 + 4<<10
+	mustFail(t, EnvQueueMaxBytes+" must hold at least one request", EnvQueueMaxBytes+"="+strconv.Itoa(largest-1))
+	mustLoad(t, EnvQueueMaxBytes+"="+strconv.Itoa(largest))
+	mustFail(t, EnvQueueMaxBytes, EnvCaptureMaxBodyBytes+"=67108864", EnvCaptureMaxReadBytes+"=67108864")
 }
 
 func TestDataDirAndLogging(t *testing.T) {

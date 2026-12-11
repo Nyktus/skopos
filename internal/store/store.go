@@ -45,6 +45,8 @@ const (
 	// a list, so that a list of hostile requests with huge heads cannot
 	// take an unbounded amount of memory.
 	MaxListValueBytes = 1024
+	// MaxTrailingBytes bounds the bytes kept after the end of a request.
+	MaxTrailingBytes = 4 << 10
 )
 
 // Responder selects how a group answers the requests it records.
@@ -158,6 +160,11 @@ type RequestSummary struct {
 	// BodyStored is the number of body bytes that were kept. The body was
 	// truncated when it is smaller than BodySize.
 	BodyStored int64
+	// TrailingSize is the number of bytes that arrived on the connection
+	// after the end of the request and before Skopos answered: pipelined
+	// or smuggled requests. Request.Trailing keeps at most
+	// MaxTrailingBytes of them.
+	TrailingSize int64
 	// Shortened reports that a list cut Proto, Method, Target, Path or Host to
 	// MaxListValueBytes. Request returns them whole.
 	Shortened bool
@@ -177,7 +184,11 @@ type Request struct {
 	// Head is the request line and headers as received, at most as many
 	// bytes as the limit allowed.
 	Head []byte
+	// Body is the body as it arrived on the connection, with the framing
+	// of a chunked transfer coding.
 	Body []byte
+	// Trailing holds the first bytes after the end of the request.
+	Trailing []byte
 }
 
 // DropReason says why a request was not recorded.
@@ -195,7 +206,29 @@ const (
 	DropLimitReached DropReason = "limit_reached"
 	// DropNoGroup: no group matched.
 	DropNoGroup DropReason = "no_group"
+	// DropConnectionLimit: the capture listener had as many connections
+	// as it accepts, and closed a new one at once.
+	DropConnectionLimit DropReason = "connection_limit"
+	// DropMalformed: net/http rejected the request and answered it
+	// itself, before Skopos could match it to a group.
+	DropMalformed DropReason = "malformed"
+	// DropIncomplete: the connection ended or timed out before the head of
+	// a request was complete.
+	DropIncomplete DropReason = "incomplete"
 )
+
+// Grouped reports whether a count of r belongs to a group. Counts of the
+// other reasons arise before a request is matched, or for none at all.
+func (r DropReason) Grouped() (required, allowed bool) {
+	switch r {
+	case DropGroupStopped, DropLimitReached:
+		return true, true
+	case DropQueueFull, DropStorageFull:
+		return false, true
+	default:
+		return false, false
+	}
+}
 
 // Drop counts requests that were not recorded for one reason and group
 // since the last batch.
@@ -269,6 +302,10 @@ type Store interface {
 	Window(ctx context.Context, id int64) (Window, error)
 	// Drops returns the counts of requests that were not recorded.
 	Drops(ctx context.Context) ([]Drop, error)
+	// StoredBytes returns the bytes of captured requests that the store
+	// keeps: heads, bodies and trailing bytes, without the overhead of
+	// the database. The capture role bounds this sum.
+	StoredBytes(ctx context.Context) (int64, error)
 
 	// Close releases the store. Calls after Close fail.
 	Close() error

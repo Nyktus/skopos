@@ -20,6 +20,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/Koebes26/skopos/internal/store"
 )
 
 // Prefix is the common prefix of all environment variables of Skopos. A
@@ -45,8 +47,17 @@ const (
 	EnvCaptureReadHeaderTimeout = "SKOPOS_CAPTURE_READ_HEADER_TIMEOUT"
 	EnvCaptureReadTimeout       = "SKOPOS_CAPTURE_READ_TIMEOUT"
 	EnvCaptureWriteTimeout      = "SKOPOS_CAPTURE_WRITE_TIMEOUT"
-	EnvCaptureIdleTimeout       = "SKOPOS_CAPTURE_IDLE_TIMEOUT"
+	EnvCaptureMaxReadBytes      = "SKOPOS_CAPTURE_MAX_READ_BYTES"
+	EnvCaptureMaxConnections    = "SKOPOS_CAPTURE_MAX_CONNECTIONS"
+	EnvQueueSize                = "SKOPOS_QUEUE_SIZE"
+	EnvQueueMaxBytes            = "SKOPOS_QUEUE_MAX_BYTES"
+	EnvMaxStorageBytes          = "SKOPOS_MAX_STORAGE_BYTES"
 )
+
+// HeaderSlack is what net/http reads beyond MaxHeaderBytes before it gives
+// up on a head (http.Server.initialReadLimitSize), and so what a capture
+// connection may hold before its handler runs.
+const HeaderSlack = 4 << 10
 
 // Password rules. The minimum follows NIST SP 800-63B-4 for passwords that are
 // the only factor. The maximum bounds the work of every comparison.
@@ -75,15 +86,33 @@ const (
 	LogFormatText LogFormat = "text"
 )
 
-// Capture holds the limits of the capture listener.
+// Capture holds the limits of the capture listener. It keeps no connection
+// alive, so there is no idle timeout.
 type Capture struct {
-	Addr              string
-	MaxHeaderBytes    int
-	MaxBodyBytes      int64
+	Addr           string
+	MaxHeaderBytes int
+	// MaxBodyBytes is how many bytes of a body are stored.
+	MaxBodyBytes int64
+	// MaxReadBytes is how many bytes of a body are read to learn its size;
+	// the bytes beyond MaxBodyBytes are discarded.
+	MaxReadBytes      int64
+	MaxConnections    int
 	ReadHeaderTimeout time.Duration
 	ReadTimeout       time.Duration
 	WriteTimeout      time.Duration
-	IdleTimeout       time.Duration
+}
+
+// MaxRequestBytes is the most memory one captured request takes: its head
+// with what net/http reads beyond the limit, its stored body and the
+// trailing bytes kept after it.
+func (c Capture) MaxRequestBytes() int64 {
+	return int64(c.MaxHeaderBytes) + HeaderSlack + c.MaxBodyBytes + store.MaxTrailingBytes
+}
+
+// Queue bounds the captured requests that wait for the store.
+type Queue struct {
+	Size     int
+	MaxBytes int64
 }
 
 // UI holds the settings of the web UI listener.
@@ -104,8 +133,11 @@ type Admin struct {
 
 // Config is the checked configuration of one process.
 type Config struct {
-	Roles           []Role
-	Capture         Capture
+	Roles   []Role
+	Capture Capture
+	Queue   Queue
+	// MaxStorageBytes bounds the captured bytes the store keeps.
+	MaxStorageBytes int64
 	UI              UI
 	Admin           Admin
 	DataDir         string
@@ -155,11 +187,17 @@ func Load(environ []string, open func(string) (*os.File, error)) (*Config, error
 			Addr:              p.addr(EnvCaptureAddr, ":8080"),
 			MaxHeaderBytes:    int(p.bytes(EnvCaptureMaxHeaderBytes, 64<<10, 1<<10, 1<<20)),
 			MaxBodyBytes:      p.bytes(EnvCaptureMaxBodyBytes, 1<<20, 0, 64<<20),
+			MaxReadBytes:      p.bytes(EnvCaptureMaxReadBytes, 16<<20, 0, 1<<30),
+			MaxConnections:    int(p.number(EnvCaptureMaxConnections, 256, 1, 65535)),
 			ReadHeaderTimeout: p.duration(EnvCaptureReadHeaderTimeout, 10*time.Second),
 			ReadTimeout:       p.duration(EnvCaptureReadTimeout, 30*time.Second),
 			WriteTimeout:      p.duration(EnvCaptureWriteTimeout, 30*time.Second),
-			IdleTimeout:       p.duration(EnvCaptureIdleTimeout, 60*time.Second),
 		},
+		Queue: Queue{
+			Size:     int(p.number(EnvQueueSize, 1000, 1, 1_000_000)),
+			MaxBytes: p.bytes(EnvQueueMaxBytes, 64<<20, 1<<20, 4<<30),
+		},
+		MaxStorageBytes: p.bytes(EnvMaxStorageBytes, 1<<30, 1<<20, 1<<40),
 		UI: UI{
 			Addr:  p.addr(EnvUIAddr, "127.0.0.1:9090"),
 			Hosts: p.hosts(EnvUIHosts, "localhost,127.0.0.1,::1"),
@@ -176,6 +214,13 @@ func Load(environ []string, open func(string) (*os.File, error)) (*Config, error
 
 	if c.Capture.ReadHeaderTimeout > c.Capture.ReadTimeout {
 		p.errorf("%s must not be longer than %s", EnvCaptureReadHeaderTimeout, EnvCaptureReadTimeout)
+	}
+	if c.Capture.MaxReadBytes < c.Capture.MaxBodyBytes {
+		p.errorf("%s must not be smaller than %s: the stored part of a body is read first", EnvCaptureMaxReadBytes, EnvCaptureMaxBodyBytes)
+	}
+	if c.Queue.MaxBytes < c.Capture.MaxRequestBytes() {
+		p.errorf("%s must hold at least one request of the largest size (%d bytes with the head and body limits)",
+			EnvQueueMaxBytes, c.Capture.MaxRequestBytes())
 	}
 	if c.Has(RoleCapture) && c.Has(RoleUI) && c.Capture.Addr == c.UI.Addr {
 		p.errorf("%s and %s must differ: the capture listener never serves the web UI", EnvCaptureAddr, EnvUIAddr)
@@ -197,7 +242,8 @@ var known = []string{
 	EnvAdminPassword, EnvAdminPasswordFile, EnvDataDir, EnvLogLevel,
 	EnvLogFormat, EnvShutdownTimeout, EnvCaptureMaxHeaderBytes,
 	EnvCaptureMaxBodyBytes, EnvCaptureReadHeaderTimeout, EnvCaptureReadTimeout,
-	EnvCaptureWriteTimeout, EnvCaptureIdleTimeout,
+	EnvCaptureWriteTimeout, EnvCaptureMaxReadBytes, EnvCaptureMaxConnections,
+	EnvQueueSize, EnvQueueMaxBytes, EnvMaxStorageBytes,
 }
 
 // Names returns the names of all environment variables that Load reads.
@@ -491,6 +537,19 @@ func (p *parser) bytes(key string, def, minimum, maximum int64) int64 {
 	n, err := strconv.ParseInt(v, 10, 64)
 	if err != nil || n < minimum || n > maximum {
 		p.errorf("%s: %s must be a number of bytes from %d to %d", key, strconv.Quote(v), minimum, maximum)
+		return def
+	}
+	return n
+}
+
+func (p *parser) number(key string, def, minimum, maximum int64) int64 {
+	v, ok := p.lookup(key)
+	if !ok {
+		return def
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < minimum || n > maximum {
+		p.errorf("%s: %s must be a number from %d to %d", key, strconv.Quote(v), minimum, maximum)
 		return def
 	}
 	return n

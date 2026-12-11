@@ -156,8 +156,9 @@ func Req(w store.Window, at time.Time, n int) store.Request {
 			Proto: []byte("HTTP/1.1"), Method: []byte("GET"), Target: fmt.Appendf(nil, "/r%d", n),
 			Path: fmt.Appendf(nil, "/r%d", n), Host: []byte("example"), HeadSize: int64(len(head)), ResponseStatus: 200, BodySizeExact: true,
 		},
-		Head: head,
-		Body: []byte{},
+		Head:     head,
+		Body:     []byte{},
+		Trailing: []byte{},
 	}
 }
 
@@ -191,6 +192,8 @@ func Run(t *testing.T, f Factory) {
 		{"DeletedGroupDiscarded", testDeletedGroupDiscarded},
 		{"IDsNotReused", testIDsNotReused},
 		{"Drops", testDrops},
+		{"StoredBytes", testStoredBytes},
+		{"TrailingBounds", testTrailingBounds},
 		{"BatchIsAtomic", testBatchIsAtomic},
 		{"ListRequests", testListRequests},
 		{"ListBoundsValues", testListBoundsValues},
@@ -502,17 +505,21 @@ func testWriteAndReadRequest(e *env) {
 			// Hostile bytes stay bytes: NUL, invalid UTF-8, control characters.
 			Proto: []byte("HTTP/1.1"), Method: []byte("G\x00T"), Target: []byte("/a%00?\xff\xfe=\x1b[31m"),
 			Path: []byte("/a\x00"), Host: []byte{},
-			HeadSize: 9000, BodySize: 5000, BodySizeExact: false,
+			HeadSize: 9000, BodySize: 5000, BodySizeExact: false, TrailingSize: 70000,
 			ParseError: "bad_header", ResponseStatus: 0,
 		},
-		Head: []byte("G\x00T /a%00?\xff\xfe=\x1b[31m HTTP/1.1\r\nHost:\r\n\r\n"),
-		Body: []byte("\x00\x01\x02body\xff"),
+		Head:     []byte("G\x00T /a%00?\xff\xfe=\x1b[31m HTTP/1.1\r\nHost:\r\n\r\n"),
+		Body:     []byte("\x00\x01\x02body\xff"),
+		Trailing: []byte("GET /smuggled HTTP/1.1\r\n\x00\xff"),
 	}
+	// Trailing bytes without a body still need their row.
+	onlyTrailing := Req(w, e.clock.Now(), 3)
+	onlyTrailing.Trailing, onlyTrailing.TrailingSize = []byte("x"), 1
 	unreadable := Req(w, e.clock.Now(), 2)
 	unreadable.Proto, unreadable.Method, unreadable.Target, unreadable.Path, unreadable.Host = nil, nil, nil, nil, nil
 
-	ids := e.write(store.Batch{Requests: []store.Request{full, unreadable}})
-	if len(ids) != 2 || ids[0] == 0 || ids[1] <= ids[0] {
+	ids := e.write(store.Batch{Requests: []store.Request{full, unreadable, onlyTrailing}})
+	if len(ids) != 3 || ids[0] == 0 || ids[1] <= ids[0] || ids[2] <= ids[1] {
 		t.Fatalf("ids = %v", ids)
 	}
 
@@ -535,8 +542,18 @@ func testWriteAndReadRequest(e *env) {
 	if got.Body == nil || len(got.Body) != 0 || got.BodyStored != 0 {
 		t.Errorf("empty body = %q, stored %d", got.Body, got.BodyStored)
 	}
+	if got.Trailing == nil || len(got.Trailing) != 0 || got.TrailingSize != 0 {
+		t.Errorf("no trailing bytes = %q, size %d", got.Trailing, got.TrailingSize)
+	}
 
-	if w := e.window(w.ID); w.Captured != 2 || !w.Open() {
+	got, err = e.s.Request(e.ctx(), ids[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	onlyTrailing.ID = ids[2]
+	requestEqual(t, got, onlyTrailing)
+
+	if w := e.window(w.ID); w.Captured != 3 || !w.Open() {
 		t.Errorf("window after two requests = %+v", w)
 	}
 }
@@ -546,13 +563,14 @@ func requestEqual(t *testing.T, got, want store.Request) {
 	g, w := got.RequestSummary, want.RequestSummary
 	if g.ID != w.ID || g.GroupID != w.GroupID || g.WindowID != w.WindowID || !g.ReceivedAt.Equal(w.ReceivedAt) ||
 		g.PeerAddr != w.PeerAddr || g.HeadSize != w.HeadSize || g.BodySize != w.BodySize ||
-		g.BodySizeExact != w.BodySizeExact || g.BodyStored != w.BodyStored || g.ParseError != w.ParseError ||
-		g.ResponseStatus != w.ResponseStatus {
+		g.BodySizeExact != w.BodySizeExact || g.BodyStored != w.BodyStored || g.TrailingSize != w.TrailingSize ||
+		g.ParseError != w.ParseError || g.ResponseStatus != w.ResponseStatus {
 		t.Errorf("summary = %+v\nwant      %+v", g, w)
 	}
 	for name, pair := range map[string][2][]byte{
 		"proto": {g.Proto, w.Proto}, "method": {g.Method, w.Method}, "target": {g.Target, w.Target}, "path": {g.Path, w.Path},
 		"host": {g.Host, w.Host}, "head": {got.Head, want.Head}, "body": {got.Body, want.Body},
+		"trailing": {got.Trailing, want.Trailing},
 	} {
 		if !bytes.Equal(pair[0], pair[1]) || (pair[0] == nil) != (pair[1] == nil) {
 			t.Errorf("%s = %q, want %q", name, pair[0], pair[1])
@@ -689,6 +707,9 @@ func testDrops(e *env) {
 		{Reason: store.DropGroupStopped, GroupID: g.ID, Count: 1, At: t0},
 		{Reason: store.DropQueueFull, GroupID: g.ID, Count: 4, At: t0},
 		{Reason: store.DropStorageFull, Count: 1, At: t0},
+		{Reason: store.DropConnectionLimit, Count: 7, At: t0},
+		{Reason: store.DropMalformed, Count: 2, At: t0},
+		{Reason: store.DropIncomplete, Count: 3, At: t1},
 	}})
 	e.write(store.Batch{Drops: []store.Drop{
 		{Reason: store.DropNoGroup, Count: 3, At: t1},
@@ -699,10 +720,13 @@ func testDrops(e *env) {
 		t.Fatal(err)
 	}
 	want := map[store.DropReason]store.Drop{
-		store.DropNoGroup:      {Reason: store.DropNoGroup, Count: 5, At: t1},
-		store.DropGroupStopped: {Reason: store.DropGroupStopped, GroupID: g.ID, Count: 2, At: t0},
-		store.DropQueueFull:    {Reason: store.DropQueueFull, GroupID: g.ID, Count: 4, At: t0},
-		store.DropStorageFull:  {Reason: store.DropStorageFull, Count: 1, At: t0},
+		store.DropNoGroup:         {Reason: store.DropNoGroup, Count: 5, At: t1},
+		store.DropGroupStopped:    {Reason: store.DropGroupStopped, GroupID: g.ID, Count: 2, At: t0},
+		store.DropQueueFull:       {Reason: store.DropQueueFull, GroupID: g.ID, Count: 4, At: t0},
+		store.DropStorageFull:     {Reason: store.DropStorageFull, Count: 1, At: t0},
+		store.DropConnectionLimit: {Reason: store.DropConnectionLimit, Count: 7, At: t0},
+		store.DropMalformed:       {Reason: store.DropMalformed, Count: 2, At: t0},
+		store.DropIncomplete:      {Reason: store.DropIncomplete, Count: 3, At: t1},
 	}
 	if len(drops) != len(want) {
 		t.Fatalf("Drops = %+v", drops)
@@ -719,6 +743,9 @@ func testDrops(e *env) {
 		"stopped without group": {Reason: store.DropGroupStopped, Count: 1, At: t0},
 		"limit without group":   {Reason: store.DropLimitReached, Count: 1, At: t0},
 		"no group with group":   {Reason: store.DropNoGroup, GroupID: g.ID, Count: 1, At: t0},
+		"connection with group": {Reason: store.DropConnectionLimit, GroupID: g.ID, Count: 1, At: t0},
+		"malformed with group":  {Reason: store.DropMalformed, GroupID: g.ID, Count: 1, At: t0},
+		"incomplete with group": {Reason: store.DropIncomplete, GroupID: g.ID, Count: 1, At: t0},
 		"zero count":            {Reason: store.DropNoGroup, At: t0},
 		"negative count":        {Reason: store.DropNoGroup, Count: -1, At: t0},
 		"without time":          {Reason: store.DropNoGroup, Count: 1},
@@ -957,5 +984,64 @@ func testListBoundsValues(e *env) {
 	if full.Shortened || !bytes.Equal(full.Target, long.Target) || !bytes.Equal(full.Path, long.Path) ||
 		!bytes.Equal(full.Host, long.Host) {
 		t.Errorf("full request: shortened %v, target %d bytes, host %d bytes", full.Shortened, len(full.Target), len(full.Host))
+	}
+}
+
+func (e *env) storedBytes() int64 {
+	e.t.Helper()
+	n, err := e.s.StoredBytes(e.ctx())
+	if err != nil {
+		e.t.Fatalf("StoredBytes: %v", err)
+	}
+	return n
+}
+
+func testStoredBytes(e *env) {
+	t := e.t
+	if n := e.storedBytes(); n != 0 {
+		t.Fatalf("empty store: %d bytes", n)
+	}
+	a := e.create("/a")
+	b := e.create("/b")
+	wa, wb := e.start(a.ID), e.start(b.ID)
+
+	r1 := Req(wa, e.clock.Now(), 1)
+	r1.Body, r1.BodySize = []byte("hello"), 900 // only stored bytes count
+	r1.Trailing, r1.TrailingSize = []byte("tail"), 4
+	r2 := Req(wb, e.clock.Now(), 2)
+	e.write(store.Batch{Requests: []store.Request{r1, r2}})
+
+	want := int64(len(r1.Head) + len(r1.Body) + len(r1.Trailing) + len(r2.Head))
+	if n := e.storedBytes(); n != want {
+		t.Errorf("stored bytes = %d, want %d", n, want)
+	}
+	if err := e.s.DeleteGroup(e.ctx(), a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.storedBytes(); n != int64(len(r2.Head)) {
+		t.Errorf("after deleting a group: %d bytes, want %d", n, len(r2.Head))
+	}
+}
+
+func testTrailingBounds(e *env) {
+	t := e.t
+	g := e.create("/a")
+	w := e.start(g.ID)
+	tooLong := Req(w, e.clock.Now(), 1)
+	tooLong.Trailing = bytes.Repeat([]byte("x"), store.MaxTrailingBytes+1)
+	tooLong.TrailingSize = int64(len(tooLong.Trailing))
+	_, err := e.s.WriteBatch(e.ctx(), store.Batch{Requests: []store.Request{tooLong}})
+	wantErr(t, err, store.ErrInvalid, "too many trailing bytes")
+
+	tooSmall := Req(w, e.clock.Now(), 2)
+	tooSmall.Trailing, tooSmall.TrailingSize = []byte("abc"), 2
+	_, err = e.s.WriteBatch(e.ctx(), store.Batch{Requests: []store.Request{tooSmall}})
+	wantErr(t, err, store.ErrInvalid, "trailing size below the stored bytes")
+
+	exact := Req(w, e.clock.Now(), 3)
+	exact.Trailing = bytes.Repeat([]byte("x"), store.MaxTrailingBytes)
+	exact.TrailingSize = 1 << 20
+	if ids := e.write(store.Batch{Requests: []store.Request{exact}}); ids[0] == 0 {
+		t.Error("request with the maximum of trailing bytes was not stored")
 	}
 }
