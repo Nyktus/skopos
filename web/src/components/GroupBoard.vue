@@ -4,37 +4,54 @@ SPDX-License-Identifier: Apache-2.0
 -->
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import { RouterLink } from 'vue-router';
+import { minute } from '../lib/time';
 import type { GroupView } from '../model';
 import AppIcon from './AppIcon.vue';
 import GroupTile from './GroupTile.vue';
 
 // The groups in their order, which is the order they are matched in. The
-// order changes by dragging a tile or, with the keyboard, by the arrow keys
-// on its handle; every move is announced. The board only proposes the new
-// order: the caller saves it and passes the groups back.
+// order changes by dragging a tile, by the arrow keys on its handle, or by
+// the buttons to move it up and down, which need neither dragging nor a
+// keyboard; every move is announced. The board only proposes the new order:
+// the caller saves it and passes the groups back.
 const props = defineProps<{ groups: GroupView[]; busy?: boolean }>();
 
 const emit = defineEmits<{
   reorder: [ids: number[]];
   start: [id: number];
   stop: [id: number];
-  edit: [id: number];
   remove: [id: number];
+  // While a tile is dragged, the caller holds back new data, so that the
+  // tiles do not move under the pointer.
+  dragging: [active: boolean];
 }>();
 
 const announcement = ref('');
 const dragging = ref<number | null>(null);
 const over = ref<number | null>(null);
-const handles: (HTMLButtonElement | null)[] = [];
+const handles = new Map<number, HTMLButtonElement>();
 
-function setHandle(el: unknown, index: number) {
-  handles[index] = el instanceof HTMLButtonElement ? el : null;
+// Handles are kept by group, so that the moved group's handle is found
+// after the list rendered in its new order.
+function setHandle(el: unknown, id: number) {
+  if (el instanceof HTMLButtonElement) handles.set(id, el);
+  else handles.delete(id);
 }
 
 const ids = computed(() => props.groups.map((g) => g.id));
 
+// One button starts and stops, so that the focus stays on it when the state
+// changes. While a change is on its way, buttons say so and do nothing; they
+// are not disabled, because a disabled button loses the focus.
+function toggle(g: GroupView) {
+  if (props.busy) return;
+  if (g.state === 'running') emit('stop', g.id);
+  else emit('start', g.id);
+}
+
 function move(from: number, to: number, focus: boolean) {
-  if (to < 0 || to >= props.groups.length || from === to) return;
+  if (props.busy || to < 0 || to >= props.groups.length || from === to) return;
   const next = [...ids.value];
   const [id] = next.splice(from, 1);
   const g = props.groups[from];
@@ -42,11 +59,13 @@ function move(from: number, to: number, focus: boolean) {
   next.splice(to, 0, id);
   announcement.value = `${g.pathPrefix} moved to position ${to + 1} of ${next.length}.`;
   emit('reorder', next);
-  if (focus) {
-    // The list renders again with the new order; the handle of the moved
-    // group keeps the focus.
-    requestAnimationFrame(() => handles[to]?.focus());
-  }
+  // The list renders again with the new order. The handle of the moved
+  // group keeps the focus; a button to move it that is now at an end and
+  // disabled hands the focus to the handle.
+  requestAnimationFrame(() => {
+    const active = document.activeElement;
+    if (focus || (active instanceof HTMLButtonElement && active.disabled) || active === document.body) handles.get(id)?.focus();
+  });
 }
 
 function onKey(event: KeyboardEvent, index: number) {
@@ -57,15 +76,26 @@ function onKey(event: KeyboardEvent, index: number) {
 }
 
 function onDragStart(event: DragEvent, index: number) {
+  if (props.busy) {
+    event.preventDefault();
+    return;
+  }
   dragging.value = index;
   event.dataTransfer?.setData('text/plain', String(props.groups[index]?.id ?? ''));
   if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+  emit('dragging', true);
+}
+
+function onDragEnd() {
+  if (dragging.value === null) return;
+  dragging.value = null;
+  over.value = null;
+  emit('dragging', false);
 }
 
 function onDrop(index: number) {
   if (dragging.value !== null) move(dragging.value, index, false);
-  dragging.value = null;
-  over.value = null;
+  onDragEnd();
 }
 
 function dropped(g: GroupView) {
@@ -87,10 +117,10 @@ function dropped(g: GroupView) {
         :key="g.id"
         class="board__item"
         :class="{ 'board__item--dragging': dragging === i, 'board__item--over': over === i && dragging !== i }"
-        draggable="true"
+        :draggable="busy ? 'false' : 'true'"
         @dragstart="onDragStart($event, i)"
-        @dragend="dragging = null; over = null"
-        @dragover.prevent="over = i"
+        @dragend="onDragEnd"
+        @dragover.prevent="dragging !== null && (over = i)"
         @dragleave="over === i && (over = null)"
         @drop.prevent="onDrop(i)"
       >
@@ -100,12 +130,12 @@ function dropped(g: GroupView) {
         >
           <template #handle>
             <button
-              :ref="(el) => setHandle(el, i)"
+              :ref="(el) => setHandle(el, g.id)"
               type="button"
               class="board__handle"
               :aria-label="`Move ${g.pathPrefix}, position ${i + 1} of ${groups.length}`"
               aria-describedby="order-help"
-              :disabled="busy"
+              :aria-disabled="busy ? 'true' : undefined"
               @keydown="onKey($event, i)"
             >
               <AppIcon name="grip" />
@@ -115,41 +145,59 @@ function dropped(g: GroupView) {
               aria-hidden="true"
             >{{ i + 1 }}</span>
           </template>
+          <template #aside>
+            <span class="board__moves">
+              <button
+                type="button"
+                class="board__move"
+                :aria-label="`Move ${g.pathPrefix} up`"
+                :disabled="i === 0"
+                :aria-disabled="busy ? 'true' : undefined"
+                @click="move(i, i - 1, false)"
+              >
+                <AppIcon name="up" />
+              </button>
+              <button
+                type="button"
+                class="board__move"
+                :aria-label="`Move ${g.pathPrefix} down`"
+                :disabled="i === groups.length - 1"
+                :aria-disabled="busy ? 'true' : undefined"
+                @click="move(i, i + 1, false)"
+              >
+                <AppIcon name="down" />
+              </button>
+            </span>
+          </template>
           <span class="board__facts">
             <span>{{ g.stored }} stored</span>
             <span>{{ dropped(g) }} not recorded</span>
+            <span
+              v-if="g.windowStarted"
+              class="board__since"
+            >window since {{ minute(g.windowStarted) }}</span>
           </span>
           <span class="board__actions">
             <button
-              v-if="g.state === 'running'"
               type="button"
               class="button"
-              :disabled="busy"
-              @click="emit('stop', g.id)"
+              :aria-label="`${g.state === 'running' ? 'Stop' : 'Start'} ${g.pathPrefix}`"
+              :aria-disabled="busy ? 'true' : undefined"
+              @click="toggle(g)"
             >
-              <AppIcon name="stop" />Stop
+              <AppIcon :name="g.state === 'running' ? 'stop' : 'play'" />{{ g.state === 'running' ? 'Stop' : 'Start' }}
             </button>
-            <button
-              v-else
-              type="button"
+            <RouterLink
               class="button"
-              :disabled="busy"
-              @click="emit('start', g.id)"
-            >
-              <AppIcon name="play" />Start
-            </button>
-            <button
-              type="button"
-              class="button"
-              :disabled="busy"
-              @click="emit('edit', g.id)"
-            ><AppIcon name="edit" />Edit</button>
+              :to="{ name: 'group', params: { id: String(g.id) } }"
+              :aria-label="`Edit ${g.pathPrefix}`"
+            ><AppIcon name="edit" />Edit</RouterLink>
             <button
               type="button"
               class="button board__remove"
               :aria-label="`Delete ${g.pathPrefix}`"
-              :disabled="busy"
-              @click="emit('remove', g.id)"
+              :aria-disabled="busy ? 'true' : undefined"
+              @click="!busy && emit('remove', g.id)"
             >
               <AppIcon name="trash" />
             </button>
@@ -214,8 +262,56 @@ function dropped(g: GroupView) {
 
 .board__facts {
   display: flex;
-  gap: var(--space-4);
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
   font-size: var(--size-small);
+}
+
+.board__since {
+  flex-basis: 100%;
+}
+
+/* Stacked, so that the name keeps the width of the tile. */
+.board__moves {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: calc(-1 * var(--space-1)) calc(-1 * var(--space-1)) 0 0;
+}
+
+.board__move {
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  padding: 0;
+  border: 1.5px solid currentColor;
+  background: transparent;
+}
+
+.board__move:hover:not(:disabled) {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.board__move:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.board__move[aria-disabled='true'],
+.board__handle[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: progress;
+}
+
+.board__move svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.board__actions .button {
+  text-decoration: none;
 }
 
 .board__actions {

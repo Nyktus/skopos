@@ -17,7 +17,7 @@ import RequestSlips from '../components/RequestSlips.vue';
 import { size, utf8 } from '../lib/bytes';
 import type { GroupView, MarkKind, RequestSlip } from '../model';
 import * as sample from '../patterns/sample';
-import { captureStatus } from '../stores/status';
+import { sampleStatus } from '../stores/status';
 
 // The pattern page: every component of the shell with synthetic data, in the
 // arrangement the real views will use. It exists in development builds only
@@ -61,7 +61,14 @@ function reorder(ids: number[]) {
 }
 
 function setState(id: number, state: GroupView['state']) {
-  groups.value = groups.value.map((g) => (g.id === id ? { ...g, state, captured: state === 'running' && g.state !== 'running' ? 0 : g.captured } : g));
+  const now = '2026-12-12T14:07:00.000000Z';
+  groups.value = groups.value.map((g) =>
+    g.id !== id
+      ? g
+      : state === 'running'
+        ? { ...g, state, captured: g.state === 'running' ? g.captured : 0, windowStarted: g.windowStarted ?? now }
+        : { ...g, state, captured: null, windowStarted: null },
+  );
 }
 
 const marks: { kind: MarkKind; text: string }[] = [
@@ -84,10 +91,10 @@ const hostHint = computed(() => (/[^\x00-\x7f]/.test(host.value) ? 'Write intern
 const dialog = ref<HTMLDialogElement | null>(null);
 
 onMounted(() => {
-  captureStatus.value = sample.status;
+  sampleStatus.value = sample.status;
 });
 onBeforeUnmount(() => {
-  captureStatus.value = null;
+  sampleStatus.value = null;
 });
 </script>
 
@@ -420,49 +427,6 @@ onBeforeUnmount(() => {
   min-height: 0;
 }
 
-.sheet {
-  display: grid;
-  gap: var(--space-4);
-  padding: var(--space-7) var(--space-6);
-  border-top: var(--rule-strong) solid var(--ink);
-}
-
-.sheet__head {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--space-2) var(--space-6);
-  align-items: end;
-}
-
-.sheet__title {
-  font-size: var(--size-display);
-  font-weight: 800;
-  letter-spacing: -0.02em;
-}
-
-.sheet__subtitle {
-  margin-top: var(--space-5);
-  font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: var(--tracking-label);
-}
-
-.sheet__lede {
-  max-width: 70ch;
-  color: var(--ink-2);
-}
-
-.sheet__head .sheet__lede {
-  grid-column: 1;
-}
-
-.sheet__tools {
-  display: flex;
-  gap: var(--space-2);
-  grid-column: 2;
-  grid-row: 1 / span 2;
-}
-
 .link {
   display: grid;
   gap: var(--space-4);
@@ -516,55 +480,6 @@ onBeforeUnmount(() => {
   flex: 1;
 }
 
-.form {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--space-5);
-  max-width: 60rem;
-}
-
-.field {
-  grid-column: span 2;
-}
-
-.field--narrow {
-  grid-column: span 1;
-}
-
-.field--full {
-  grid-column: 1 / -1;
-}
-
-.form__actions {
-  display: flex;
-  gap: var(--space-2);
-  grid-column: 1 / -1;
-}
-
-.dialog {
-  max-width: 32rem;
-  padding: 0;
-  border: var(--rule-strong) solid var(--ink);
-  color: var(--ink);
-  background: var(--stock);
-  box-shadow: var(--shadow-lift);
-}
-
-.dialog::backdrop {
-  background: rgb(17 20 22 / 0.45);
-}
-
-.dialog__body {
-  display: grid;
-  gap: var(--space-4);
-  padding: var(--space-5);
-}
-
-.dialog__title {
-  font-size: var(--size-base);
-  font-weight: 800;
-}
-
 @media (max-width: 64rem) {
   .screen {
     height: auto;
@@ -574,27 +489,12 @@ onBeforeUnmount(() => {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .sheet {
-    padding: var(--space-6) var(--space-4);
-  }
-
-  .sheet__head,
   .states {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .sheet__tools {
-    grid-column: 1;
-    grid-row: auto;
-    flex-wrap: wrap;
-  }
-
   .hostile > div {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .form {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 </style>

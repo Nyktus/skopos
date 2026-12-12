@@ -3,9 +3,31 @@ SPDX-FileCopyrightText: The Skopos Authors
 SPDX-License-Identifier: Apache-2.0
 -->
 <script setup lang="ts">
-import { RouterLink, RouterView } from 'vue-router';
+import { computed, ref } from 'vue';
+import { RouterLink, RouterView, useRoute } from 'vue-router';
+import { ApiError, getStatus } from './api/client';
 import CaptureStatus from './components/CaptureStatus.vue';
-import { captureStatus } from './stores/status';
+import { usePoll } from './lib/poll';
+import { captureStatus, status } from './stores/status';
+
+// The header shows the storage figures on every page. The pattern page
+// brings its own and asks the API for nothing.
+const route = useRoute();
+const sample = computed(() => route.meta.sample === true);
+const statusError = ref('');
+
+usePoll(
+  async (signal) => {
+    status.value = await getStatus(signal);
+    statusError.value = '';
+  },
+  {
+    paused: sample,
+    onError: (err) => {
+      statusError.value = err instanceof ApiError ? err.message : 'The figures could not be loaded.';
+    },
+  },
+);
 </script>
 
 <template>
@@ -18,17 +40,27 @@ import { captureStatus } from './stores/status';
       <RouterLink
         :to="{ name: 'requests' }"
         class="shell__link"
+        :class="{ 'shell__link--active': route.meta.area === 'requests' }"
       >Requests</RouterLink>
       <RouterLink
         :to="{ name: 'groups' }"
         class="shell__link"
+        :class="{ 'shell__link--active': route.meta.area === 'groups' }"
       >Groups</RouterLink>
     </nav>
     <CaptureStatus
       v-if="captureStatus"
       class="shell__status"
+      :class="{ 'shell__status--stale': statusError && !sample }"
       :status="captureStatus"
     />
+    <p
+      v-if="statusError && !sample"
+      class="shell__error"
+      role="status"
+    >
+      {{ statusError }}
+    </p>
   </header>
   <main class="page">
     <RouterView />
@@ -77,7 +109,7 @@ import { captureStatus } from './stores/status';
 
 /* The active area is the reversed plate. The requests link stays active on
    the detail of a request. */
-.shell__link.router-link-exact-active,
+.shell__link--active,
 .shell__link[aria-current='page'] {
   color: var(--plate-accent);
   background: var(--plate);
@@ -93,6 +125,25 @@ import { captureStatus } from './stores/status';
   min-width: 14rem;
 }
 
+/* Figures that could not be refreshed stay, dimmed, beside the reason. */
+.shell__status--stale {
+  opacity: 0.55;
+}
+
+.shell__error {
+  max-width: 28rem;
+  margin-left: auto;
+  overflow: hidden;
+  font-size: var(--size-small);
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shell__status + .shell__error {
+  margin-left: var(--space-4);
+}
+
 @media (max-width: 40rem) {
   .shell {
     padding: 0 var(--space-3);
@@ -102,7 +153,8 @@ import { captureStatus } from './stores/status';
     margin-right: var(--space-3);
   }
 
-  .shell__status {
+  .shell__status,
+  .shell__error {
     display: none;
   }
 }

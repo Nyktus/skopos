@@ -8,7 +8,8 @@ import type { GroupView } from '../model';
 
 // A group as a flat field of its state's colour: turquoise while it runs,
 // proof red once it stopped at its limit, grey when stopped. The numeral is
-// the capture window, captured of limit.
+// the capture window, captured of limit; a stopped group has no window and
+// shows a dash.
 const props = defineProps<{
   group: GroupView;
   // The band of the request list makes each tile a filter.
@@ -23,7 +24,7 @@ const stateLabel = computed(() => ({ running: 'Running', stopped: 'Stopped', lim
 const catchAll = computed(() => props.group.pathPrefix === '/' && props.group.host === '');
 const accessibleName = computed(
   () =>
-    `${props.group.pathPrefix}${props.group.host ? ` on ${props.group.host}` : ''}, ${stateLabel.value}, ${props.group.captured} of ${props.group.limit} captured`,
+    `${props.group.pathPrefix}${props.group.host ? ` on ${props.group.host}` : ''}, ${stateLabel.value}, ${props.group.captured === null ? `no open capture window, limit ${props.group.limit}` : `${props.group.captured} of ${props.group.limit} captured`}`,
 );
 </script>
 
@@ -43,10 +44,19 @@ const accessibleName = computed(
         <span class="tile__prefix">{{ group.pathPrefix }}</span>
         <span class="tile__host">{{ group.host || 'any host' }}</span>
       </span>
+      <slot name="aside" />
     </span>
     <span class="tile__foot">
       <span class="tile__count">
-        <span class="tile__captured">{{ group.captured }}</span><span class="tile__limit">/{{ group.limit }}</span>
+        <span
+          v-if="group.captured === null"
+          class="tile__captured"
+          title="No open capture window"
+        >–</span>
+        <span
+          v-else
+          class="tile__captured"
+        >{{ group.captured }}</span><span class="tile__limit">/{{ group.limit }}</span>
       </span>
       <span class="tile__state label">{{ stateLabel }}<template v-if="catchAll"><br>catch-all</template></span>
     </span>

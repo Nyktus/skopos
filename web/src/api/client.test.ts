@@ -1,0 +1,167 @@
+// SPDX-FileCopyrightText: The Skopos Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import { describe, expect, it } from 'vitest';
+import { apiGroup, apiStatus, fakeApi, json, text } from '../testing/api';
+import {
+  ApiError,
+  createGroup,
+  deleteGroup,
+  fromBase64,
+  getStatus,
+  listGroups,
+  reorderGroups,
+  startAll,
+  startGroup,
+  stopAll,
+  stopGroup,
+  toBase64,
+  updateGroup,
+  type GroupSettings,
+} from './client';
+
+const settings: GroupSettings = {
+  pathPrefix: '/hooks',
+  host: 'a.example.net',
+  limit: 10,
+  response: { responder: 'static', status: 201, headers: [{ name: 'X-A', value: '1' }], body: new Uint8Array([0xff, 0, 0x41]) },
+};
+
+async function failure(p: Promise<unknown>): Promise<ApiError> {
+  try {
+    await p;
+  } catch (err) {
+    if (err instanceof ApiError) return err;
+    throw err;
+  }
+  throw new Error('no error');
+}
+
+describe('API client', () => {
+  it('sends every change as JSON to a relative path, with the cookies and credentials of the page and no header of its own for them', async () => {
+    const { calls } = fakeApi((c) => {
+      if (c.url === '/api/groups/order' || c.url.endsWith('-all')) return json(200, { capture_updated: true });
+      if (c.method === 'DELETE') return json(200, { deleted_requests: 4, capture_updated: true });
+      return json(200, { group: apiGroup(), capture_updated: true });
+    });
+    await createGroup(settings);
+    await updateGroup(5, settings);
+    await deleteGroup(5);
+    await reorderGroups([2, 1]);
+    await startGroup(5);
+    await stopGroup(5);
+    await startAll();
+    await stopAll();
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'POST /api/groups',
+      'PUT /api/groups/5',
+      'DELETE /api/groups/5',
+      'PUT /api/groups/order',
+      'POST /api/groups/5/start',
+      'POST /api/groups/5/stop',
+      'POST /api/groups/start-all',
+      'POST /api/groups/stop-all',
+    ]);
+    for (const c of calls) {
+      expect(c.headers['content-type']).toBe('application/json');
+      expect(c.headers.authorization).toBeUndefined();
+      expect(c.credentials).toBe('same-origin');
+      expect(c.body).not.toBeNull();
+    }
+    // An action without data sends an empty object, which the server needs
+    // as much as the type.
+    expect(calls[2]?.body).toBe('{}');
+    expect(calls[4]?.body).toBe('{}');
+    expect(JSON.parse(calls[3]?.body ?? '')).toEqual({ ids: [2, 1] });
+  });
+
+  it('writes the settings in the members of the API, with the body as Base64', async () => {
+    const { calls } = fakeApi(() => json(201, { group: apiGroup(), capture_updated: true }));
+    await createGroup(settings);
+    expect(JSON.parse(calls[0]?.body ?? '')).toEqual({
+      path_prefix: '/hooks',
+      host: 'a.example.net',
+      limit: 10,
+      response: { responder: 'static', status: 201, headers: [{ name: 'X-A', value: '1' }], body: '/wBB' },
+    });
+  });
+
+  it('reads groups into their types, with the body as bytes', async () => {
+    fakeApi(() => json(200, { groups: [apiGroup({ response: { responder: 'static', status: 200, headers: [], body: '/wBB' } })] }));
+    const [g] = await listGroups();
+    expect(g?.pathPrefix).toBe('/hooks');
+    expect(g?.window?.captured).toBe(3);
+    expect(g?.response.body).toEqual(new Uint8Array([0xff, 0, 0x41]));
+  });
+
+  it('sends GET without a body and without a content type', async () => {
+    const { calls } = fakeApi(() => json(200, apiStatus()));
+    await getStatus();
+    expect(calls[0]?.method).toBe('GET');
+    expect(calls[0]?.body).toBeNull();
+    expect(calls[0]?.headers['content-type']).toBeUndefined();
+  });
+
+  it('reports a change the capture role did not take over as a success with a flag', async () => {
+    fakeApi(() => json(200, { group: apiGroup(), capture_updated: false }));
+    const r = await startGroup(1);
+    expect(r.captureUpdated).toBe(false);
+    expect(r.value.id).toBe(1);
+  });
+
+  it('takes the message of an error from the envelope of the API', async () => {
+    fakeApi(() => json(409, { error: { code: 'conflict', message: 'the order must name every group exactly once' } }));
+    const e = await failure(reorderGroups([1]));
+    expect(e).toMatchObject({ kind: 'http', status: 409, code: 'conflict', message: 'the order must name every group exactly once' });
+  });
+
+  it('gives answers in plain text a sentence of its own, never their text', async () => {
+    fakeApi(() => text(401, 'Unauthorized <script>'));
+    const e = await failure(listGroups());
+    expect(e.status).toBe(401);
+    expect(e.message).toBe('Sign-in is required or failed. Reload the page to sign in again.');
+    fakeApi(() => text(403, 'forbidden host'));
+    expect((await failure(listGroups())).message).toMatch(/host name or the origin/);
+    fakeApi(() => ({ status: 500, body: '{"broken', type: 'application/json' }));
+    expect((await failure(listGroups())).message).toBe('The server answered with status 500.');
+  });
+
+  it('refuses an answer that is not JSON or not of the expected shape', async () => {
+    fakeApi(() => text(200, '<html>'));
+    expect((await failure(listGroups())).kind).toBe('invalid');
+    fakeApi(() => json(200, { groups: [{ ...apiGroup(), id: '1' }] }));
+    expect((await failure(listGroups())).kind).toBe('invalid');
+    fakeApi(() => json(200, { groups: [{ ...apiGroup(), id: 2 ** 53 }] }));
+    expect((await failure(listGroups())).kind).toBe('invalid');
+    fakeApi(() => json(200, { groups: [apiGroup({ response: { responder: 'static', status: 200, headers: [], body: 'a b' } })] }));
+    expect((await failure(listGroups())).kind).toBe('invalid');
+  });
+
+  it('tells a network failure from a cancelled request', async () => {
+    fakeApi(() => Promise.reject(new TypeError('Failed to fetch')));
+    expect((await failure(listGroups())).kind).toBe('network');
+    fakeApi(() => new Promise(() => {}));
+    const ctrl = new AbortController();
+    const p = listGroups(ctrl.signal);
+    ctrl.abort();
+    expect((await failure(p)).kind).toBe('aborted');
+  });
+
+  it('puts only IDs of groups into paths', async () => {
+    const { calls } = fakeApi(() => json(200, { group: apiGroup(), capture_updated: true }));
+    expect((await failure(startGroup(Number.NaN))).kind).toBe('invalid');
+    expect((await failure(startGroup(1.5))).kind).toBe('invalid');
+    expect((await failure(startGroup(0))).kind).toBe('invalid');
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('Base64', () => {
+  it('turns every byte value there and back', () => {
+    const all = new Uint8Array(256).map((_, i) => i);
+    expect(fromBase64(toBase64(all))).toEqual(all);
+    expect(toBase64(new Uint8Array())).toBe('');
+    const big = new Uint8Array(70000).fill(0xab);
+    expect(fromBase64(toBase64(big))).toEqual(big);
+  });
+});

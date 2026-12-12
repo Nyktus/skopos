@@ -223,3 +223,10 @@ textarea.input {
     animation-duration: 0.01ms !important;
   }
 }
+
+/* A button that waits for a change in flight: it keeps the focus, which a
+   disabled button would lose, and does nothing until the change is done. */
+.button[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: progress;
+}

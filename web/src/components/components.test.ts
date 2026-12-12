@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The Skopos Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { mount } from '@vue/test-utils';
+import { mount, RouterLinkStub } from '@vue/test-utils';
 import { afterEach, describe, expect, it } from 'vitest';
 import { nextTick } from 'vue';
 import { utf8 } from '../lib/bytes';
@@ -22,6 +22,7 @@ const group = (id: number, pathPrefix: string, host = ''): GroupView => ({
   state: 'running',
   captured: 1,
   limit: 25,
+  windowStarted: '2026-12-12T13:58:02.114207Z',
   stored: 1,
   notRecorded: [],
 });
@@ -67,6 +68,12 @@ describe('GroupTile', () => {
     expect(w.text()).toContain(markup);
   });
 
+  it('shows a dash for a stopped group, which has no capture window', () => {
+    const w = mount(GroupTile, { props: { group: { ...group(1, '/a'), state: 'stopped', captured: null, windowStarted: null } } });
+    expect(w.find('.tile__captured').text()).toBe('–');
+    expect(w.text()).toContain('Stopped');
+  });
+
   it('marks the group on / with no host as the catch-all', () => {
     expect(mount(GroupTile, { props: { group: group(1, '/') } }).text()).toContain('catch-all');
     expect(mount(GroupTile, { props: { group: group(1, '/', 'a.example.net') } }).text()).not.toContain('catch-all');
@@ -75,9 +82,10 @@ describe('GroupTile', () => {
 
 describe('GroupBoard', () => {
   const groups = [group(1, '/a'), group(2, '/b'), group(3, '/')];
+  const stubs = { global: { stubs: { RouterLink: RouterLinkStub } } };
 
   it('moves a group with the arrow keys on its handle and announces the move', async () => {
-    const w = mount(GroupBoard, { props: { groups } });
+    const w = mount(GroupBoard, { props: { groups }, ...stubs });
     const handles = w.findAll('.board__handle');
     await handles[0]?.trigger('keydown', { key: 'ArrowDown' });
     expect(w.emitted('reorder')?.[0]).toEqual([[2, 1, 3]]);
@@ -87,7 +95,7 @@ describe('GroupBoard', () => {
   });
 
   it('does not move a group past either end', async () => {
-    const w = mount(GroupBoard, { props: { groups } });
+    const w = mount(GroupBoard, { props: { groups }, ...stubs });
     const handles = w.findAll('.board__handle');
     await handles[0]?.trigger('keydown', { key: 'ArrowUp' });
     await handles[2]?.trigger('keydown', { key: 'ArrowDown' });
@@ -95,11 +103,74 @@ describe('GroupBoard', () => {
   });
 
   it('names the position in the label of each handle', () => {
-    const w = mount(GroupBoard, { props: { groups } });
+    const w = mount(GroupBoard, { props: { groups }, ...stubs });
     expect(w.findAll('.board__handle').map((h) => h.attributes('aria-label'))).toEqual([
       'Move /a, position 1 of 3',
       'Move /b, position 2 of 3',
       'Move /, position 3 of 3',
+    ]);
+  });
+
+  it('moves a group with buttons, without dragging or keys, and disables them at the ends', async () => {
+    const w = mount(GroupBoard, { props: { groups }, ...stubs });
+    const up = w.findAll('button[aria-label$=" up"]');
+    const down = w.findAll('button[aria-label$=" down"]');
+    expect(up[0]?.attributes('disabled')).toBeDefined();
+    expect(down[2]?.attributes('disabled')).toBeDefined();
+    await down[0]?.trigger('click');
+    expect(w.emitted('reorder')?.[0]).toEqual([[2, 1, 3]]);
+    await up[2]?.trigger('click');
+    expect(w.emitted('reorder')?.[1]).toEqual([[1, 3, 2]]);
+    expect(w.find('[aria-live]').text()).toBe('/ moved to position 2 of 3.');
+  });
+
+  it('moves a dragged group to where it is dropped and says when dragging starts and ends', async () => {
+    const w = mount(GroupBoard, { props: { groups }, ...stubs });
+    const items = w.findAll('.board__item');
+    await items[0]?.trigger('dragstart', { dataTransfer: { setData: () => {}, effectAllowed: '' } });
+    await items[2]?.trigger('dragover');
+    await items[2]?.trigger('drop');
+    expect(w.emitted('reorder')?.[0]).toEqual([[2, 3, 1]]);
+    expect(w.emitted('dragging')).toEqual([[true], [false]]);
+  });
+
+  it('does nothing while a change is on its way, but keeps its buttons focusable', async () => {
+    const w = mount(GroupBoard, { props: { groups, busy: true }, ...stubs });
+    await w.findAll('.board__handle')[0]?.trigger('keydown', { key: 'ArrowDown' });
+    await w.findAll('button[aria-label$=" down"]')[0]?.trigger('click');
+    await w.find('button[aria-label="Stop /a"]').trigger('click');
+    await w.find('button[aria-label="Delete /a"]').trigger('click');
+    expect(w.emitted('reorder')).toBeUndefined();
+    expect(w.emitted('stop')).toBeUndefined();
+    expect(w.emitted('remove')).toBeUndefined();
+    const stop = w.find('button[aria-label="Stop /a"]');
+    expect(stop.attributes('disabled')).toBeUndefined();
+    expect(stop.attributes('aria-disabled')).toBe('true');
+  });
+
+  it('starts and stops with one button, which stays the same element when the state changes', async () => {
+    const w = mount(GroupBoard, { props: { groups }, ...stubs });
+    const before = w.find('button[aria-label="Stop /a"]').element;
+    await w.find('button[aria-label="Stop /a"]').trigger('click');
+    expect(w.emitted('stop')?.[0]).toEqual([1]);
+    await w.setProps({ groups: [{ ...group(1, '/a'), state: 'stopped', captured: null, windowStarted: null }, group(2, '/b'), group(3, '/')] });
+    const after = w.find('button[aria-label="Start /a"]');
+    expect(after.element).toBe(before);
+    await after.trigger('click');
+    expect(w.emitted('start')?.[0]).toEqual([1]);
+  });
+
+  it('shows since when the capture window runs, in UTC', () => {
+    const w = mount(GroupBoard, { props: { groups }, ...stubs });
+    expect(w.find('.board__since').text()).toBe('window since 2026-12-12 13:58 UTC');
+  });
+
+  it('links to the settings of each group', () => {
+    const w = mount(GroupBoard, { props: { groups }, ...stubs });
+    expect(w.findAllComponents(RouterLinkStub).map((l) => l.props('to'))).toEqual([
+      { name: 'group', params: { id: '1' } },
+      { name: 'group', params: { id: '2' } },
+      { name: 'group', params: { id: '3' } },
     ]);
   });
 });

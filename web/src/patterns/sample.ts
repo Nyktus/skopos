@@ -17,15 +17,16 @@ const RLO = cp(0x202e);
 export const status: CaptureStatus = { stored: 19293798, pending: 0, limit: 1024 ** 3 };
 
 export const groups: GroupView[] = [
-  { id: 1, pathPrefix: '/hooks/github', host: 'hooks.example.net', state: 'running', captured: 12, limit: 25, stored: 41, notRecorded: [] },
-  { id: 2, pathPrefix: '/api', host: 'api.example.net', state: 'running', captured: 7, limit: 25, stored: 7, notRecorded: [] },
+  { id: 1, pathPrefix: '/hooks/github', host: 'hooks.example.net', state: 'running', captured: 12, limit: 25, windowStarted: '2026-12-12T13:58:02.114207Z', stored: 41, notRecorded: [] },
+  { id: 2, pathPrefix: '/api', host: 'api.example.net', state: 'running', captured: 7, limit: 25, windowStarted: '2026-12-12T14:01:40.000000Z', stored: 7, notRecorded: [] },
   {
     id: 3,
     pathPrefix: '/hooks/stripe',
     host: '',
     state: 'limit',
-    captured: 25,
+    captured: null,
     limit: 25,
+    windowStarted: null,
     stored: 25,
     notRecorded: [{ reason: 'limit_reached', count: 37 }],
   },
@@ -34,8 +35,9 @@ export const groups: GroupView[] = [
     pathPrefix: '/',
     host: '',
     state: 'stopped',
-    captured: 0,
+    captured: null,
     limit: 25,
+    windowStarted: null,
     stored: 112,
     notRecorded: [{ reason: 'group_stopped', count: 18 }],
   },

@@ -12,8 +12,12 @@ export interface GroupView {
   // Empty means every host.
   host: string;
   state: GroupState;
-  captured: number;
+  // Captured in the capture window; null while the group is stopped, when
+  // there is no window to count.
+  captured: number | null;
   limit: number;
+  // When the open capture window started, RFC 3339; null while stopped.
+  windowStarted: string | null;
   stored: number;
   notRecorded: { reason: string; count: number }[];
 }

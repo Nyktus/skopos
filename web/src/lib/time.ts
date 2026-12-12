@@ -22,3 +22,9 @@ export function stamp(iso: string): string {
   const p = parts(iso);
   return p ? `${p[0]} ${p[1]}.${p[2]} UTC` : iso;
 }
+
+// minute writes date and time to the minute: 2026-12-12 14:06 UTC.
+export function minute(iso: string): string {
+  const p = parts(iso);
+  return p ? `${p[0]} ${p[1].slice(0, 5)} UTC` : iso;
+}
