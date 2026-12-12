@@ -1,0 +1,50 @@
+# Web UI
+
+The web UI is a Vue 3 single-page application in TypeScript, built with Vite. It lives in `web/`, a Node.js project of its own, and its build in `web/dist` is embedded into the server binary by package `web`. The rules for showing captured data are in [secure-coding.md](secure-coding.md); this page covers how the UI is built and served.
+
+## Layout
+
+| Path | Content |
+|---|---|
+| `web/src/main.ts` | Entry point: creates the app and the router |
+| `web/src/router.ts` | Routes; the address bar holds the path, so links to a captured request work |
+| `web/src/App.vue` | Shell with the navigation |
+| `web/src/views/` | One component per route |
+| `web/embed.go` | Embeds `web/dist`; `web/dist/.gitkeep` keeps the directory, so `go build` works without Node.js |
+| `web/dist_test.go` | Checks the build for inline code and references to other hosts |
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `make web-build` | Build the UI into `web/dist` |
+| `make web-lint` | ESLint and type checks with `vue-tsc` |
+| `make web-test` | Component and lint-rule tests with Vitest |
+| `make web-audit` | `npm audit`: findings in packages of the build fail, findings in packages of the tools are reported |
+| `make build` | Build the UI, then the binary into `bin/` |
+
+`make check` runs `web-lint`, `web-test` and `web-audit` besides the Go checks. The tests in `web/dist_test.go` skip without a build; with `SKOPOS_REQUIRE_WEB_BUILD` set, they fail instead.
+
+For development, `npm run dev` in `web/` starts the Vite server, which forwards `/api` to a Skopos UI listener on `127.0.0.1:9090`. The development server does not send the content security policy; only the build served by Skopos does.
+
+## Packages
+
+- Every version in `package.json` is exact, and `package-lock.json` is committed. `web/.npmrc` disables install scripts and accepts only releases that are at least seven days old (`min-release-age=7`).
+- Never run `npx`. Tools run through the scripts in `package.json`, which use the installed versions.
+- A new package needs the approval of a maintainer, with the reason the existing ones are not enough.
+- npm packages may contain Go code. `go.mod` ignores `web/node_modules`, so that `./...` never matches it.
+
+## Serving
+
+Package `internal/ui` serves the build on the UI listener, after the same checks as the API (security headers, `Host`, cross-origin, sign-in):
+
+- `GET` and `HEAD` on a path without a file extension answer `index.html`, and the router of the page decides what to show. Other methods get `405`.
+- A file of the build is served with a content type from a fixed table, never sniffed. Files under `assets/` carry a hash in their name and may be cached for a year, as `private`, because they are served after sign-in. Everything else is `no-store`.
+- `404` for: paths under `/api` that the API does not answer, paths with an extension that name no file, `/index.html` by name, and any path with a segment that starts with a dot (hidden files and dot segments, also escaped as `%2e`).
+- A binary built without the UI answers `404` on every page.
+
+## Guards in the build
+
+- The page holds no inline script, style or event handler, so the content security policy needs neither `'unsafe-inline'` nor `'unsafe-eval'`. Vite writes scripts and styles into files; the module preload polyfill, which would add code to the page, is off, and nothing is inlined as a `data:` URL.
+- The runtime of Vue is used without its template compiler, so the UI builds no code from text.
+- ESLint fails on every way to turn text into markup or code: `v-html`, binding `innerHTML`, `outerHTML` or `srcdoc` (also as `.prop` in kebab case or as a property in a render function), `insertAdjacentHTML`, `setHTMLUnsafe`, `createContextualFragment`, `document.write`, `eval`, `new Function` and strings passed to `setTimeout` or `setInterval`. `web/src/lint.test.ts` checks that each rule still reports an error.

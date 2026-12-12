@@ -38,5 +38,38 @@ secrets: ## Scan the working tree for secrets
 tidy-check: ## Fail if go.mod or go.sum are not tidy
 	go mod tidy -diff
 
+# The web UI is a Node.js project of its own (web/). Its build is embedded into
+# the binary. Without it, go build and go test still work, and the UI answers
+# its pages with 404. npm installs exactly what package-lock.json names, with
+# install scripts disabled.
+WEB_DIR := web
+
+$(WEB_DIR)/node_modules: $(WEB_DIR)/package.json $(WEB_DIR)/package-lock.json
+	cd $(WEB_DIR) && npm ci --ignore-scripts
+	@touch $@
+
+.PHONY: web-build
+web-build: $(WEB_DIR)/node_modules ## Build the web UI into web/dist
+	find $(WEB_DIR)/dist -mindepth 1 ! -name .gitkeep -delete
+	cd $(WEB_DIR) && npm run build
+
+.PHONY: web-lint
+web-lint: $(WEB_DIR)/node_modules ## Lint and type-check the web UI
+	cd $(WEB_DIR) && npm run lint
+
+.PHONY: web-test
+web-test: $(WEB_DIR)/node_modules ## Run the tests of the web UI
+	cd $(WEB_DIR) && npm test
+
+.PHONY: web-audit
+web-audit: $(WEB_DIR)/node_modules ## Report known vulnerabilities in the npm packages; those in the build are fatal, those in its tools are not
+	cd $(WEB_DIR) && npm audit --omit=dev --audit-level=high
+	@echo "Packages of the tools (not part of the build):"
+	-cd $(WEB_DIR) && npm audit --audit-level=high
+
+.PHONY: build
+build: web-build ## Build the web UI, then the binary into bin/
+	CGO_ENABLED=0 go build -trimpath -o bin/skopos ./cmd/skopos
+
 .PHONY: check
-check: lint test vuln tidy-check ## Lint, test, scan and check go.mod
+check: lint test vuln tidy-check web-lint web-test web-audit ## Lint, test and scan the server and the web UI, and check go.mod

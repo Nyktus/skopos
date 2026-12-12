@@ -124,7 +124,9 @@ func TestRunServesBothRolesAndStops(t *testing.T) {
 	if status, _ := get(t, ui+"/", "", ""); status != http.StatusUnauthorized {
 		t.Errorf("UI without credentials: %d", status)
 	}
-	if status, _ := get(t, ui+"/", "admin", password); status != http.StatusNotFound {
+	// An unknown path of the API answers the same with or without a build of
+	// the web UI in the binary.
+	if status, _ := get(t, ui+"/api/nowhere", "admin", password); status != http.StatusNotFound {
 		t.Errorf("UI with credentials: %d", status)
 	}
 

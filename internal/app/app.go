@@ -22,6 +22,7 @@ import (
 	"github.com/Koebes26/skopos/internal/httpx"
 	"github.com/Koebes26/skopos/internal/store/sqlite"
 	"github.com/Koebes26/skopos/internal/ui"
+	"github.com/Koebes26/skopos/web"
 )
 
 // uiLimits bound the UI listener. It serves analysts, but in single-port
@@ -127,7 +128,7 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 		opts := ui.Options{Hosts: cfg.UI.Hosts, API: api.Handler(api.Options{
 			Store: st, Groups: group.NewService(st, changed), Usage: usage,
 			StorageLimit: cfg.MaxStorageBytes, Logger: logger,
-		})}
+		}), Files: web.Dist()}
 		if cfg.SignInRequired() {
 			throttle := auth.NewThrottle(auth.DefaultBurst, auth.DefaultInterval, auth.DefaultMaxEntries, time.Now)
 			opts.SignIn = auth.NewBasic(cfg.Admin.User, cfg.Admin.Password, throttle, logger).Middleware

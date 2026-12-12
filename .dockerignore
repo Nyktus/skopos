@@ -5,3 +5,5 @@
 !go.sum
 !cmd/
 !internal/
+!web/embed.go
+!web/dist/

@@ -97,6 +97,8 @@ Never weaken these without an explicit decision by a maintainer:
 | `make fmt` | Format the code |
 | `make vuln` | Scan for known vulnerabilities in the dependencies |
 | `make secrets` | Scan the working tree for committed secrets |
-| `make check` | Lint, tests, vulnerability scan and `go.mod` check |
+| `make check` | Lint, tests, vulnerability scan and `go.mod` check, for the server and the web UI |
+| `make web-build` | Build the web UI into `web/dist` |
+| `make build` | Build the web UI, then the binary |
 
-Tool versions are pinned in the `Makefile`; do not install linters globally or add tools to `go.mod`.
+Tool versions are pinned in the `Makefile`; do not install linters globally or add tools to `go.mod`. The web UI has its own rules for npm packages in [docs/development/web.md](docs/development/web.md).

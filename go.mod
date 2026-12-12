@@ -4,6 +4,10 @@ go 1.27.0
 
 toolchain go1.27.5
 
+// npm packages of the web UI may ship Go code of their own; it is not part
+// of this module and must not match ./...
+ignore ./web/node_modules
+
 require modernc.org/sqlite v1.64.0
 
 require (

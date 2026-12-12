@@ -12,6 +12,10 @@ RUN go mod download
 
 COPY cmd ./cmd
 COPY internal ./internal
+# The web UI is built before the image, with make web-build. Without that
+# build, the image serves no pages.
+COPY web/embed.go ./web/
+COPY web/dist ./web/dist
 RUN go build -ldflags='-s -w -buildid=' -o /out/skopos ./cmd/skopos
 
 # The data directory belongs to the user of the runtime image and is closed

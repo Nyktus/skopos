@@ -6,6 +6,7 @@
 package ui
 
 import (
+	"io/fs"
 	"net"
 	"net/http"
 	"net/netip"
@@ -33,6 +34,9 @@ type Options struct {
 	// API serves every path under /api/ except the health check. Nil
 	// answers 404.
 	API http.Handler
+	// Files are the build of the web UI, with index.html at the root. Nil or
+	// a build without index.html answers 404 on every page.
+	Files fs.FS
 }
 
 // Handler returns the handler of the UI listener. The checks run in this
@@ -40,7 +44,7 @@ type Options struct {
 // rebinding, the cross-origin check against CSRF, then sign-in.
 func Handler(opts Options) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", notFound)
+	mux.Handle("/", newPages(opts.Files))
 	if opts.API != nil {
 		mux.Handle("/api/", opts.API)
 	}
