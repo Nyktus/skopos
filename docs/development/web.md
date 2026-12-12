@@ -8,10 +8,23 @@ The web UI is a Vue 3 single-page application in TypeScript, built with Vite. It
 |---|---|
 | `web/src/main.ts` | Entry point: creates the app and the router |
 | `web/src/router.ts` | Routes; the address bar holds the path, so links to a captured request work |
-| `web/src/App.vue` | Shell with the navigation |
+| `web/src/App.vue` | Shell: header with the navigation and the storage figures |
 | `web/src/views/` | One component per route |
+| `web/src/components/` | Components of the views; `ByteText.ts` is the one way captured bytes reach the page |
+| `web/src/lib/` | Code without components: turning bytes into text and markers, sizes, times |
+| `web/src/model.ts` | The shapes the components show |
+| `web/src/styles/` | Fonts, design tokens and base styles |
+| `web/src/assets/fonts/` | The fonts as WOFF2 with their licences |
+| `web/src/patterns/` | Synthetic sample data for the pattern page |
 | `web/embed.go` | Embeds `web/dist`; `web/dist/.gitkeep` keeps the directory, so `go build` works without Node.js |
 | `web/dist_test.go` | Checks the build for inline code and references to other hosts |
+
+## Design
+
+- The tokens in `web/src/styles/tokens.css` are the only source of colours, sizes and spacing. Light and dark are equal themes, chosen by the operating system with `prefers-color-scheme`; there is no switch, because it would have to be stored.
+- Three type sizes; rank comes from weight, capitals and the reversed plate. The fonts are Atkinson Hyperlegible Next and Atkinson Hyperlegible Mono, drawn to keep easily confused characters apart (0 and O, 1, l and I). Both are under the SIL Open Font License 1.1; the licences lie beside the files.
+- Proof marks carry the kind of a note in their shape, so that they read without colour.
+- In development builds, `/patterns` shows every component with synthetic data, including hostile values; `?section=requests`, `groups`, `link`, `marks`, `states` or `form` shows one section alone. The production build does not contain the page.
 
 ## Commands
 

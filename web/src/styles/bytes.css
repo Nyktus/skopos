@@ -1,0 +1,60 @@
+/*
+SPDX-FileCopyrightText: The Skopos Authors
+SPDX-License-Identifier: Apache-2.0
+*/
+
+/* Captured bytes, set by components/ByteText.ts. The order on screen is the
+   order of the bytes: right-to-left text is laid out left to right, so that
+   nothing appears where it did not arrive. */
+.bytes {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: bidi-override;
+  direction: ltr;
+}
+
+.bytes__mark,
+.bytes__cut {
+  display: inline-block;
+  margin: 0 0.15em;
+  padding: 0 0.3em;
+  border: 1px solid currentColor;
+  font-family: var(--font-sans);
+  font-size: var(--size-small);
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: 0.02em;
+  vertical-align: 0.05em;
+  white-space: nowrap;
+  color: var(--marker-ink);
+  background: var(--marker-ground);
+  unicode-bidi: isolate;
+}
+
+.bytes__mark--bidi,
+.bytes__mark--invalid {
+  color: var(--proof);
+  background: var(--proof-wash);
+}
+
+.bytes__mark--control {
+  border-style: dashed;
+}
+
+.bytes__cut {
+  border-style: dotted;
+  font-weight: 600;
+}
+
+/* Labels are not bytes: a selection copies the text around them, never
+   the names of the markers. */
+.bytes__mark,
+.bytes__cut {
+  user-select: none;
+}
+
+.bytes-unread {
+  font-family: var(--font-sans);
+  font-style: italic;
+  color: var(--ink-3);
+}

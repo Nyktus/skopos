@@ -20,6 +20,9 @@ export function createAppRouter(history: RouterHistory = createWebHistory()) {
       // paths. The ID stays a string, so no digit is lost beyond 2^53.
       { path: '/requests/:id([1-9]\\d*)', name: 'request', component: RequestView, props: true },
       { path: '/groups', name: 'groups', component: GroupsView },
+      // The pattern page shows every component with synthetic data. It is
+      // part of development builds only; the production build drops it.
+      ...(import.meta.env.DEV ? [{ path: '/patterns', name: 'patterns', component: () => import('./views/PatternsView.vue') }] : []),
       { path: '/:unknown(.*)*', name: 'not-found', component: NotFoundView },
     ],
   });

@@ -1,3 +1,8 @@
 Skopos
 Copyright The Skopos Authors
 Licensed under the Apache License, Version 2.0. See LICENSE.
+
+The web UI embeds the fonts Atkinson Hyperlegible Next and Atkinson
+Hyperlegible Mono, Copyright 2020-2024 The Atkinson Hyperlegible Next Project
+Authors and The Atkinson Hyperlegible Mono Project Authors, licensed under the
+SIL Open Font License, Version 1.1. See web/src/assets/fonts/.

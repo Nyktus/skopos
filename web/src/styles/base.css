@@ -1,0 +1,225 @@
+/*
+SPDX-FileCopyrightText: The Skopos Authors
+SPDX-License-Identifier: Apache-2.0
+*/
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body,
+h1,
+h2,
+h3,
+p,
+dl,
+dd,
+ol,
+ul,
+figure {
+  margin: 0;
+}
+
+ol,
+ul {
+  padding: 0;
+  list-style: none;
+}
+
+html {
+  font-size: 100%;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  min-width: 20rem;
+  min-height: 100vh;
+  background: var(--stock);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--size-base);
+  line-height: var(--leading);
+  font-variant-numeric: tabular-nums;
+  caret-color: var(--turquoise-ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3 {
+  font-size: inherit;
+  line-height: 1.2;
+  text-wrap: balance;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+::selection {
+  background: var(--turquoise);
+  color: var(--on-turquoise);
+}
+
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+a {
+  color: var(--turquoise-ink);
+  text-underline-offset: 0.2em;
+}
+
+/* Scrollbars belong to the sheet, not to the operating system. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--rule) transparent;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Labels: the small size in capitals. */
+.label {
+  font-size: var(--size-small);
+  font-weight: 600;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+/* Buttons: ink outlines on any ground; the primary action is the reversed
+   plate, the same treatment as the active navigation item. */
+.button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 2.25rem;
+  padding: 0 var(--space-4);
+  border: 1.5px solid currentColor;
+  border-radius: 0;
+  background: transparent;
+  font-size: var(--size-small);
+  font-weight: 700;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out);
+}
+
+.button:hover {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.button--primary {
+  border-color: var(--plate);
+  background: var(--plate);
+  color: var(--on-plate);
+}
+
+.button--primary:hover {
+  background: color-mix(in srgb, var(--plate) 86%, var(--stock));
+}
+
+.button--danger {
+  border-color: var(--proof);
+  background: var(--proof);
+  color: var(--on-proof);
+}
+
+.button--danger:hover {
+  background: color-mix(in srgb, var(--proof) 86%, var(--stock));
+}
+
+.button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.button svg {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+}
+
+/* Fields: a sheet with an ink rule underneath. */
+.field {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.field__label {
+  font-size: var(--size-small);
+  font-weight: 600;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+
+.input {
+  width: 100%;
+  min-height: 2.5rem;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--rule);
+  border-bottom: 2px solid var(--ink);
+  border-radius: 0;
+  background: var(--sheet);
+}
+
+.input:focus-visible {
+  outline: none;
+  border-bottom-color: var(--turquoise);
+  box-shadow: 0 2px 0 var(--turquoise);
+}
+
+.input[aria-invalid='true'] {
+  border-bottom-color: var(--proof);
+}
+
+textarea.input {
+  min-height: 7rem;
+  resize: vertical;
+  font-family: var(--font-mono);
+}
+
+.field__hint {
+  font-size: var(--size-small);
+  color: var(--ink-3);
+}
+
+.field__hint--note {
+  color: var(--turquoise-ink);
+}
+
+.field__hint--error {
+  color: var(--proof);
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
