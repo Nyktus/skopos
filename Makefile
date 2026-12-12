@@ -71,5 +71,8 @@ web-audit: $(WEB_DIR)/node_modules ## Report known vulnerabilities in the npm pa
 build: web-build ## Build the web UI, then the binary into bin/
 	CGO_ENABLED=0 go build -trimpath -o bin/skopos ./cmd/skopos
 
+# check builds the web UI first and requires the build, so that the tests of
+# the build in package web run instead of skipping.
 .PHONY: check
-check: lint test vuln tidy-check web-lint web-test web-audit ## Lint, test and scan the server and the web UI, and check go.mod
+check: export SKOPOS_REQUIRE_WEB_BUILD := 1
+check: web-build lint test vuln tidy-check web-lint web-test web-audit ## Build the web UI; lint, test and scan the server and the web UI; check go.mod

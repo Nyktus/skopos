@@ -8,6 +8,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"github.com/Koebes26/skopos/internal/config"
 	"github.com/Koebes26/skopos/internal/store"
 	"github.com/Koebes26/skopos/internal/store/sqlite"
+	"github.com/Koebes26/skopos/web"
 )
 
 func testConfig(t *testing.T, env ...string) *config.Config {
@@ -102,6 +104,37 @@ func get(t *testing.T, url string, user, password string) (int, http.Header) {
 	defer resp.Body.Close() //nolint:errcheck // read to the end below, nothing to report
 	_, _ = io.Copy(io.Discard, resp.Body)
 	return resp.StatusCode, resp.Header
+}
+
+// The UI listener serves the build of the web UI that the binary embeds, or
+// says that it has none.
+func TestRunServesTheEmbeddedWebUI(t *testing.T) {
+	addrs, stop := runApp(t, testConfig(t))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addrs[config.RoleUI]+"/groups", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if index, err := fs.ReadFile(web.Dist(), "index.html"); err == nil {
+		if resp.StatusCode != http.StatusOK || string(body) != string(index) {
+			t.Errorf("with a build: status %d, body %.60q", resp.StatusCode, body)
+		}
+	} else if resp.StatusCode != http.StatusNotFound || !strings.Contains(string(body), "not part of this build") {
+		t.Errorf("without a build: status %d, body %.60q", resp.StatusCode, body)
+	}
+	if err := stop(); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
 }
 
 func TestRunServesBothRolesAndStops(t *testing.T) {

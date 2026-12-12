@@ -6,6 +6,7 @@ package ui
 import (
 	"io/fs"
 	"net/http"
+	"strconv"
 	"testing"
 	"testing/fstest"
 )
@@ -106,7 +107,7 @@ func TestPagesAllowOnlyGetAndHead(t *testing.T) {
 		t.Errorf("POST: status %d, Allow %q", w.Code, w.Header().Get("Allow"))
 	}
 	w = serve(h, signedIn(http.MethodHead, "/"))
-	if w.Code != http.StatusOK || w.Body.Len() != 0 || w.Header().Get("Content-Length") != "36" {
+	if w.Code != http.StatusOK || w.Body.Len() != 0 || w.Header().Get("Content-Length") != strconv.Itoa(len(testIndex)) {
 		t.Errorf("HEAD: status %d, body %d bytes, length %q", w.Code, w.Body.Len(), w.Header().Get("Content-Length"))
 	}
 }

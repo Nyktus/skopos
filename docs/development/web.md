@@ -23,7 +23,7 @@ The web UI is a Vue 3 single-page application in TypeScript, built with Vite. It
 | `make web-audit` | `npm audit`: findings in packages of the build fail, findings in packages of the tools are reported |
 | `make build` | Build the UI, then the binary into `bin/` |
 
-`make check` runs `web-lint`, `web-test` and `web-audit` besides the Go checks. The tests in `web/dist_test.go` skip without a build; with `SKOPOS_REQUIRE_WEB_BUILD` set, they fail instead.
+`make check` builds the UI first and runs `web-lint`, `web-test` and `web-audit` besides the Go checks. The tests in `web/dist_test.go` skip without a build, so that `go test` works without Node.js; `make check` sets `SKOPOS_REQUIRE_WEB_BUILD`, which makes them fail instead.
 
 For development, `npm run dev` in `web/` starts the Vite server, which forwards `/api` to a Skopos UI listener on `127.0.0.1:9090`. The development server does not send the content security policy; only the build served by Skopos does.
 
@@ -47,4 +47,4 @@ Package `internal/ui` serves the build on the UI listener, after the same checks
 
 - The page holds no inline script, style or event handler, so the content security policy needs neither `'unsafe-inline'` nor `'unsafe-eval'`. Vite writes scripts and styles into files; the module preload polyfill, which would add code to the page, is off, and nothing is inlined as a `data:` URL.
 - The runtime of Vue is used without its template compiler, so the UI builds no code from text.
-- ESLint fails on every way to turn text into markup or code: `v-html`, binding `innerHTML`, `outerHTML` or `srcdoc` (also as `.prop` in kebab case or as a property in a render function), `insertAdjacentHTML`, `setHTMLUnsafe`, `createContextualFragment`, `document.write`, `eval`, `new Function` and strings passed to `setTimeout` or `setInterval`. `web/src/lint.test.ts` checks that each rule still reports an error.
+- ESLint fails on every way to turn text into markup or code: `v-html`; `innerHTML`, `outerHTML` and `srcdoc` as a binding (also as `.prop` in kebab case), as a key of an object (which Vue sets as a DOM property when the object goes to `v-bind` or to a render function, also as a string key) and as a member, in scripts and in templates; `insertAdjacentHTML`, `setHTMLUnsafe`, `parseHTMLUnsafe`, `createContextualFragment`, `document.write`, `eval`, `new Function` and strings passed to `setTimeout` or `setInterval`. `web/src/lint.test.ts` checks that each rule still reports an error, and that code without markup, such as the `write` of a stream, passes.

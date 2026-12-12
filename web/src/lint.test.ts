@@ -25,6 +25,10 @@ describe('lint rules against markup sinks', () => {
     [vue('<div v-bind:inner-h-t-m-l.prop="raw"></div>'), 'vue/no-restricted-v-bind'],
     [vue('<div :outer-html="raw"></div>'), 'vue/no-restricted-v-bind'],
     [vue('<iframe :srcdoc="raw"></iframe>'), 'vue/no-restricted-v-bind'],
+    [vue('<div v-bind="{ innerHTML: raw }"></div>'), 'vue/no-restricted-syntax'],
+    [vue(`<div v-bind="{ 'outerHTML': raw }"></div>`), 'vue/no-restricted-syntax'],
+    [vue('<button @click="$el.innerHTML = raw"></button>'), 'vue/no-restricted-syntax'],
+    [vue(`<button @click="$el['insertAdjacentHTML']('afterend', raw)"></button>`), 'vue/no-restricted-syntax'],
   ])('finds %s', async (code, rule) => {
     expect(await ruleIDs(code, 'src/ProbeView.vue')).toContain(rule);
   });
@@ -37,12 +41,25 @@ describe('lint rules against markup sinks', () => {
     ['document.createRange().createContextualFragment(raw);', 'no-restricted-properties'],
     ['document.write(raw);', 'no-restricted-properties'],
     ["h('div', { innerHTML: raw });", 'no-restricted-syntax'],
+    ["h('div', { 'srcdoc': raw });", 'no-restricted-syntax'],
+    ["el['innerHTML'] = raw;", 'no-restricted-properties'],
+    ['document.writeln(raw);', 'no-restricted-properties'],
     ['eval(raw);', 'no-eval'],
     ['new Function(raw);', 'no-new-func'],
     ["setTimeout('run()', 1);", 'no-implied-eval'],
     ["window.setInterval('run()', 1);", 'no-implied-eval'],
   ])('finds %s', async (code, rule) => {
     expect(await ruleIDs(`declare const el: HTMLElement, raw: string, h: Function;\n${code}\n`, 'src/probe.ts')).toContain(rule);
+  });
+
+  // The rules must not get in the way of code that has nothing to do with
+  // markup, or someone will switch them off.
+  it.each([
+    ['declare const w: WritableStreamDefaultWriter;\nvoid w.write(new Uint8Array());\n'],
+    ["void navigator.clipboard.writeText('x');\n"],
+    ["const o = { inner: 1, html: 'x' };\nvoid o;\n"],
+  ])('accepts %s', async (code) => {
+    expect(await ruleIDs(code, 'src/probe.ts')).toEqual([]);
   });
 
   it('accepts text interpolation', async () => {
