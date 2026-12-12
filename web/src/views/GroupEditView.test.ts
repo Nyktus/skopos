@@ -196,6 +196,68 @@ describe('GroupEditView', () => {
     expect(w.find('dialog[open]').exists()).toBe(false);
   });
 
+  it('shows the settings of the group in the address, also when going from one group straight to another', async () => {
+    const groups: Record<string, ReturnType<typeof apiGroup>> = {
+      '/api/groups/1': apiGroup({ id: 1, path_prefix: '/one' }),
+      '/api/groups/2': apiGroup({ id: 2, path_prefix: '/two' }),
+    };
+    const { calls } = server(apiGroup({ id: 1, path_prefix: '/one' }), (c) => {
+      const g = groups[c.url];
+      return g ? (c.method === 'GET' ? json(200, g) : json(200, { group: g, capture_updated: true })) : undefined;
+    });
+    const { w, router } = await at('/groups/1');
+    expect((w.find('#prefix').element as HTMLInputElement).value).toBe('/one');
+    await router.push('/groups/2');
+    await flushPromises();
+    expect((w.find('#prefix').element as HTMLInputElement).value).toBe('/two');
+    await w.find('form').trigger('submit');
+    await flushPromises();
+    expect(calls.find((c) => c.method === 'PUT')?.url).toBe('/api/groups/2');
+    expect(sent(calls, 'PUT').path_prefix).toBe('/two');
+  });
+
+  it('starts empty on the new group after a group, and asks before dropping changes on the way', async () => {
+    server(apiGroup({ id: 1, path_prefix: '/one' }));
+    const { w, router } = await at('/groups/1');
+    await w.find('#prefix').setValue('/changed');
+    const going = router.push('/groups/new');
+    await flushPromises();
+    expect(w.find('dialog').attributes('open')).toBeDefined();
+    await w.find('dialog [data-answer="yes"]').trigger('click');
+    await going;
+    await flushPromises();
+    expect(router.currentRoute.value.name).toBe('group-new');
+    expect((w.find('#prefix').element as HTMLInputElement).value).toBe('/');
+  });
+
+  it('asks before dropping changes when going from one group straight to another', async () => {
+    const groups: Record<string, ReturnType<typeof apiGroup>> = {
+      '/api/groups/1': apiGroup({ id: 1, path_prefix: '/one' }),
+      '/api/groups/2': apiGroup({ id: 2, path_prefix: '/two' }),
+    };
+    server(apiGroup({ id: 1 }), (c) => (groups[c.url] ? json(200, groups[c.url]) : undefined));
+    const { w, router } = await at('/groups/1');
+    await w.find('#prefix').setValue('/changed');
+    const going = router.push('/groups/2');
+    await flushPromises();
+    expect(w.find('dialog').attributes('open')).toBeDefined();
+    await w.find('dialog [data-answer="no"]').trigger('click');
+    await going;
+    expect(router.currentRoute.value.path).toBe('/groups/1');
+    expect((w.find('#prefix').element as HTMLInputElement).value).toBe('/changed');
+  });
+
+  it('names each field by its label alone and describes it by its hint', async () => {
+    server(apiGroup({ id: 9 }));
+    const { w } = await at('/groups/new');
+    for (const id of ['prefix', 'host', 'limit', 'status']) {
+      const input = w.find(`#${id}`);
+      expect(input.element.closest('label'), id).toBeNull();
+      expect(w.find(`label[for="${id}"]`).exists(), id).toBe(true);
+      expect(w.find(`#${input.attributes('aria-describedby')}`).exists(), id).toBe(true);
+    }
+  });
+
   it('says when the group does not exist', async () => {
     server(apiGroup({ id: 3 }));
     const { w } = await at('/groups/77');

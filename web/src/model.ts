@@ -72,6 +72,7 @@ export interface RequestDetail {
 
 export interface CaptureStatus {
   stored: number;
-  pending: number;
+  // null when the server cannot tell, which differs from nothing pending.
+  pending: number | null;
   limit: number;
 }

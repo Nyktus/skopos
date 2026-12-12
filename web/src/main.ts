@@ -6,4 +6,8 @@ import App from './App.vue';
 import './styles/index.css';
 import { createAppRouter } from './router';
 
-createApp(App).use(createAppRouter()).mount('#app');
+// The shell decides by the route whether it asks the API, so it mounts once
+// the first route is known.
+const router = createAppRouter();
+const app = createApp(App).use(router);
+void router.isReady().then(() => app.mount('#app'));

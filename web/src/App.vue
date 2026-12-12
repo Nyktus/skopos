@@ -11,9 +11,12 @@ import { usePoll } from './lib/poll';
 import { captureStatus, status } from './stores/status';
 
 // The header shows the storage figures on every page. The pattern page
-// brings its own and asks the API for nothing.
+// brings its own and asks the API for nothing; the groups page asks for
+// them together with the groups, so that both belong together and hold
+// still while it pauses.
 const route = useRoute();
 const sample = computed(() => route.meta.sample === true);
+const paused = computed(() => sample.value || route.meta.ownStatus === true);
 const statusError = ref('');
 
 usePoll(
@@ -22,7 +25,7 @@ usePoll(
     statusError.value = '';
   },
   {
-    paused: sample,
+    paused,
     onError: (err) => {
       statusError.value = err instanceof ApiError ? err.message : 'The figures could not be loaded.';
     },
@@ -63,7 +66,12 @@ usePoll(
     </p>
   </header>
   <main class="page">
-    <RouterView />
+    <RouterView v-slot="{ Component, route: shown }">
+      <component
+        :is="Component"
+        :key="shown.meta.perPath ? shown.path : undefined"
+      />
+    </RouterView>
   </main>
 </template>
 

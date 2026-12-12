@@ -71,12 +71,16 @@ export interface Changed<T = undefined> {
 
 export type ErrorKind = 'http' | 'network' | 'aborted' | 'invalid';
 
+// message is a sentence to show. detail is the message of the server as it
+// sent it, a fixed lowercase phrase such as "path prefix must start with /",
+// for callers that put it into a sentence of their own.
 export class ApiError extends Error {
   constructor(
     readonly kind: ErrorKind,
     message: string,
     readonly status = 0,
     readonly code = '',
+    readonly detail = '',
   ) {
     super(message);
     this.name = 'ApiError';
@@ -138,11 +142,23 @@ async function call(method: string, path: string, signal?: AbortSignal, body?: u
   }
   if (!res.ok) {
     const e = errorOf(data);
-    if (e) throw new ApiError('http', e.message, res.status, e.code);
+    if (e) throw new ApiError('http', sentenceOf(e.code, e.message), res.status, e.code, e.message);
     throw new ApiError('http', plainMessage(res.status), res.status);
   }
   if (data === undefined) throw new ApiError('invalid', 'The server sent an answer that is not JSON.', res.status);
   return data;
+}
+
+// sentenceOf turns the phrase of the server into a sentence. An internal
+// error says nothing useful in its phrase; the log of the server has the
+// cause.
+function sentenceOf(code: string, phrase: string): string {
+  if (code === 'internal') return 'The server failed to handle the request. Its log says why.';
+  if (code === 'not_found') return 'The server does not know this item. It may have been deleted.';
+  const text = phrase.trim();
+  if (text === '') return 'The server refused the request.';
+  const first = text.charAt(0).toUpperCase() + text.slice(1);
+  return /[.!?]$/.test(first) ? first : `${first}.`;
 }
 
 function errorOf(data: unknown): { code: string; message: string } | null {

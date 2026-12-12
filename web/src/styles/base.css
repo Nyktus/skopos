@@ -224,9 +224,15 @@ textarea.input {
   }
 }
 
-/* A button that waits for a change in flight: it keeps the focus, which a
-   disabled button would lose, and does nothing until the change is done. */
+/* A button that cannot act now. It stays focusable, because a disabled
+   button would lose the focus when it turns disabled under it. Waiting for
+   a change in flight shows the progress cursor; having nothing to do does
+   not. */
 .button[aria-disabled='true'] {
   opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.button--waiting[aria-disabled='true'] {
   cursor: progress;
 }

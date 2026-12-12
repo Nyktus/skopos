@@ -33,20 +33,20 @@ The web UI is a Vue 3 single-page application in TypeScript, built with Vite. It
 
 - One client in `web/src/api/client.ts` makes every request. Paths are relative and requests carry `credentials: 'same-origin'`, so the browser sends them to the origin of the page with the Basic credentials it already holds. The client never sets an `Authorization` header.
 - Every change (`POST`, `PUT`, `DELETE`) is sent with `Content-Type: application/json`, an action without data with the body `{}`, because the server refuses anything else.
-- Answers are read member by member into types; an answer of another shape, or one that is not JSON, is an error and never reaches a component half-read. Errors carry the message of the API, which is a fixed sentence and may be shown as text. Answers without JSON, such as `401` and `403` in plain text from sign-in and the host check, get a sentence of the UI; their text is never shown.
+- Answers are read member by member into types; an answer of another shape, or one that is not JSON, is an error and never reaches a component half-read. Errors carry the message of the API, a fixed phrase that the client turns into a sentence; an internal error gets a sentence of the UI, because its phrase says nothing, and the server log has the cause. Answers without JSON, such as `401` and `403` in plain text from sign-in and the host check, get a sentence of the UI; their text is never shown.
 - A change with `capture_updated: false` is a success: the UI says that capturing did not take it over and that the server log says why.
 - Every request of a view is cancelled when the view goes, so that a late answer never lands in a view that is gone.
 
 ## Updates
 
-Until the server sends events, the views ask again every five seconds, only while the tab is visible and never two requests at a time; when the tab shows again, they ask at once. The header asks for `/api/status` on every page; the groups page asks for the groups and the status together, so that the counts belong to the groups. While a group is dragged, a change is on its way or a question is open, the groups page asks nothing, so that nothing moves under the pointer. After a change, a request that left before it is cancelled and the page asks again, so that the old state does not come back.
+Until the server sends events, the views ask again every five seconds, only while the tab is visible and never two requests at a time; when the tab shows again, they ask at once. The header asks for `/api/status` on every page but the groups page, which asks for the groups and the status together, so that the counts belong to the groups. While a group is dragged, a change is on its way or a question is open, the groups page asks nothing, and a request already on its way is cancelled, so that nothing moves under the pointer and no answer from before a change lands after it. When the pause ends, the page asks at once.
 
 ## Group settings
 
 - The form checks while typing, after the rules in [groups.md](groups.md), and shows hints. It never blocks saving: the server checks again, and when it refuses, its message is shown.
 - A host with characters outside ASCII gets a suggestion in Punycode, worked out by the URL parser of the browser without network. It is taken over only on request, because the parser also lowers case and maps characters such as the full-width dot.
 - The body of a response is edited as UTF-8 text only when a text field keeps its bytes. A textarea turns CRLF and a lone CR into LF, so a body with a carriage return, a NUL byte or invalid UTF-8 is kept byte for byte, shown in the hex view, and changed only when the analyst replaces it with text. A byte order mark is kept. Characters a reader cannot see in a field are named below it.
-- Leaving the form with changes asks first; reloading or closing the tab asks through the browser.
+- Leaving the form with changes asks first, also when going straight to another group; reloading or closing the tab asks through the browser. The form is built anew for every path, so that it never shows the settings of another group.
 - Groups are reordered by dragging, by the arrow keys on a handle, or by the buttons to move a group up and down, which need neither dragging nor a keyboard. Buttons that wait for a change in flight are marked with `aria-disabled` and do nothing, instead of being disabled, because a disabled button loses the keyboard focus.
 
 ## Commands

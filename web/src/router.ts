@@ -17,6 +17,11 @@ declare module 'vue-router' {
     area?: 'requests' | 'groups';
     // The page shows synthetic data and asks the API for nothing.
     sample?: boolean;
+    // The page asks for /api/status itself, together with what it shows.
+    ownStatus?: boolean;
+    // The page is built anew for every path, so that one view never holds
+    // the data of another, such as the form of another group.
+    perPath?: boolean;
   }
 }
 
@@ -29,11 +34,11 @@ export function createAppRouter(history: RouterHistory = createWebHistory()) {
       // it; anything else is not a request and shows the page for unknown
       // paths. The ID stays a string, so no digit is lost beyond 2^53.
       { path: '/requests/:id([1-9]\\d*)', name: 'request', component: RequestView, props: true, meta: { area: 'requests' } },
-      { path: '/groups', name: 'groups', component: GroupsView, meta: { area: 'groups' } },
+      { path: '/groups', name: 'groups', component: GroupsView, meta: { area: 'groups', ownStatus: true } },
       // The settings of a group on a page of their own, so that the back
       // button leaves the form and a link opens it.
-      { path: '/groups/new', name: 'group-new', component: GroupEditView, meta: { area: 'groups' } },
-      { path: '/groups/:id([1-9]\\d*)', name: 'group', component: GroupEditView, props: true, meta: { area: 'groups' } },
+      { path: '/groups/new', name: 'group-new', component: GroupEditView, meta: { area: 'groups', perPath: true } },
+      { path: '/groups/:id([1-9]\\d*)', name: 'group', component: GroupEditView, props: true, meta: { area: 'groups', perPath: true } },
       // The pattern page shows every component with synthetic data. It is
       // part of development builds only; the production build drops it.
       ...(import.meta.env.DEV ? [{ path: '/patterns', name: 'patterns', component: () => import('./views/PatternsView.vue'), meta: { sample: true } }] : []),

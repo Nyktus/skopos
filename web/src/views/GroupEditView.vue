@@ -4,7 +4,7 @@ SPDX-License-Identifier: Apache-2.0
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
-import { onBeforeRouteLeave, RouterLink, useRouter } from 'vue-router';
+import { onBeforeRouteLeave, onBeforeRouteUpdate, RouterLink, useRouter } from 'vue-router';
 import { ApiError, captureStaleNote, createGroup, getGroup, isAborted, updateGroup, type GroupSettings } from '../api/client';
 import AppIcon from '../components/AppIcon.vue';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
@@ -197,7 +197,7 @@ async function save() {
   } catch (err) {
     if (isAborted(err)) return;
     if (err instanceof ApiError && err.status === 400) {
-      error(new ApiError('http', `The server refused the settings: ${err.message}.`));
+      error(new ApiError('http', `The server refused the settings: ${err.detail ? `${err.detail}.` : err.message}`));
     } else if (err instanceof ApiError && err.status === 404) {
       note('The group no longer exists. It may have been deleted meanwhile; nothing was saved.');
     } else {
@@ -210,10 +210,15 @@ async function save() {
 
 // Leaving with changes asks first: in the page by the dialog, and when the
 // tab closes or reloads by the browser's own question.
-onBeforeRouteLeave(async () => {
+async function mayLeave() {
   if (!dirty.value) return true;
   return (await confirm.value?.ask()) ?? true;
-});
+}
+
+// Going to another group, or from a group to a new one, keeps the route
+// record and is an update rather than a leave; it asks the same.
+onBeforeRouteLeave(mayLeave);
+onBeforeRouteUpdate(mayLeave);
 
 function onBeforeUnload(event: BeforeUnloadEvent) {
   if (dirty.value) event.preventDefault();
@@ -286,9 +291,15 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload)
       novalidate
       @submit.prevent="save"
     >
-      <label class="field">
-        <span class="field__label">Path prefix</span>
+      <!-- Labels hold the name only; the hint is the description, so that a
+           screen reader does not read it twice. -->
+      <div class="field">
+        <label
+          class="field__label"
+          for="prefix"
+        >Path prefix</label>
         <input
+          id="prefix"
           v-model="form.pathPrefix"
           class="input mono"
           autocomplete="off"
@@ -301,7 +312,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload)
           class="field__hint"
           :class="{ 'field__hint--error': hints.prefix }"
         >{{ hints.prefix || 'Starts with /. Matches at segment boundaries: /test takes /test and /test/a, not /testx.' }}</span>
-      </label>
+      </div>
 
       <div class="field">
         <label
@@ -335,9 +346,13 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload)
         </span>
       </div>
 
-      <label class="field field--narrow">
-        <span class="field__label">Limit</span>
+      <div class="field field--narrow">
+        <label
+          class="field__label"
+          for="limit"
+        >Limit</label>
         <input
+          id="limit"
           v-model="form.limit"
           class="input mono"
           type="number"
@@ -352,11 +367,15 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload)
           class="field__hint"
           :class="{ 'field__hint--error': hints.limit }"
         >{{ hints.limit || 'Requests per capture window. A change applies from the next start.' }}</span>
-      </label>
+      </div>
 
-      <label class="field field--narrow">
-        <span class="field__label">Response status</span>
+      <div class="field field--narrow">
+        <label
+          class="field__label"
+          for="status"
+        >Response status</label>
         <input
+          id="status"
           v-model="form.status"
           class="input mono"
           type="number"
@@ -371,7 +390,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload)
           class="field__hint"
           :class="{ 'field__hint--error': hints.status }"
         >{{ hints.status || (hints.noBody ? 'No body with this status.' : '200 to 599.') }}</span>
-      </label>
+      </div>
 
       <fieldset class="field field--full edit__headers">
         <legend class="field__label">
@@ -501,6 +520,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload)
           type="submit"
           class="button button--primary"
           :aria-disabled="saving ? 'true' : undefined"
+          :class="{ 'button--waiting': saving }"
         >
           {{ saving ? 'Saving…' : isNew ? 'Create group' : 'Save group' }}
         </button>

@@ -19,7 +19,7 @@ const meterStyle = computed(() => ({ transform: `scaleX(${share.value})` }));
   <div class="status">
     <span>
       stored <strong>{{ size(status.stored) }}</strong> of {{ size(status.limit) }}
-      <span v-if="status.pending > 0">· {{ size(status.pending) }} pending</span>
+      <span v-if="status.pending !== null && status.pending > 0">· {{ size(status.pending) }} pending</span>
     </span>
     <span
       class="status__meter"

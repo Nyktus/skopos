@@ -16,5 +16,5 @@ export const sampleStatus = ref<CaptureStatus | null>(null);
 export const captureStatus = computed<CaptureStatus | null>(() => {
   if (sampleStatus.value) return sampleStatus.value;
   const s = status.value?.storage;
-  return s ? { stored: s.stored, pending: s.pending ?? 0, limit: s.limit } : null;
+  return s ? { stored: s.stored, pending: s.pending, limit: s.limit } : null;
 });

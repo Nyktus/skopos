@@ -9,8 +9,9 @@ export const pollInterval = 5000;
 // usePoll runs load when the component mounts and then every interval while
 // the tab is visible, never two at a time. A hidden tab asks nothing; when it
 // becomes visible again, load runs at once. While paused is true, nothing
-// runs; when it turns false, load runs at once, so that what was held back
-// shows. The request in flight is cancelled when the component goes.
+// runs, and a load on its way when the pause begins is cancelled, so that
+// its answer cannot land in the middle of what the pause protects; when the
+// pause ends, load runs at once, so that what was held back shows. The request in flight is cancelled when the component goes.
 export function usePoll(
   load: (signal: AbortSignal) => Promise<void>,
   options: { paused?: Ref<boolean>; interval?: number; onError?: (err: unknown) => void } = {},
@@ -58,19 +59,14 @@ export function usePoll(
 
   if (options.paused) {
     watch(options.paused, (p) => {
-      if (!p) void run();
+      if (p) {
+        running?.abort();
+        running = null;
+      } else {
+        void run();
+      }
     });
   }
-
-  // refresh loads now, after a change. A load already on its way may have
-  // left before the change, so it is cancelled.
-  function refresh() {
-    running?.abort();
-    running = null;
-    return run();
-  }
-
-  return { refresh };
 }
 
 // useAborts gives each request of a view a signal that is cancelled when the

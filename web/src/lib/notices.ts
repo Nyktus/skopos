@@ -19,7 +19,8 @@ export function useNotices() {
 
   function add(tone: Notice['tone'], text: string) {
     // The same sentence twice in a row says nothing new.
-    if (notices.value.some((n) => n.tone === tone && n.text === text)) return;
+    const last = notices.value.at(-1);
+    if (last && last.tone === tone && last.text === text) return;
     notices.value = [...notices.value, { id: next++, tone, text }];
   }
 

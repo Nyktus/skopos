@@ -109,10 +109,23 @@ describe('API client', () => {
     expect(r.value.id).toBe(1);
   });
 
-  it('takes the message of an error from the envelope of the API', async () => {
+  it('takes the message of an error from the envelope of the API and makes it a sentence', async () => {
     fakeApi(() => json(409, { error: { code: 'conflict', message: 'the order must name every group exactly once' } }));
     const e = await failure(reorderGroups([1]));
-    expect(e).toMatchObject({ kind: 'http', status: 409, code: 'conflict', message: 'the order must name every group exactly once' });
+    expect(e).toMatchObject({
+      kind: 'http',
+      status: 409,
+      code: 'conflict',
+      message: 'The order must name every group exactly once.',
+      detail: 'the order must name every group exactly once',
+    });
+  });
+
+  it('says what an internal error or an unknown item means instead of the phrase of the server', async () => {
+    fakeApi(() => json(500, { error: { code: 'internal', message: 'internal error' } }));
+    expect((await failure(startAll())).message).toBe('The server failed to handle the request. Its log says why.');
+    fakeApi(() => json(404, { error: { code: 'not_found', message: 'not found' } }));
+    expect((await failure(startGroup(3))).message).toMatch(/does not know this item/);
   });
 
   it('gives answers in plain text a sentence of its own, never their text', async () => {

@@ -43,6 +43,27 @@ describe('App', () => {
     expect(w.find('.shell__status').text()).toContain('stored 2.0 KiB of 1.0 GiB');
   });
 
+  it('leaves the figures to the groups page, which loads them with the groups', async () => {
+    const { calls } = fakeApi((c) => (c.url === '/api/groups' ? json(200, { groups: [] }) : json(200, apiStatus())));
+    await mountAt('/groups');
+    await flushPromises();
+    expect(calls.filter((c) => c.url === '/api/status')).toHaveLength(1);
+  });
+
+  it('shows what is pending only when there is something and the server can tell', async () => {
+    for (const [pending, shown] of [
+      [null, false],
+      [0, false],
+      [5, true],
+    ] as const) {
+      fakeApi(() => json(200, { storage: { stored: 1, pending, limit: 10 }, drops: [] }));
+      const w = await mountAt('/');
+      await flushPromises();
+      expect(w.find('.shell__status').text().includes('pending'), String(pending)).toBe(shown);
+      w.unmount();
+    }
+  });
+
   it('says when the figures cannot be loaded', async () => {
     fakeApi(() => text(401, 'Unauthorized'));
     const w = await mountAt('/');

@@ -50,7 +50,9 @@ const signal = useAborts();
 // question is open, so that nothing moves under the pointer or the answer.
 const paused = computed(() => busy.value || dragging.value || asking.value);
 
-const { refresh } = usePoll(
+// The pause cancels a load on its way, and its end loads again, so that a
+// change never meets an answer from before it.
+usePoll(
   async (s) => {
     // Groups and counts in one go, so that the counts belong to the groups.
     const [g, st] = await Promise.all([listGroups(s), getStatus(s)]);
@@ -108,7 +110,6 @@ async function act<T>(run: () => Promise<Changed<T>>, after?: (r: Changed<T>) =>
     }
   } finally {
     busy.value = false;
-    if (!signal.aborted) void refresh();
   }
   return ok;
 }
@@ -172,7 +173,6 @@ async function reorder(ids: number[]) {
     }
   } finally {
     busy.value = false;
-    if (!signal.aborted) void refresh();
   }
 }
 
@@ -228,6 +228,7 @@ async function remove(id: number) {
         <button
           type="button"
           class="button"
+          :class="{ 'button--waiting': busy }"
           :aria-disabled="busy || !anyStopped ? 'true' : undefined"
           :title="loaded && !anyStopped ? 'Every group runs already.' : undefined"
           @click="!busy && anyStopped && all('start')"
@@ -237,6 +238,7 @@ async function remove(id: number) {
         <button
           type="button"
           class="button"
+          :class="{ 'button--waiting': busy }"
           :aria-disabled="busy || !anyRunning ? 'true' : undefined"
           :title="loaded && !anyRunning ? 'No group runs.' : undefined"
           @click="!busy && anyRunning && all('stop')"

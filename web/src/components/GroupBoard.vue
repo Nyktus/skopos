@@ -181,6 +181,7 @@ function dropped(g: GroupView) {
             <button
               type="button"
               class="button"
+              :class="{ 'button--waiting': busy }"
               :aria-label="`${g.state === 'running' ? 'Stop' : 'Start'} ${g.pathPrefix}`"
               :aria-disabled="busy ? 'true' : undefined"
               @click="toggle(g)"
@@ -195,6 +196,7 @@ function dropped(g: GroupView) {
             <button
               type="button"
               class="button board__remove"
+              :class="{ 'button--waiting': busy }"
               :aria-label="`Delete ${g.pathPrefix}`"
               :aria-disabled="busy ? 'true' : undefined"
               @click="!busy && emit('remove', g.id)"
