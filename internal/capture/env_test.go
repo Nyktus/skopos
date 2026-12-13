@@ -119,6 +119,16 @@ func (e *env) stop() {
 	})
 }
 
+// closeConnections shuts the HTTP server down and waits until every
+// connection is closed, without waiting for the writer.
+func (e *env) closeConnections() {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := e.srv.HTTP.Shutdown(ctx); err != nil {
+		e.t.Errorf("shutdown: %v", err)
+	}
+}
+
 // group creates and starts a group answering with status and body.
 func (e *env) group(prefix string, limit, status int, body string) store.Group {
 	e.t.Helper()

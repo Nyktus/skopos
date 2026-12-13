@@ -25,7 +25,7 @@ func pipeConn(t *testing.T, limits connLimits) (*Conn, net.Conn, *Drops) {
 	t.Helper()
 	server, client := net.Pipe()
 	drops := NewDrops(nil)
-	c := &Conn{Conn: server, limits: limits, drops: drops, now: time.Now, release: func() {}}
+	c := &Conn{Conn: server, limits: limits, drops: drops, now: time.Now, release: func() {}, reject: func(c *Conn) { c.rejected() }}
 	t.Cleanup(func() { _ = c.Close(); _ = client.Close() })
 	return c, client, drops
 }
@@ -112,44 +112,186 @@ func TestConnBrokenFramingTakesEverything(t *testing.T) {
 	}
 }
 
-func TestConnCountsRejectedConnections(t *testing.T) {
+func TestConnHandsOverRejectedConnections(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		send    string
-		answer  bool
-		handled bool
-		want    store.DropReason
+		name     string
+		send     string
+		answer   string
+		handled  bool
+		drop     store.DropReason
+		rejected bool
+		status   int
 	}{
-		{name: "nothing sent", want: ""},
-		{name: "head cut off", send: "GET / HT", want: store.DropIncomplete},
-		{name: "answered by net/http", send: "BAD\r\n\r\n", answer: true, want: store.DropMalformed},
-		{name: "handled", send: "GET / HTTP/1.1\r\n\r\n", answer: true, handled: true, want: ""},
+		{name: "nothing sent"},
+		{name: "head cut off", send: "GET / HT", drop: store.DropIncomplete},
+		{name: "answered by net/http", send: "BAD\r\n\r\n", answer: "HTTP/1.1 400 Bad Request\r\n\r\n", rejected: true, status: 400},
+		{name: "answer without status", send: "BAD\r\n\r\n", answer: "junk", rejected: true},
+		{name: "handled", send: "GET / HTTP/1.1\r\n\r\n", answer: "HTTP/1.1 200 OK\r\n\r\n", handled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, peer, drops := pipeConn(t, connLimits{head: 1024, body: 0})
+			var got []rejection
+			c.reject = func(c *Conn) { got = append(got, c.rejected()) }
 			if tc.send != "" {
 				feed(t, c, peer, []byte(tc.send), 64)
 			}
 			if tc.handled {
 				c.markHandled()
 			}
-			if tc.answer {
+			if tc.answer != "" {
 				// net.Pipe is synchronous: someone must read the answer.
 				go func() { _, _ = peer.Read(make([]byte, 64)) }()
-				if _, err := c.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n")); err != nil {
+				if _, err := c.Write([]byte(tc.answer)); err != nil {
+					t.Fatal(err)
+				}
+				// A second write does not change the status.
+				go func() { _, _ = peer.Read(make([]byte, 64)) }()
+				if _, err := c.Write([]byte("HTTP/1.1 500 x")); err != nil {
 					t.Fatal(err)
 				}
 			}
 			_ = c.Close()
-			_ = c.Close() // counted once
-			got := drops.Take()
+			_ = c.Close() // handled once
+			counts := drops.Take()
 			switch {
-			case tc.want == "" && len(got) != 0:
-				t.Errorf("counted %+v", got)
-			case tc.want != "" && (len(got) != 1 || got[0].Reason != tc.want || got[0].Count != 1 || got[0].GroupID != 0):
-				t.Errorf("counted %+v, want one %s", got, tc.want)
+			case tc.drop == "" && len(counts) != 0:
+				t.Errorf("counted %+v", counts)
+			case tc.drop != "" && (len(counts) != 1 || counts[0].Reason != tc.drop || counts[0].Count != 1 || counts[0].GroupID != 0):
+				t.Errorf("counted %+v, want one %s", counts, tc.drop)
+			}
+			switch {
+			case !tc.rejected && len(got) != 0:
+				t.Errorf("handed over %+v", got)
+			case tc.rejected && (len(got) != 1 || string(got[0].kept) != tc.send || got[0].total != int64(len(tc.send)) ||
+				got[0].status != tc.status || got[0].first.IsZero()):
+				t.Errorf("handed over %+v, want %q with status %d", got, tc.send, tc.status)
 			}
 		})
+	}
+}
+
+func TestAnswerStatus(t *testing.T) {
+	for in, want := range map[string]int{
+		"HTTP/1.1 400 Bad Request: x":       400,
+		"HTTP/1.1 431 Request Header Fi...": 431,
+		"HTTP/1.0 417 Expectation Failed":   417,
+		"HTTP/1.1 505":                      505,
+		"HTTP/1.1 099 x":                    0,
+		"HTTP/1.1 4x0 x":                    0,
+		"HTTP/2.0 400 x":                    0,
+		"HTTP/1.1  400":                     0,
+		"HTTP/1.1 40":                       0,
+		"":                                  0,
+	} {
+		if got := answerStatus([]byte(in)); got != want {
+			t.Errorf("%q: %d, want %d", in, got, want)
+		}
+	}
+}
+
+func TestSplitRejected(t *testing.T) {
+	at := time.Unix(5, 0)
+	head := "GET / HTTP/1.1\r\nX : y\r\n\r\n"
+	tail := strings.Repeat("t", store.MaxTrailingBytes+10)
+	for _, tc := range []struct {
+		name                   string
+		kept                   string
+		total                  int64
+		end                    int
+		head, trailing         string
+		headSize, trailingSize int64
+	}{
+		{name: "head alone", kept: head, total: int64(len(head)), end: len(head), head: head, headSize: int64(len(head))},
+		{
+			name: "bytes after the head", kept: head + "abc", total: int64(len(head)) + 10, end: len(head),
+			head: head, trailing: "abc", headSize: int64(len(head)), trailingSize: 10,
+		},
+		{
+			name: "many bytes after the head", kept: head + tail, total: int64(len(head) + len(tail)), end: len(head),
+			head: head, trailing: tail[:store.MaxTrailingBytes], headSize: int64(len(head)), trailingSize: int64(len(tail)),
+		},
+		{
+			name: "no end of head", kept: "GET / HTTP/1.1\r\nX: " + "aaaa", total: 1 << 20,
+			head: "GET / HTTP/1.1\r\nX: aaaa", headSize: 1 << 20,
+		},
+		{name: "end beyond the kept bytes", kept: "GET", total: 3, end: 10, head: "GET", headSize: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec, headSize := splitRejected(rejection{first: at, kept: []byte(tc.kept), total: tc.total}, tc.end)
+			if string(rec.head) != tc.head || string(rec.trailing) != tc.trailing || headSize != tc.headSize ||
+				rec.trailingSize != tc.trailingSize || len(rec.body) != 0 || rec.bodySize != 0 || !rec.bodyDone || !rec.first.Equal(at) {
+				t.Errorf("head %q (%d) trailing %q (%d) body %q", rec.head, headSize, rec.trailing, rec.trailingSize, rec.body)
+			}
+		})
+	}
+}
+
+// FuzzSplitRejected: whatever the bytes and the end of the head, the parts
+// are pieces of the kept bytes in order, and the sizes are never smaller
+// than what is kept, as the store requires.
+func FuzzSplitRejected(f *testing.F) {
+	f.Add([]byte("GET / HTTP/1.1\r\nX : y\r\n\r\nabc"), int64(40), 0)
+	f.Add([]byte("\x16\x03\x01\x00"), int64(4), 2)
+	f.Fuzz(func(t *testing.T, kept []byte, total int64, end int) {
+		parsed := rawhttp.ParseHead(kept)
+		for _, e := range []int{end, parsed.End} {
+			rec, headSize := splitRejected(rejection{kept: kept, total: total}, e)
+			joined := append(append([]byte(nil), rec.head...), rec.trailing...)
+			if !bytes.HasPrefix(kept, joined) || !bytes.HasPrefix(kept, rec.head) {
+				t.Fatalf("parts %q + %q are not a prefix of %q", rec.head, rec.trailing, kept)
+			}
+			if headSize < int64(len(rec.head)) || rec.trailingSize < int64(len(rec.trailing)) ||
+				len(rec.trailing) > store.MaxTrailingBytes || rec.bodySize != 0 || len(rec.body) != 0 {
+				t.Fatalf("sizes: head %d/%d trailing %d/%d", len(rec.head), headSize, len(rec.trailing), rec.trailingSize)
+			}
+			if e == parsed.End && e > 0 && len(rec.head)+min(len(kept)-e, store.MaxTrailingBytes) != len(joined) {
+				t.Fatalf("bytes after the head of %q were lost", kept)
+			}
+		}
+	})
+}
+
+// TestRejectedParserPanic: when the own parser fails on a request that
+// net/http rejected, there is nothing to match it by; it is counted as
+// malformed.
+func TestRejectedParserPanic(t *testing.T) {
+	orig := parseFunc
+	t.Cleanup(func() { parseFunc = orig })
+	parseFunc = func([]byte) rawhttp.Head { panic("parser bug") }
+	c, peer, drops := pipeConn(t, connLimits{head: 1024, body: 0})
+	h := &handler{drops: drops}
+	c.reject = h.recordRejected
+	feed(t, c, peer, []byte("GET / HTTP/1.1\r\nX : y\r\n\r\n"), 64)
+	go func() { _, _ = peer.Read(make([]byte, 64)) }()
+	if _, err := c.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+	if got := drops.Take(); len(got) != 1 || got[0].Reason != store.DropMalformed || got[0].GroupID != 0 {
+		t.Errorf("counted %+v", got)
+	}
+}
+
+// TestRejectedRecoversFromPanic: recording a rejected request runs outside
+// the recovery of net/http; a panic in matching costs the request, which is
+// counted as malformed, and the connection still gives its slot back.
+func TestRejectedRecoversFromPanic(t *testing.T) {
+	c, peer, drops := pipeConn(t, connLimits{head: 1024, body: 0})
+	released := 0
+	c.release = func() { released++ }
+	h := &handler{drops: drops} // no router: matching panics
+	c.reject = h.recordRejected
+	feed(t, c, peer, []byte("GET / HTTP/1.1\r\nX : y\r\n\r\n"), 64)
+	go func() { _, _ = peer.Read(make([]byte, 64)) }()
+	if _, err := c.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+	if got := drops.Take(); len(got) != 1 || got[0].Reason != store.DropMalformed || got[0].GroupID != 0 {
+		t.Errorf("counted %+v", got)
+	}
+	if released != 1 {
+		t.Errorf("released %d times", released)
 	}
 }
 

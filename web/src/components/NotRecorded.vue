@@ -15,7 +15,7 @@ const meanings: Record<string, string> = {
   queue_full: 'The queue to the store was full. Capturing never waits for the store.',
   store_error: 'The store failed to write the request. The log says why.',
   connection_limit: 'Too many connections were open; the connection was closed at once.',
-  malformed: 'net/http answered with 400, 431 or 501 before a group was matched, also when the head was cut off halfway.',
+  malformed: 'net/http rejected the request, and the parser of Skopos failed on it, so it could not be matched to a group.',
   incomplete: 'The connection ended or timed out before the head was complete.',
 };
 </script>

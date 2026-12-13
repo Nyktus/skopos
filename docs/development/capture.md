@@ -20,7 +20,7 @@ Package `internal/capture` serves the listener that faces untrusted networks. It
 
 - `rawhttp.ParseHead` keeps what `net/http` normalizes away: the order, spelling and duplicates of fields, white space before a colon, lines without a colon, folded lines and LF line endings. It never fails; a head without its empty line is reported as incomplete.
 - For every head that `net/http` accepts, the own parser ends the head at the same byte and reads the same method and target. The tests check this against `http.ReadRequest`, and the fuzz test checks it for every input.
-- The capture role matches a request by the target and `Host` field as the own parser read them, so that requests that `net/http` rejects can later be matched the same way.
+- The capture role matches a request by the target and `Host` field as the own parser read them, so that requests that `net/http` rejects are matched the same way.
 - A panic in the own parser is recovered per request; the request is then matched by what `net/http` read and stored with the code `parser_panic`.
 
 ## Deciding before reading the body
@@ -42,11 +42,21 @@ A request turned away in step 2 or 3 gives its place in the capture window back.
 - A queued request holds the bytes it is counted with: its head is copied out of the connection's larger head buffer, the request line and `Host` are read again from the copy, and body and trailing bytes are handed over without spare capacity.
 - Measured on an Apple M5 with four threads for client and server together, SQLite stores 17,000 to 21,000 requests of 512 bytes per second and about 100 MiB per second of 64 KiB bodies. Beyond that, requests are dropped as `queue_full` and counted. Matching against 200 groups costs no measurable time compared to one.
 
+## Requests that net/http rejects
+
+`net/http` rejects more than the own parser would: control characters other than tab in field values, NUL in the target, white space before a colon, two `Host` fields or none, differing `Content-Length` fields, transfer codings other than chunked, expectations other than `100-continue`, protocol versions other than HTTP/1.x and heads beyond the header limit. Scanners send exactly such requests, so they are recorded like any other.
+
+- `net/http` answers them itself, before any handler runs: `400`, `417`, `431`, `501` or `505`, with a fixed text. The answer passes unchanged. It depends on the bytes alone, never on a group, so it is the same whether a group records the request, is stopped or full, or none matches, and whether the store or the queue is full. The identical `404` is for requests that reach the handler.
+- When the connection closes, `Conn` hands what it kept to the handler, which matches the request by the target and `Host` field as the own parser read them, and takes the same steps as for every other request: a place in the capture window, room in the store, a place in the queue. A request that is not recorded is counted with the reason of that step. Matching and recording happen after the close, so that not even the time of the close depends on a group.
+- The request is stored with the code `request_rejected` and the status `net/http` answered with. The head holds what arrived of it, at most the header limit plus the 4 KiB that `net/http` reads beyond it; without its empty line, the head size counts every byte that arrived, so that a cut head shows as such. The body was never read: whatever followed the head, as far as `net/http` read it, is stored as trailing bytes, and the body size is 0.
+- Without a request line, the target is missing, and only a group on `/` matches (see [groups.md](groups.md)), as for a request in the asterisk form.
+- When the own parser fails on such a request, there is nothing to match it by; it is counted as `malformed`. Matching and recording recover from a panic on their own, because they run after `net/http` handed the connection back, outside its recovery of handlers; such a request is counted as `malformed` as well.
+- Before `net/http` closes a connection with bytes left unread, such as after a `431`, it half-closes it and waits briefly. `Conn` passes the half-close on to the TCP connection; otherwise the kernel would answer the unread bytes with a reset, which can discard the answer before the client reads it.
+
 ## Connections that never reach a group
 
 - At most `SKOPOS_CAPTURE_MAX_CONNECTIONS` connections are served at a time. A connection beyond that is accepted and closed at once, and counted as `connection_limit`. Leaving it in the backlog of the kernel would drop it without a trace.
-- A connection that sent bytes but never reached the handler is counted when it closes: as `malformed` when `net/http` answered it itself (`400`, `431`, `501`), as `incomplete` when it ended or timed out before the head was complete. These requests are not recorded yet; they will be, matched by the own parser.
-- `net/http` rejects more than the own parser would: control characters other than tab in field values, NUL in the target, white space before a colon, two `Host` fields, differing `Content-Length` fields and transfer codings other than chunked. Such requests are counted as `malformed` until they are recorded.
+- A connection that sent bytes but ended or timed out before the head was complete, without an answer from `net/http`, is counted as `incomplete` when it closes. A head that was cut off halfway and then closed by the client gets an answer from `net/http` (`400`) and is recorded as rejected.
 
 ## Codes of recorded requests
 
@@ -60,5 +70,6 @@ A request that was recorded although Skopos could not read it whole carries a co
 | `body_rejected` | `net/http` refused the framing of the body, which the own scanner accepted. |
 | `body_incomplete` | The connection ended or timed out before the body was complete. |
 | `framing_mismatch` | `net/http` and the own framing disagree about where the body ends. |
+| `request_rejected` | `net/http` rejected the request and answered it itself; the body was not read, and the bytes after the head are trailing bytes. |
 
 A body larger than the read limit carries no code: its size is a lower bound (`BodySizeExact` is false), and the connection is closed after the answer.

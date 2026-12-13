@@ -61,6 +61,11 @@ const (
 	// ErrBodyRejected: net/http refused the framing of the body, which
 	// the own framing accepted, such as a chunk line ending in LF alone.
 	ErrBodyRejected = "body_rejected"
+	// ErrRequestRejected: net/http rejected the request and answered it
+	// itself, before a handler ran. The head holds what arrived of it;
+	// the body was not read, and the bytes after the head are trailing
+	// bytes.
+	ErrRequestRejected = "request_rejected"
 )
 
 // handler records requests of running groups and answers them; every other
@@ -137,6 +142,90 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.usage.Cancel(reserved - size)
 	h.rec.Commit(req, reserved, size)
 	d.Responder.Respond(w, r)
+}
+
+// recordRejected records a request that net/http rejected and answered
+// itself (400, 417, 431, 501, 505) before any handler ran. It runs when the
+// connection closes, after the answer: the answer depends on the bytes
+// alone, never on a group, so a sender learns nothing about the state of a
+// group from it, recorded or not.
+//
+// The request is matched by the target and Host field as the own parser
+// read them, the same way as a request that reached the handler, and takes
+// the same steps: a place in the capture window, room in the store and a
+// place in the queue. Its size is known, because nothing more is read.
+//
+// It runs outside the recovery of net/http, which guards handlers only, so
+// it recovers itself: a bug in matching or building the request costs that
+// request, which is counted as malformed, not the process.
+func (h *handler) recordRejected(c *Conn) {
+	var d group.Decision
+	defer func() {
+		if recover() != nil {
+			d.Release()
+			h.drops.Add(store.DropMalformed, 0)
+		}
+	}()
+	rj := c.rejected()
+	head, code := parseHead(rj.kept)
+	if code == ErrParserPanic {
+		// Neither net/http nor the own parser read a target to match.
+		h.drops.Add(store.DropMalformed, 0)
+		return
+	}
+	d = h.router.Route(head.Target, hostHeader(&head))
+	if !d.Recorded() {
+		h.drops.Add(d.Drop, d.Group)
+		return
+	}
+
+	// The request is built before room is reserved, so that nothing
+	// after the reservations can fail.
+	rec, headSize := splitRejected(rj, head.End)
+	req := newRequest(rec, &d, ErrRequestRejected)
+	// Without its empty line, the head is everything that arrived, of
+	// which the first bytes are kept.
+	req.HeadSize = headSize
+	// A closed connection still knows its peer.
+	req.PeerAddr = c.RemoteAddr().String()
+	req.ParseError = ErrRequestRejected
+	req.ResponseStatus = rj.status
+	size := int64(len(req.Head) + len(req.Trailing))
+	if !h.usage.Reserve(size) {
+		h.turnAwayRejected(&d, store.DropStorageFull)
+		return
+	}
+	if !h.rec.Reserve(size) {
+		h.usage.Cancel(size)
+		h.turnAwayRejected(&d, store.DropQueueFull)
+		return
+	}
+	h.rec.Commit(req, size, size)
+}
+
+// turnAwayRejected gives the place of a rejected request back and counts
+// it; the answer was given already.
+func (h *handler) turnAwayRejected(d *group.Decision, reason store.DropReason) {
+	d.Release()
+	h.drops.Add(reason, d.Group)
+}
+
+// splitRejected divides what a connection kept of a rejected request into
+// head and trailing bytes at end, the end of the head as the own parser
+// found it, 0 if it found none. The body was never read, so whatever
+// followed the head is trailing bytes. Without the end of the head, all
+// bytes are head: the kept ones are stored, and the size counts every byte
+// that arrived.
+func splitRejected(rj rejection, end int) (rec recording, headSize int64) {
+	rec = recording{first: rj.first, head: rj.kept, bodyDone: true}
+	headSize = max(rj.total, int64(len(rj.kept)))
+	if end > 0 && end <= len(rj.kept) {
+		rest := rj.kept[end:]
+		rec.head, headSize = rj.kept[:end], int64(end)
+		rec.trailing = bytes.Clone(rest[:min(len(rest), store.MaxTrailingBytes)])
+		rec.trailingSize = max(rj.total-int64(end), int64(len(rec.trailing)))
+	}
+	return rec, headSize
 }
 
 // newRequest builds the record of a request from what its connection

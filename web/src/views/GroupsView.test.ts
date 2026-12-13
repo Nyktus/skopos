@@ -83,7 +83,7 @@ describe('GroupsView', () => {
     expect(w.find('.tile').text()).toContain('catch-all');
     expect(w.find('.sheet__lede').text()).toContain('catches every request');
     expect(w.find('.dropped').text()).toMatch(/5\s*malformed/);
-    expect(w.find('.dropped').text()).toContain('net/http answered with 400');
+    expect(w.find('.dropped').text()).toContain('net/http rejected the request, and the parser of Skopos failed on it');
   });
 
   it('says there are no groups yet', async () => {

@@ -319,6 +319,16 @@ const parseErrorWords: Record<string, string> = {
   framing_mismatch: 'The HTTP server and Skopos disagree about where the body ends.',
 };
 
+// parseErrorText says what the code of a request means; for a rejected
+// request, also what the HTTP server answered.
+function parseErrorText(r: RequestSummary): string {
+  if (r.parseError === 'request_rejected') {
+    const answer = r.responseStatus > 0 ? ` with ${r.responseStatus}` : '';
+    return `The HTTP server rejected the request and answered it itself${answer}; the body was not read, and what followed the head counts as bytes after the request.`;
+  }
+  return parseErrorWords[r.parseError] ?? `Reported as ${r.parseError}.`;
+}
+
 export const anomalyChoices: CodeChoice[] = Object.entries(anomalyWords).map(([code, w]) => ({ code, title: untitled(w.title) }));
 
 export function anomalyTitle(code: string): string {
@@ -405,14 +415,16 @@ export function detailOf(
   const { lines, rest } = galleyLines(c.head, c.parsed.end, c.anomalies);
   const notes: MarginNote[] = [];
   if (r.parseError) {
-    notes.push({ kind: 'conflict', title: 'Not read whole.', text: parseErrorWords[r.parseError] ?? `Reported as ${r.parseError}.` });
+    notes.push({ kind: 'conflict', title: 'Not read whole.', text: parseErrorText(r) });
   }
   notes.push(...rest);
   for (const a of c.anomalies) {
     if (a.in === 'head') continue;
     const w = wordsOf(a.code);
     let text = w.text(a);
-    if (a.code === 'body_truncated') {
+    if (a.code === 'head_incomplete' && c.head.length < r.headSize) {
+      text = `The head ended before its empty line; ${size(c.head.length)} of ${size(r.headSize)} are kept.`;
+    } else if (a.code === 'body_truncated') {
       text = `${size(r.bodyStored)} of ${r.bodySizeExact ? '' : 'at least '}${size(r.bodySize)} stored; the rest is not kept.`;
     } else if (a.code === 'trailing_bytes') {
       text = `${size(r.trailingSize)} arrived after the request${c.trailing.length < r.trailingSize ? `; the first ${size(c.trailing.length)} are kept` : ''}. Raw shows them.`;

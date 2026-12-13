@@ -193,6 +193,26 @@ describe('detailOf', () => {
     expect(d.bodyView.download).toBe('/api/requests/5/body');
   });
 
+  it('says what the HTTP server answered to a rejected request, and how much of a long head is kept', () => {
+    const head = utf8('GET / HTTP/1.1\r\nX: aaaa');
+    const c = captured(
+      head,
+      { anomalies: [{ code: 'head_incomplete', in: '', ranges: [], count: 1 }] },
+      { headSize: 70000, parseError: 'request_rejected', responseStatus: 431 },
+    );
+    c.parsed.complete = false;
+    c.parsed.end = 0;
+    const empty = { bytes: new Uint8Array(), total: 0 };
+    const d = detailOf(c, 'g', empty, { part: empty, decoded: false });
+    expect(d.notes.map((n) => n.title)).toEqual(['Not read whole.', 'Head incomplete.']);
+    expect(d.notes[0]?.text).toContain('answered it itself with 431;');
+    expect(d.notes[1]?.text).toBe('The head ended before its empty line; 23 B of 68.4 KiB are kept.');
+
+    const whole = detailOf(captured(head, { anomalies: [{ code: 'head_incomplete', in: '', ranges: [], count: 1 }] }, { parseError: 'request_rejected', responseStatus: 0 }), 'g', empty, { part: empty, decoded: false });
+    expect(whole.notes[0]?.text).toContain('answered it itself;');
+    expect(whole.notes[1]?.text).toBe('The head ended before its empty line; everything that was read is shown.');
+  });
+
   it('points the download at the decoded body when the view shows it', () => {
     const head = utf8('POST / HTTP/1.1\r\n\r\n');
     const c = captured(head, { body: { framing: 'chunked', chunks: [], chunksDropped: 0, decodedSize: 3, decode: 'complete', errorAt: null, trailerFields: [], trailersDropped: 0 } }, { bodyStored: 10, bodySize: 10 });

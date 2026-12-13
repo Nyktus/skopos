@@ -47,7 +47,7 @@ The capture listener answers one request per connection and closes it (`Connecti
 
 ## Queue and stored bytes
 
-Captured requests go to the store through a queue, so that an answer never waits for the database. A request that does not fit into the queue or the store is not recorded: it gets the same `404` as a request that matches no group, and it is counted.
+Captured requests go to the store through a queue, so that an answer never waits for the database. A request that does not fit into the queue or the store is not recorded: it gets the same `404` as a request that matches no group, and it is counted. A request that the HTTP server rejects as malformed gets its `400` (or `417`, `431`, `501`, `505`) instead, whether it is recorded or not.
 
 | Variable | Default | Range | Meaning |
 |---|---|---|---|

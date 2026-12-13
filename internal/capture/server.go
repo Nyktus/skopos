@@ -53,6 +53,7 @@ type Server struct {
 	usage  *Usage
 	limits connLimits
 	slots  chan struct{}
+	reject func(*Conn)
 	now    func() time.Time
 }
 
@@ -92,14 +93,14 @@ func NewServer(ctx context.Context, st store.Store, router *group.Router, opts O
 	return &Server{
 		HTTP: srv, router: router, rec: rec, drops: drops, usage: usage,
 		limits: connLimits{head: opts.MaxHeaderBytes + opts.HeaderSlack, body: opts.MaxBodyBytes},
-		slots:  make(chan struct{}, opts.MaxConnections), now: now,
+		slots:  make(chan struct{}, opts.MaxConnections), reject: h.recordRejected, now: now,
 	}, nil
 }
 
 // Listener wraps ln with the connection limit and the recording of bytes.
 // The server must serve on the wrapped listener.
 func (s *Server) Listener(ln net.Listener) net.Listener {
-	return &listener{Listener: ln, slots: s.slots, limits: s.limits, drops: s.drops, now: s.now}
+	return &listener{Listener: ln, slots: s.slots, limits: s.limits, drops: s.drops, reject: s.reject, now: s.now}
 }
 
 // Run writes captured requests to the store until Close.

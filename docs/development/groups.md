@@ -4,7 +4,7 @@ Package `internal/group` decides which group takes a request, whether the group 
 
 ## Matching
 
-- The groups are checked in their order. The first group that matches takes the request, whether it runs or not: a stopped group, or one whose capture window is full, does not pass the request on. Such a request gets the identical `404` and is counted as `group_stopped` or `limit_reached`. A group that stopped at its limit counts `limit_reached` until it is started again, also after the store closed its window and after a restart.
+- The groups are checked in their order. The first group that matches takes the request, whether it runs or not: a stopped group, or one whose capture window is full, does not pass the request on. Such a request gets the identical `404` (a request that `net/http` rejects gets its answer instead, whatever the group, see [capture.md](capture.md)) and is counted as `group_stopped` or `limit_reached`. A group that stopped at its limit counts `limit_reached` until it is started again, also after the store closed its window and after a restart.
 - A request is matched by the path of its target up to the query, with percent escapes decoded (`%2F` becomes `/`). The path is not cleaned: `..` stays, `//` is not merged, and case matters. Proxies and web servers normalize paths because they serve resources; for an analyst, where the sender aimed matters, so `/test/../admin` belongs to the group on `/test`.
 - A target with an invalid escape is matched as it arrived. A target without a path (`*`, the authority form of `CONNECT`) is taken only by a group on `/`.
 - In the absolute form (`http://host/path`), the host comes from the target instead of the `Host` header, as HTTP requires of servers.

@@ -4,6 +4,7 @@
 package capture
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"sync"
@@ -50,11 +51,13 @@ type connLimits struct {
 // Before the handler runs, Conn keeps the first bytes, which hold the head.
 // The handler then tells it where the head ends and how the body is framed,
 // and Conn sorts every byte from there on into body and trailing bytes,
-// counting all and keeping the first ones.
+// counting all and keeping the first ones. A request that net/http rejects
+// never reaches the handler; Conn hands it to reject when it closes.
 type Conn struct {
 	net.Conn
 	limits  connLimits
 	drops   *Drops
+	reject  func(*Conn)
 	release func()
 	once    sync.Once
 
@@ -65,6 +68,7 @@ type Conn struct {
 	total    int64
 	handled  bool // a handler runs for the request
 	answered bool // net/http wrote to the connection before a handler ran
+	status   int  // the status of that answer, 0 if it had none
 
 	tracking     bool
 	finished     bool
@@ -93,30 +97,67 @@ func (c *Conn) Read(p []byte) (int, error) {
 func (c *Conn) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	if !c.handled {
+		if !c.answered {
+			c.status = answerStatus(p)
+		}
 		c.answered = true
 	}
 	c.mu.Unlock()
 	return c.Conn.Write(p)
 }
 
-// Close closes the connection once. A connection that sent bytes but never
-// reached a handler is counted: as malformed if net/http answered it, as
-// incomplete if it ended before the head was complete.
+// answerStatus returns the status code at the start of an answer that
+// net/http wrote itself ("HTTP/1.1 400 Bad Request..."), 0 if there is none.
+func answerStatus(p []byte) int {
+	if len(p) < 12 || !bytes.HasPrefix(p, []byte("HTTP/1.")) || p[8] != ' ' {
+		return 0
+	}
+	n := 0
+	for _, d := range p[9:12] {
+		if d < '0' || d > '9' {
+			return 0
+		}
+		n = n*10 + int(d-'0')
+	}
+	if n < 100 {
+		return 0
+	}
+	return n
+}
+
+// Close closes the connection, and the first time also ends what it
+// recorded. A connection that sent bytes but never reached a handler goes
+// to reject if net/http answered it, and is counted as incomplete if it
+// ended before the head was complete. Both happen after the close, so that
+// not even the time of the close depends on whether a group recorded the
+// request.
 func (c *Conn) Close() error {
+	err := c.Conn.Close()
 	c.once.Do(func() {
+		defer c.release()
 		c.mu.Lock()
 		handled, total, answered := c.handled, c.total, c.answered
 		c.mu.Unlock()
-		if !handled && total > 0 {
-			reason := store.DropIncomplete
-			if answered {
-				reason = store.DropMalformed
-			}
-			c.drops.Add(reason, 0)
+		switch {
+		case handled || total == 0:
+		case answered:
+			c.reject(c)
+		default:
+			c.drops.Add(store.DropIncomplete, 0)
 		}
-		c.release()
 	})
-	return c.Conn.Close()
+	return err
+}
+
+// CloseWrite half-closes the connection if the connection below can. net/http
+// does so before it closes a connection with bytes left unread, such as
+// after a 431: closed at once, the kernel would reset the connection and
+// could discard the answer before the client reads it.
+func (c *Conn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
 }
 
 func (c *Conn) record(b []byte) {
@@ -220,6 +261,26 @@ func (c *Conn) finish() recording {
 	return r
 }
 
+// rejection is what a connection recorded of a request that net/http
+// rejected: the bytes it kept, which hold the head as far as it arrived, and
+// the answer of net/http.
+type rejection struct {
+	first  time.Time
+	kept   []byte
+	total  int64
+	status int
+}
+
+// rejected ends recording and returns what was recorded of a request that
+// net/http answered itself. The kept bytes stay valid: later bytes are
+// counted but not kept.
+func (c *Conn) rejected() rejection {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.finished = true
+	return rejection{first: c.first, kept: c.pre[:len(c.pre):len(c.pre)], total: c.total, status: c.status}
+}
+
 type connKey struct{}
 
 // connContext puts the recording connection into the context of its
@@ -244,6 +305,7 @@ type listener struct {
 	slots  chan struct{}
 	limits connLimits
 	drops  *Drops
+	reject func(*Conn)
 	now    func() time.Time
 }
 
@@ -256,7 +318,7 @@ func (l *listener) Accept() (net.Conn, error) {
 		select {
 		case l.slots <- struct{}{}:
 			return &Conn{
-				Conn: c, limits: l.limits, drops: l.drops, now: l.now,
+				Conn: c, limits: l.limits, drops: l.drops, reject: l.reject, now: l.now,
 				release: func() { <-l.slots },
 			}, nil
 		default:

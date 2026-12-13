@@ -230,7 +230,8 @@ const (
 	// as it accepts, and closed a new one at once.
 	DropConnectionLimit DropReason = "connection_limit"
 	// DropMalformed: net/http rejected the request and answered it
-	// itself, before Skopos could match it to a group.
+	// itself, and the own parser failed on it, so that it could not be
+	// matched to a group.
 	DropMalformed DropReason = "malformed"
 	// DropIncomplete: the connection ended or timed out before the head of
 	// a request was complete.

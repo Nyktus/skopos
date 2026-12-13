@@ -6,6 +6,8 @@ package capture_test
 import (
 	"bytes"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -272,14 +274,15 @@ func TestChunkedMalformed(t *testing.T) {
 type outcome int
 
 const (
-	recorded  outcome = iota // answered by the group, stored unchanged
-	malformed                // rejected by net/http, counted
-	noGroup                  // reached the handler but matches no group
+	recorded     outcome = iota // answered by the group, stored unchanged
+	rejected                    // answered by net/http, stored with its bytes
+	rejectedLost                // answered by net/http, matches no group
+	noGroup                     // reached the handler but matches no group
 )
 
 // TestHostileInput: whatever arrives, the process answers or closes, and a
 // request that reaches a group keeps its bytes unchanged. What net/http
-// rejects is counted, not recorded.
+// rejects gets its answer and is recorded all the same.
 func TestHostileInput(t *testing.T) {
 	cases := map[string]struct {
 		raw  string
@@ -287,37 +290,44 @@ func TestHostileInput(t *testing.T) {
 	}{
 		"invalid UTF-8":            {"GET /h/\xff\xfe HTTP/1.1\r\nHost: a\r\nX: \xc3\x28\r\n\r\n", recorded},
 		"high bytes":               {"GET /h HTTP/1.1\r\nHost: a\r\nX: \x80\xff\r\n\r\n", recorded},
-		"DEL in value":             {"GET /h HTTP/1.1\r\nHost: a\r\nX: a\x7f\r\n\r\n", malformed},
+		"DEL in value":             {"GET /h HTTP/1.1\r\nHost: a\r\nX: a\x7f\r\n\r\n", rejected},
 		"tab in value":             {"GET /h HTTP/1.1\r\nHost: a\r\nX: a\tb\r\n\r\n", recorded},
 		"duplicate Content-Length": {"POST /h HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\nab", recorded},
 		"obs-fold":                 {"GET /h HTTP/1.1\r\nHost: a\r\nX: 1\r\n 2\r\n\r\n", recorded},
 		"bare LF":                  {"GET /h HTTP/1.1\nHost: a\nX: y\n\n", recorded},
-		"escape sequence in value": {"GET /h HTTP/1.1\r\nHost: a\r\nX: \x1b[31mred\x07\r\n\r\n", malformed},
-		"NUL in value":             {"GET /h HTTP/1.1\r\nHost: a\r\nX: a\x00b\r\n\r\n", malformed},
-		"NUL in target":            {"GET /h\x00 HTTP/1.1\r\nHost: a\r\n\r\n", malformed},
-		"CR in value":              {"GET /h HTTP/1.1\r\nHost: a\r\nX: a\rb\r\n\r\n", malformed},
-		"space before colon":       {"GET /h HTTP/1.1\r\nHost: a\r\nX : y\r\n\r\n", malformed},
-		"differing Content-Length": {"POST /h HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab", malformed},
-		"two Host headers":         {"GET /h HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n", malformed},
-		"gzip transfer coding":     {"POST /h HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\n\r\n", malformed},
-		"TLS handshake":            {"\x16\x03\x01\x02\x00\x01\x00\x01\xfc\x03\x03\r\n\r\n", malformed},
+		"escape sequence in value": {"GET /h HTTP/1.1\r\nHost: a\r\nX: \x1b[31mred\x07\r\n\r\n", rejected},
+		"NUL in value":             {"GET /h HTTP/1.1\r\nHost: a\r\nX: a\x00b\r\n\r\n", rejected},
+		"NUL in target":            {"GET /h/\x00 HTTP/1.1\r\nHost: a\r\n\r\n", rejected},
+		"CR in value":              {"GET /h HTTP/1.1\r\nHost: a\r\nX: a\rb\r\n\r\n", rejected},
+		"space before colon":       {"GET /h HTTP/1.1\r\nHost: a\r\nX : y\r\n\r\n", rejected},
+		"differing Content-Length": {"POST /h HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab", rejected},
+		"two Host headers":         {"GET /h HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n", rejected},
+		"gzip transfer coding":     {"POST /h HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\n\r\n", rejected},
+		"unknown expectation":      {"POST /h HTTP/1.1\r\nHost: a\r\nExpect: x\r\nContent-Length: 1\r\n\r\nz", rejected},
+		"HTTP/3.0":                 {"GET /h HTTP/3.0\r\nHost: a\r\n\r\n", rejected},
+		"no Host":                  {"GET /h HTTP/1.1\r\n\r\n", rejected},
+		"smuggled request":         {"POST /h HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked, identity\r\n\r\n0\r\n\r\nGET /admin HTTP/1.1\r\n\r\n", rejected},
+		// Without a target, only a group on "/" matches.
+		"TLS handshake": {"\x16\x03\x01\x02\x00\x01\x00\x01\xfc\x03\x03\r\n\r\n", rejectedLost},
 		// net/http passes "PRI *" to the handler; "*" matches only "/".
 		"h2c prior knowledge": {"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", noGroup},
 	}
 	e := newEnv(t)
-	e.group("/h", 100, 200, "")
+	g := e.group("/h", 100, 200, "")
 	want := map[outcome]int{}
+	answers := map[string]int{}
 	for name, tc := range cases {
 		want[tc.want]++
 		got := e.send(tc.raw)
 		code := status(got)
+		answers[tc.raw] = code
 		switch tc.want {
 		case recorded:
 			if code != http.StatusOK {
 				t.Errorf("%s: want it recorded, got %q", name, got)
 			}
-		case malformed:
-			if code != http.StatusBadRequest && code != http.StatusNotImplemented && code != http.StatusRequestHeaderFieldsTooLarge {
+		case rejected, rejectedLost:
+			if code < 400 || code > 505 || code == http.StatusNotFound {
 				t.Errorf("%s: want net/http to reject it, got %q", name, got)
 			}
 		case noGroup:
@@ -327,35 +337,255 @@ func TestHostileInput(t *testing.T) {
 		}
 	}
 	reqs := e.requests()
-	if len(reqs) != want[recorded] {
-		t.Errorf("%d recorded, want %d", len(reqs), want[recorded])
+	if len(reqs) != want[recorded]+want[rejected] {
+		t.Errorf("%d recorded, want %d", len(reqs), want[recorded]+want[rejected])
 	}
 	for _, r := range reqs {
 		found := false
 		for _, tc := range cases {
-			if tc.want == recorded && len(r.Head) > 0 && tc.raw == string(r.Head)+string(r.Body) {
+			switch {
+			case tc.want == recorded && tc.raw == string(r.Head)+string(r.Body) && r.ParseError == "":
 				found = true
+			case tc.want == rejected && tc.raw == string(r.Head)+string(r.Trailing):
+				found = r.ParseError == capture.ErrRequestRejected && r.ResponseStatus == answers[tc.raw] &&
+					len(r.Body) == 0 && r.BodySize == 0 && r.HeadSize == int64(len(r.Head)) &&
+					r.TrailingSize == int64(len(r.Trailing)) && r.GroupID == g.ID
+			}
+			if found {
+				break
 			}
 		}
 		if !found {
-			t.Errorf("stored %q + %q matches no request as sent", r.Head, r.Body)
+			t.Errorf("stored %q + %q + %q (%q, status %d) matches no request as sent", r.Head, r.Body, r.Trailing, r.ParseError, r.ResponseStatus)
 		}
 	}
 	d := e.drops()
-	if d[dropKey{store.DropMalformed, 0}] != int64(want[malformed]) || d[dropKey{store.DropNoGroup, 0}] != int64(want[noGroup]) {
-		t.Errorf("drops %v, want %d malformed and %d without group", d, want[malformed], want[noGroup])
+	if d[dropKey{store.DropNoGroup, 0}] != int64(want[noGroup]+want[rejectedLost]) || d[dropKey{store.DropMalformed, 0}] != 0 {
+		t.Errorf("drops %v, want %d without group", d, want[noGroup]+want[rejectedLost])
 	}
 }
 
-func TestHugeHeadIsMalformed(t *testing.T) {
+// TestRejectedRecordedAsRead: a request that net/http rejects is matched by
+// the target and Host field as the own parser read them, and stored with
+// the answer net/http gave.
+func TestRejectedRecordedAsRead(t *testing.T) {
+	e := newEnv(t)
+	e.group("/other", 25, 200, "")
+	g := e.svc
+	hosted, err := g.Create(t.Context(), store.GroupSpec{
+		PathPrefix: "/api", Host: "shop.example", Limit: 25,
+		Response: store.Response{Responder: store.ResponderStatic, Status: 200},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Start(t.Context(), hosted.ID); err != nil {
+		t.Fatal(err)
+	}
+	head := "POST /api/%2e%2e/x?q=1 HTTP/1.1\r\nHost: shop.example\r\nHost: evil.example\r\nContent-Length: 4\r\n\r\n"
+	got := e.send(head + "body")
+	if want := "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request"; got != want {
+		t.Errorf("answer %q, want the one of net/http", got)
+	}
+	reqs := e.requests()
+	if len(reqs) != 1 {
+		t.Fatalf("%d stored", len(reqs))
+	}
+	r := reqs[0]
+	if r.GroupID != hosted.ID || string(r.Method) != "POST" || string(r.Target) != "/api/%2e%2e/x?q=1" || string(r.Proto) != "HTTP/1.1" ||
+		string(r.Path) != "/api/../x" || string(r.Host) != "shop.example" || !strings.HasPrefix(r.PeerAddr, "127.0.0.1:") {
+		t.Errorf("group %d request line %q %q %q path %q host %q peer %q", r.GroupID, r.Method, r.Target, r.Proto, r.Path, r.Host, r.PeerAddr)
+	}
+	if string(r.Head) != head || string(r.Trailing) != "body" || r.TrailingSize != 4 || r.BodySize != 0 || !r.BodySizeExact ||
+		r.ParseError != capture.ErrRequestRejected || r.ResponseStatus != http.StatusBadRequest || r.ReceivedAt.IsZero() {
+		t.Errorf("head %q trailing %q (%d) body %d/%v code %q status %d", r.Head, r.Trailing, r.TrailingSize, r.BodySize, r.BodySizeExact, r.ParseError, r.ResponseStatus)
+	}
+	stored, pending := e.srv.Usage()
+	if stored != int64(len(head)+4) || pending != 0 {
+		t.Errorf("usage %d stored, %d pending", stored, pending)
+	}
+}
+
+// TestHugeHeadIsRecorded: a head beyond the limit gets the 431 of net/http
+// and is recorded with the bytes that were kept and the size that arrived.
+func TestHugeHeadIsRecorded(t *testing.T) {
 	e := newEnv(t)
 	e.group("/", 25, 200, "")
-	got := e.send("GET / HTTP/1.1\r\nHost: a\r\nX: " + strings.Repeat("a", 64<<10) + "\r\n\r\n")
+	raw := "GET /big HTTP/1.1\r\nHost: a\r\nX: " + strings.Repeat("a", 64<<10) + "\r\n\r\n"
+	got := e.send(raw)
 	if status(got) != http.StatusRequestHeaderFieldsTooLarge {
 		t.Errorf("response %q", got)
 	}
-	if d := e.drops(); d[dropKey{store.DropMalformed, 0}] != 1 {
+	reqs := e.requests()
+	if len(reqs) != 1 {
+		t.Fatalf("%d stored", len(reqs))
+	}
+	r := reqs[0]
+	o := defaultOptions()
+	if !strings.HasPrefix(raw, string(r.Head)) || len(r.Head) < o.MaxHeaderBytes || len(r.Head) > o.MaxHeaderBytes+o.HeaderSlack ||
+		r.HeadSize < int64(len(r.Head)) || r.TrailingSize != 0 || string(r.Path) != "/big" ||
+		r.ParseError != capture.ErrRequestRejected || r.ResponseStatus != http.StatusRequestHeaderFieldsTooLarge {
+		t.Errorf("head %d of %d bytes, trailing %d, path %q, code %q, status %d", len(r.Head), r.HeadSize, r.TrailingSize, r.Path, r.ParseError, r.ResponseStatus)
+	}
+	if d := e.drops(); len(d) != 0 {
 		t.Errorf("drops %v", d)
+	}
+}
+
+// TestRejectedAnswerArrives: net/http half-closes a connection with unread
+// bytes before it closes it, so that the client reads the answer and the end
+// of the connection instead of a reset.
+func TestRejectedAnswerArrives(t *testing.T) {
+	e := newEnv(t)
+	conn := e.dial()
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.Write([]byte("GET / HTTP/1.1\r\nHost: a\r\nX: " + strings.Repeat("a", 64<<10) + "\r\n\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(conn)
+	if err != nil || status(string(got)) != http.StatusRequestHeaderFieldsTooLarge {
+		t.Errorf("answer %q, error %v", got, err)
+	}
+}
+
+// TestHalfClosedHeadIsRecorded: a client that stops writing in the middle
+// of the head gets the 400 of net/http, and the head is recorded as far as
+// it arrived.
+func TestHalfClosedHeadIsRecorded(t *testing.T) {
+	e := newEnv(t)
+	e.group("/", 25, 200, "")
+	conn := e.dial()
+	defer func() { _ = conn.Close() }()
+	part := "GET /half HTTP/1.1\r\nHost: a\r\nX-"
+	if _, err := conn.Write([]byte(part)); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(conn)
+	if err != nil && !isReset(err) {
+		t.Fatal(err)
+	}
+	if status(string(got)) != http.StatusBadRequest {
+		t.Errorf("answer %q", got)
+	}
+	reqs := e.requests()
+	if len(reqs) != 1 {
+		t.Fatalf("%d stored", len(reqs))
+	}
+	if r := reqs[0]; string(r.Head) != part || r.HeadSize != int64(len(part)) || string(r.Path) != "/half" ||
+		r.ParseError != capture.ErrRequestRejected || r.ResponseStatus != http.StatusBadRequest {
+		t.Errorf("head %q (%d) path %q code %q status %d", r.Head, r.HeadSize, r.Path, r.ParseError, r.ResponseStatus)
+	}
+}
+
+// requestsRejected are requests that net/http answers itself, with every
+// answer it has.
+var requestsRejected = map[string]string{
+	"control character":        "GET / HTTP/1.1\r\nHost: a\r\nX: a\x01b\r\n\r\n",
+	"space before colon":       "GET / HTTP/1.1\r\nHost: a\r\nX : y\r\n\r\n",
+	"two Host headers":         "GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n",
+	"differing Content-Length": "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab",
+	"gzip transfer coding":     "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\n\r\nzz",
+	"unknown expectation":      "POST / HTTP/1.1\r\nHost: a\r\nExpect: x\r\nContent-Length: 1\r\n\r\nz",
+	"HTTP/3.0":                 "GET / HTTP/3.0\r\nHost: a\r\n\r\n",
+	"huge head":                "GET / HTTP/1.1\r\nHost: a\r\nX: " + strings.Repeat("a", 64<<10) + "\r\n\r\n",
+}
+
+// TestRejectedAnsweredAlikeForEveryState: net/http answers a rejected
+// request before any group is asked, so the answer is the same whether a
+// group records it, is stopped or full, or none matches, and whether the
+// store or the queue is full.
+func TestRejectedAnsweredAlikeForEveryState(t *testing.T) {
+	base := newEnv(t)
+	want := map[string]string{}
+	codes := map[int]bool{}
+	for name, raw := range requestsRejected {
+		want[name] = base.send(raw)
+		codes[status(want[name])] = true
+	}
+	for _, code := range []int{400, 417, 431, 501, 505} {
+		if !codes[code] {
+			t.Errorf("no request got %d: %v", code, codes)
+		}
+	}
+	check := func(t *testing.T, e *env, prefix string) {
+		t.Helper()
+		for name, raw := range requestsRejected {
+			raw = strings.Replace(raw, " /", " "+prefix+"/", 1)
+			if got := e.send(raw); got != want[name] {
+				t.Errorf("%s %s: answer\n%q\nwant\n%q", prefix, name, got, want[name])
+			}
+		}
+	}
+
+	running := newEnv(t)
+	recording := running.group("/", 100, 200, "")
+	check(t, running, "")
+
+	states := newEnv(t)
+	stopped := states.group("/stopped", 25, 200, "")
+	if err := states.svc.Stop(t.Context(), stopped.ID); err != nil {
+		t.Fatal(err)
+	}
+	full := states.group("/full", 1, 200, "")
+	if got := states.send("GET /full HTTP/1.1\r\nHost: a\r\n\r\n"); status(got) != http.StatusOK {
+		t.Fatalf("first request to /full: %q", got)
+	}
+	for _, prefix := range []string{"/stopped", "/full", "/none"} {
+		check(t, states, prefix)
+	}
+
+	// With a limit of one, a place that is not given back would turn the
+	// next request away as limit_reached.
+	storage := newEnv(t, withOptions(func(o *capture.Options) { o.MaxStorageBytes = 1 }))
+	tight := storage.group("/", 1, 200, "")
+	check(t, storage, "")
+
+	gate := &blockingStore{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	queue := newEnv(t,
+		withOptions(func(o *capture.Options) { o.QueueSize = 1 }),
+		withStore(func(s store.Store) store.Store { gate.Store = s; return gate }))
+	queued := queue.group("/", 25, 200, "")
+	if got := queue.send("GET / HTTP/1.1\r\nHost: a\r\n\r\n"); status(got) != http.StatusOK {
+		t.Fatalf("first request: %q", got)
+	}
+	<-gate.entered
+	if got := queue.send("GET / HTTP/1.1\r\nHost: a\r\n\r\n"); status(got) != http.StatusOK {
+		t.Fatalf("request that fills the queue: %q", got)
+	}
+	check(t, queue, "")
+	// A rejected request is recorded when its connection closes, which
+	// can be after the client read the answer: the queue must stay full
+	// until every connection is closed.
+	queue.closeConnections()
+	close(gate.release)
+
+	n := int64(len(requestsRejected))
+	if reqs := running.requests(); int64(len(reqs)) != n {
+		t.Errorf("running group recorded %d of %d", len(reqs), n)
+	} else {
+		for _, r := range reqs {
+			if r.GroupID != recording.ID || r.ParseError != capture.ErrRequestRejected || r.ResponseStatus < 400 {
+				t.Errorf("group %d code %q status %d", r.GroupID, r.ParseError, r.ResponseStatus)
+			}
+		}
+	}
+	d := states.drops()
+	if d[dropKey{store.DropGroupStopped, stopped.ID}] != n || d[dropKey{store.DropLimitReached, full.ID}] != n || d[dropKey{store.DropNoGroup, 0}] != n {
+		t.Errorf("drops %v, want %d each", d, n)
+	}
+	if d := storage.drops(); d[dropKey{store.DropStorageFull, tight.ID}] != n || len(d) != 1 {
+		t.Errorf("drops %v", d)
+	}
+	if d := queue.drops(); d[dropKey{store.DropQueueFull, queued.ID}] != n {
+		t.Errorf("drops %v", d)
+	}
+	for _, e := range []*env{base, running, states, storage, queue} {
+		if stored, pending := e.srv.Usage(); pending != 0 {
+			t.Errorf("%d bytes stay reserved (%d stored)", pending, stored)
+		}
 	}
 }
 
