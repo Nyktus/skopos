@@ -4,6 +4,7 @@
 package config
 
 import (
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"os"
@@ -55,8 +56,8 @@ func TestDefaults(t *testing.T) {
 	if !c.Has(RoleCapture) || !c.Has(RoleUI) {
 		t.Errorf("roles = %v, want both", c.Roles)
 	}
-	if c.Capture.Addr != ":8080" || c.UI.Addr != "127.0.0.1:9090" {
-		t.Errorf("addresses = %q, %q", c.Capture.Addr, c.UI.Addr)
+	if c.Capture.HTTPAddr != "" || c.Capture.HTTPSAddr != ":8443" || c.UI.Addr != "127.0.0.1:9090" {
+		t.Errorf("addresses = %q, %q, %q", c.Capture.HTTPAddr, c.Capture.HTTPSAddr, c.UI.Addr)
 	}
 	if !slices.Equal(c.UI.Hosts, []string{"localhost", "127.0.0.1", "::1"}) {
 		t.Errorf("hosts = %q", c.UI.Hosts)
@@ -71,7 +72,7 @@ func TestDefaults(t *testing.T) {
 		t.Errorf("shutdown timeout = %v", c.ShutdownTimeout)
 	}
 	want := Capture{
-		Addr: ":8080", MaxHeaderBytes: 64 << 10, MaxBodyBytes: 1 << 20, MaxReadBytes: 16 << 20,
+		HTTPSAddr: ":8443", TLSMinVersion: tls.VersionTLS12, MaxHeaderBytes: 64 << 10, MaxBodyBytes: 1 << 20, MaxReadBytes: 16 << 20,
 		MaxConnections: 256, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: 30 * time.Second,
 	}
@@ -86,7 +87,9 @@ func TestDefaults(t *testing.T) {
 func TestEveryKnownVariableIsAccepted(t *testing.T) {
 	env := []string{
 		EnvRoles + "=capture,ui",
-		EnvCaptureAddr + "=:8081",
+		EnvCaptureHTTPAddr + "=:8081",
+		EnvCaptureHTTPSAddr + "=:8444",
+		EnvCaptureTLSMinVersion + "=1.0",
 		EnvUIAddr + "=127.0.0.1:9091",
 		EnvUIHosts + "=localhost",
 		EnvAdminUser + "=analyst",
@@ -116,7 +119,8 @@ func TestEveryKnownVariableIsAccepted(t *testing.T) {
 		c.LogFormat != LogFormatText || c.DataDir != "/var/lib/skopos" || c.Capture.MaxHeaderBytes != 8192 ||
 		c.Capture.MaxBodyBytes != 0 || c.Capture.WriteTimeout != 4*time.Second || c.ShutdownTimeout != 5*time.Second ||
 		c.Capture.MaxReadBytes != 4096 || c.Capture.MaxConnections != 7 || c.Queue.Size != 9 ||
-		c.Queue.MaxBytes != 2<<20 || c.MaxStorageBytes != 3<<20 {
+		c.Queue.MaxBytes != 2<<20 || c.MaxStorageBytes != 3<<20 || c.Capture.HTTPAddr != ":8081" ||
+		c.Capture.HTTPSAddr != ":8444" || c.Capture.TLSMinVersion != tls.VersionTLS10 {
 		t.Errorf("unexpected config %+v", c)
 	}
 }
@@ -165,17 +169,48 @@ func TestRoles(t *testing.T) {
 }
 
 func TestAddresses(t *testing.T) {
-	for _, v := range []string{"8080", "localhost", ":0", ":65536", ":http", "bad host:80", "[::1%lo0:80"} {
-		t.Run(v, func(t *testing.T) {
-			if _, err := load(t, EnvCaptureAddr+"="+v); err == nil {
-				t.Errorf("address %q accepted", v)
-			}
-		})
+	for _, key := range []string{EnvCaptureHTTPAddr, EnvCaptureHTTPSAddr} {
+		for _, v := range []string{"8080", "localhost", ":0", ":65536", ":http", "bad host:80", "[::1%lo0:80", "of"} {
+			t.Run(key+"="+v, func(t *testing.T) {
+				if _, err := load(t, key+"="+v); err == nil {
+					t.Errorf("address %q accepted", v)
+				}
+			})
+		}
 	}
-	mustLoad(t, EnvCaptureAddr+"=0.0.0.0:80", EnvUIAddr+"=[::1]:9090")
-	mustFail(t, "must differ", EnvCaptureAddr+"=127.0.0.1:9090")
+	mustLoad(t, EnvCaptureHTTPAddr+"=0.0.0.0:80", EnvCaptureHTTPSAddr+"=0.0.0.0:443", EnvUIAddr+"=[::1]:9090")
+	mustFail(t, "must differ", EnvCaptureHTTPSAddr+"=127.0.0.1:9090")
+	mustFail(t, "must differ", EnvCaptureHTTPAddr+"=127.0.0.1:9090")
+	mustFail(t, "must differ", EnvCaptureHTTPAddr+"=:8443")
 	// A process with one role has no second listener to collide with.
-	mustLoad(t, EnvRoles+"=capture", EnvCaptureAddr+"=127.0.0.1:9090")
+	mustLoad(t, EnvRoles+"=capture", EnvCaptureHTTPSAddr+"=127.0.0.1:9090")
+}
+
+func TestListenersOnAndOff(t *testing.T) {
+	c := mustLoad(t, EnvCaptureHTTPAddr+"=:8080", EnvCaptureHTTPSAddr+"=OFF")
+	if c.Capture.HTTPAddr != ":8080" || c.Capture.HTTPSAddr != "" {
+		t.Errorf("HTTP only: %q, %q", c.Capture.HTTPAddr, c.Capture.HTTPSAddr)
+	}
+	c = mustLoad(t, EnvCaptureHTTPAddr+"=off")
+	if c.Capture.HTTPAddr != "" || c.Capture.HTTPSAddr != ":8443" {
+		t.Errorf("HTTPS only: %q, %q", c.Capture.HTTPAddr, c.Capture.HTTPSAddr)
+	}
+	mustFail(t, "needs at least one listener", EnvCaptureHTTPSAddr+"=off")
+	// Without the capture role, its listeners do not matter.
+	mustLoad(t, EnvRoles+"=ui", EnvCaptureHTTPSAddr+"=off")
+}
+
+func TestTLSMinVersion(t *testing.T) {
+	for v, want := range map[string]uint16{
+		"1.0": tls.VersionTLS10, "1.1": tls.VersionTLS11, "1.2": tls.VersionTLS12, "1.3": tls.VersionTLS13,
+	} {
+		if c := mustLoad(t, EnvCaptureTLSMinVersion+"="+v); c.Capture.TLSMinVersion != want {
+			t.Errorf("%s: version %#x", v, c.Capture.TLSMinVersion)
+		}
+	}
+	for _, v := range []string{"1", "1.4", "0.9", "TLS1.2", "ssl3", " 1.2"} {
+		mustFail(t, "is not one of 1.0, 1.1, 1.2, 1.3", EnvCaptureTLSMinVersion+"="+v)
+	}
 }
 
 // TestUINotOnLoopbackRequiresPassword is the start rule of the sign-in: a UI
@@ -346,10 +381,14 @@ func TestReadLimitCoversStoredBody(t *testing.T) {
 }
 
 func TestQueueHoldsTheLargestRequest(t *testing.T) {
-	// 64 KiB head + 4 KiB slack + 1 MiB body + 4 KiB trailing bytes.
+	// 64 KiB head + 4 KiB slack + 1 MiB body + 4 KiB trailing bytes, and
+	// with the HTTPS listener 64 KiB of the ClientHello.
 	const largest = 64<<10 + 4<<10 + 1<<20 + 4<<10
-	mustFail(t, EnvQueueMaxBytes+" must hold at least one request", EnvQueueMaxBytes+"="+strconv.Itoa(largest-1))
-	mustLoad(t, EnvQueueMaxBytes+"="+strconv.Itoa(largest))
+	mustFail(t, EnvQueueMaxBytes+" must hold at least one request", EnvQueueMaxBytes+"="+strconv.Itoa(largest+64<<10-1))
+	mustLoad(t, EnvQueueMaxBytes+"="+strconv.Itoa(largest+64<<10))
+	httpOnly := []string{EnvCaptureHTTPAddr + "=:8080", EnvCaptureHTTPSAddr + "=off"}
+	mustFail(t, EnvQueueMaxBytes+" must hold at least one request", append(httpOnly, EnvQueueMaxBytes+"="+strconv.Itoa(largest-1))...)
+	mustLoad(t, append(httpOnly, EnvQueueMaxBytes+"="+strconv.Itoa(largest))...)
 	mustFail(t, EnvQueueMaxBytes, EnvCaptureMaxBodyBytes+"=67108864", EnvCaptureMaxReadBytes+"=67108864")
 }
 

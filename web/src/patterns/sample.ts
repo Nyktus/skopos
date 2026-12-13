@@ -47,6 +47,7 @@ export const groups: GroupView[] = [
 export const globalNotRecorded = [
   { reason: 'malformed', count: 3 },
   { reason: 'incomplete', count: 2 },
+  { reason: 'tls_handshake', count: 5 },
   { reason: 'queue_full', count: 0 },
 ];
 
@@ -125,6 +126,7 @@ export const detail: RequestDetail = {
   id: '1042',
   received: '2026-12-12T14:06:58.208311Z',
   peer: '198.51.100.23:51544',
+  tls: { version: 'TLS 1.3', cipher: 'TLS_AES_128_GCM_SHA256', serverName: utf8('shop.example.net'), alpn: [utf8('h2'), utf8('http/1.1')] },
   group: '/api',
   method: utf8('POST'),
   target: utf8('/api/v1/login'),
@@ -169,6 +171,7 @@ export const malformed: RequestDetail = {
   id: '1037',
   received: '2026-12-12T14:04:02.660004Z',
   peer: '203.0.113.4:40122',
+  tls: null,
   group: 'not matched',
   method: null,
   target: null,
@@ -265,6 +268,7 @@ export function detailFor(s: RequestSlip): RequestDetail {
     id: s.id,
     received: s.received,
     peer: '203.0.113.77:52210',
+    tls: null,
     group: s.group,
     method: s.method,
     target: s.target,

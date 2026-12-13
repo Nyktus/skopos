@@ -53,6 +53,10 @@ const noteWords: Record<string, Record<ExportForm, string>> = {
     curl: 'The request line named another protocol; curl speaks HTTP/1.1.',
     har: '',
   },
+  server_name: {
+    curl: 'The request came over TLS with another server name (SNI), or with none; curl sends the host of the URL.',
+    har: 'The request came over TLS with another server name (SNI), or with none; the file has no place for it.',
+  },
   host_placeholder: {
     curl: 'The request named no host that can stand in a URL, so the URL names host.invalid, which never resolves: put in the system to send it to.',
     har: 'The request named no host that can stand in a URL, so the URL names host.invalid.',

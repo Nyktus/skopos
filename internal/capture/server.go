@@ -5,6 +5,7 @@ package capture
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 	"github.com/Koebes26/skopos/internal/group"
 	"github.com/Koebes26/skopos/internal/httpx"
 	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Koebes26/skopos/internal/tlsca"
 )
 
 // Options configure the capture role.
@@ -41,6 +43,17 @@ type Options struct {
 	// Written, if set, runs after every batch the store took; see
 	// RecorderOptions.
 	Written func(stored, counted bool)
+	// TLS configures the HTTPS listener; nil means there is none.
+	TLS *TLSOptions
+}
+
+// TLSOptions configure the HTTPS listener.
+type TLSOptions struct {
+	// GetCertificate returns the certificate for a client, as
+	// tls.Config.GetCertificate.
+	GetCertificate func(*tls.ClientHelloInfo) (*tls.Certificate, error)
+	// MinVersion is the oldest version of TLS accepted, down to TLS 1.0.
+	MinVersion uint16
 }
 
 // Server is the capture role: an HTTP server that keeps no connection
@@ -55,6 +68,9 @@ type Server struct {
 	slots  chan struct{}
 	reject func(*Conn)
 	now    func() time.Time
+	tls    *tls.Config
+	// handshake bounds what a TLS handshake writes.
+	handshake time.Duration
 }
 
 // NewServer builds the capture role on st. router decides about each
@@ -94,13 +110,54 @@ func NewServer(ctx context.Context, st store.Store, router *group.Router, opts O
 		HTTP: srv, router: router, rec: rec, drops: drops, usage: usage,
 		limits: connLimits{head: opts.MaxHeaderBytes + opts.HeaderSlack, body: opts.MaxBodyBytes},
 		slots:  make(chan struct{}, opts.MaxConnections), reject: h.recordRejected, now: now,
+		tls: tlsConfig(opts.TLS), handshake: opts.ReadHeaderTimeout,
 	}, nil
 }
 
-// Listener wraps ln with the connection limit and the recording of bytes.
-// The server must serve on the wrapped listener.
+// tlsConfig builds the configuration of the HTTPS listener, nil without
+// one.
+//
+//   - Every cipher suite of crypto/tls is accepted, down to the minimum
+//     version, so that old clients get as far as their request.
+//   - No application protocol is negotiated: the listener speaks HTTP/1.1
+//     only, and a client that offers only h2 is not turned away by an
+//     alert. What it offered is recorded.
+//   - Without session tickets, every connection makes a full handshake,
+//     so that every ClientHello shows what the client offers.
+func tlsConfig(o *TLSOptions) *tls.Config {
+	if o == nil {
+		return nil
+	}
+	return &tls.Config{
+		MinVersion:             o.MinVersion,
+		MaxVersion:             tls.VersionTLS13,
+		CipherSuites:           tlsca.CipherSuites(),
+		SessionTicketsDisabled: true,
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			if rc, ok := hello.Conn.(*rawConn); ok {
+				rc.owner.noteHello(hello)
+			}
+			return o.GetCertificate(hello)
+		},
+	}
+}
+
+// Listener wraps ln with the connection limit and the recording of bytes,
+// as the HTTP listener. The server must serve on the wrapped listener.
 func (s *Server) Listener(ln net.Listener) net.Listener {
 	return &listener{Listener: ln, slots: s.slots, limits: s.limits, drops: s.drops, reject: s.reject, now: s.now}
+}
+
+// TLSListener wraps ln like Listener, as the HTTPS listener: every
+// connection is TLS. It needs Options.TLS.
+func (s *Server) TLSListener(ln net.Listener) (net.Listener, error) {
+	if s.tls == nil {
+		return nil, errors.New("capture: the HTTPS listener needs TLS options")
+	}
+	return &listener{
+		Listener: ln, slots: s.slots, limits: s.limits, drops: s.drops, reject: s.reject, now: s.now,
+		tls: s.tls, handshake: s.handshake,
+	}, nil
 }
 
 // Run writes captured requests to the store until Close.

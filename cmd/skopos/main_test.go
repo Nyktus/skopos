@@ -46,7 +46,7 @@ func runWithDeadline(t *testing.T) (int, string) {
 // that other machines can reach does not start without a password.
 func TestRefusesOpenUIWithoutPassword(t *testing.T) {
 	cleanEnv(t)
-	t.Setenv("SKOPOS_CAPTURE_ADDR", "127.0.0.1:18080")
+	t.Setenv("SKOPOS_CAPTURE_HTTPS_ADDR", "127.0.0.1:18443")
 	t.Setenv("SKOPOS_UI_ADDR", ":19090")
 	code, out := runWithDeadline(t)
 	if code != 2 {
@@ -59,7 +59,7 @@ func TestRefusesOpenUIWithoutPassword(t *testing.T) {
 
 func TestRefusesUnknownSetting(t *testing.T) {
 	cleanEnv(t)
-	t.Setenv("SKOPOS_CAPTURE_ADDR", "127.0.0.1:18080")
+	t.Setenv("SKOPOS_CAPTURE_HTTPS_ADDR", "127.0.0.1:18443")
 	t.Setenv("SKOPOS_UI_ADRR", "127.0.0.1:19090")
 	if code, out := runWithDeadline(t); code != 2 || !strings.Contains(out, "SKOPOS_UI_ADRR") {
 		t.Fatalf("exit code %d, output %q", code, out)

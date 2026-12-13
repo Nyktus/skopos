@@ -17,6 +17,7 @@ const meanings: Record<string, string> = {
   connection_limit: 'Too many connections were open; the connection was closed at once.',
   malformed: 'net/http rejected the request, and the parser of Skopos failed on it, so it could not be matched to a group.',
   incomplete: 'The connection ended or timed out before the head was complete.',
+  tls_handshake: 'The TLS handshake on the HTTPS listener failed or did not finish, so no request could be read.',
 };
 </script>
 

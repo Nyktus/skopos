@@ -376,6 +376,7 @@ function detailOfRaw(raw: Uint8Array, over: Partial<RequestDetail> = {}): Reques
     id: '1',
     received: '2026-12-12T14:06:58.208311Z',
     peer: '192.0.2.1:1',
+    tls: null,
     group: '/',
     method: utf8('GET'),
     target: utf8('/'),
@@ -404,6 +405,32 @@ function detailOfRaw(raw: Uint8Array, over: Partial<RequestDetail> = {}): Reques
 }
 
 describe('RequestDetailView', () => {
+  it('shows the TLS connection with the server name and protocols as text, and nothing of it for plain HTTP', async () => {
+    const { default: RequestDetailView } = await import('./RequestDetailView.vue');
+    const raw = utf8('GET / HTTP/1.1\r\nHost: a\r\n\r\n');
+    const markup = '<img src=x onerror=alert(1)>';
+    const w = mount(RequestDetailView, {
+      props: {
+        request: detailOfRaw(raw, {
+          tls: { version: 'TLS 1.0', cipher: 'TLS_RSA_WITH_RC4_128_SHA', serverName: utf8(markup), alpn: [utf8('h2'), utf8('\u202ehttp')] },
+        }),
+      },
+    });
+    const meta = w.find('.detail__meta').text();
+    expect(meta).toContain('TLS 1.0 · TLS_RSA_WITH_RC4_128_SHA');
+    expect(meta).toContain(markup);
+    expect(w.find('.detail__meta img').exists()).toBe(false);
+    expect(w.findAll('.detail__alpn')).toHaveLength(2);
+    // A bidirectional control in a protocol is shown as a marker.
+    expect(w.findAll('.detail__alpn')[1]?.text()).not.toContain('\u202e');
+
+    await w.setProps({ request: detailOfRaw(raw, { tls: { version: 'TLS 1.3', cipher: 'TLS_AES_128_GCM_SHA256', serverName: null, alpn: null } }) });
+    expect(w.find('.detail__meta').text()).toContain('none sent');
+
+    await w.setProps({ request: detailOfRaw(raw) });
+    expect(w.find('.detail__meta').text()).not.toContain('TLS');
+  });
+
   it('copies a curl command only when every character in it is visible', async () => {
     const { default: RequestDetailView } = await import('./RequestDetailView.vue');
     const writeText = vi.fn(async () => {});

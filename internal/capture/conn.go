@@ -6,10 +6,13 @@ package capture
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/Koebes26/skopos/internal/group"
 	"github.com/Koebes26/skopos/internal/store"
 )
 
@@ -53,6 +56,9 @@ type connLimits struct {
 // and Conn sorts every byte from there on into body and trailing bytes,
 // counting all and keeping the first ones. A request that net/http rejects
 // never reaches the handler; Conn hands it to reject when it closes.
+//
+// On the HTTPS listener, Conn wraps the TLS connection and records the
+// bytes after decryption; the handshake runs on the first read.
 type Conn struct {
 	net.Conn
 	limits  connLimits
@@ -60,6 +66,11 @@ type Conn struct {
 	reject  func(*Conn)
 	release func()
 	once    sync.Once
+	scheme  group.Scheme
+	// tls is the TLS connection that Conn wraps, nil on the HTTP
+	// listener; raw counts the bytes below it.
+	tls *tls.Conn
+	raw *rawConn
 
 	mu       sync.Mutex
 	first    time.Time
@@ -69,6 +80,12 @@ type Conn struct {
 	handled  bool // a handler runs for the request
 	answered bool // net/http wrote to the connection before a handler ran
 	status   int  // the status of that answer, 0 if it had none
+
+	// serverName and alpn are what the ClientHello held: the server name,
+	// "" if none, and the offered application protocols, nil without the
+	// extension.
+	serverName string
+	alpn       [][]byte
 
 	tracking     bool
 	finished     bool
@@ -130,7 +147,8 @@ func answerStatus(p []byte) int {
 // to reject if net/http answered it, and is counted as incomplete if it
 // ended before the head was complete. Both happen after the close, so that
 // not even the time of the close depends on whether a group recorded the
-// request.
+// request. A TLS connection that sent bytes but never finished its
+// handshake is counted as such: no request could be read from it.
 func (c *Conn) Close() error {
 	err := c.Conn.Close()
 	c.once.Do(func() {
@@ -139,6 +157,12 @@ func (c *Conn) Close() error {
 		handled, total, answered := c.handled, c.total, c.answered
 		c.mu.Unlock()
 		switch {
+		case c.tls != nil && !c.tls.ConnectionState().HandshakeComplete:
+			// The connection is closed: no handshake runs any more
+			// that ConnectionState would wait for.
+			if c.raw.total.Load() > 0 {
+				c.drops.Add(store.DropTLSHandshake, 0)
+			}
 		case handled || total == 0:
 		case answered:
 			c.reject(c)
@@ -152,12 +176,60 @@ func (c *Conn) Close() error {
 // CloseWrite half-closes the connection if the connection below can. net/http
 // does so before it closes a connection with bytes left unread, such as
 // after a 431: closed at once, the kernel would reset the connection and
-// could discard the answer before the client reads it.
+// could discard the answer before the client reads it. On TLS, the TLS
+// connection sends the alert that ends the TLS stream instead, where the
+// client stops reading.
 func (c *Conn) CloseWrite() error {
 	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
 		return cw.CloseWrite()
 	}
 	return nil
+}
+
+// noteHello keeps what the ClientHello of the connection held. It runs
+// during the handshake, from tls.Config.GetCertificate.
+func (c *Conn) noteHello(hello *tls.ClientHelloInfo) {
+	var alpn [][]byte
+	if hello.SupportedProtos != nil {
+		alpn = make([][]byte, len(hello.SupportedProtos))
+		for i, p := range hello.SupportedProtos {
+			alpn[i] = []byte(p)
+		}
+	}
+	c.mu.Lock()
+	c.serverName, c.alpn = hello.ServerName, alpn
+	c.mu.Unlock()
+}
+
+// tlsInfo returns the TLS details of the connection, nil and nil without
+// TLS. It must run after the handshake, as it does once a request was read.
+func (c *Conn) tlsInfo() (*store.TLS, [][]byte) {
+	if c.tls == nil {
+		return nil, nil
+	}
+	cs := c.tls.ConnectionState()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	info := &store.TLS{Version: cs.Version, CipherSuite: cs.CipherSuite}
+	if c.serverName != "" {
+		info.ServerName = []byte(c.serverName)
+	}
+	return info, c.alpn
+}
+
+// rawConn is the TCP connection below a TLS connection. It counts the bytes
+// a client sent, so that a failed handshake is told from a connection that
+// sent nothing, and leads GetCertificate to the Conn above it.
+type rawConn struct {
+	net.Conn
+	owner *Conn
+	total atomic.Int64
+}
+
+func (r *rawConn) Read(p []byte) (int, error) {
+	n, err := r.Conn.Read(p)
+	r.total.Add(int64(n))
+	return n, err
 }
 
 func (c *Conn) record(b []byte) {
@@ -300,6 +372,7 @@ func connFrom(ctx context.Context) *Conn {
 // listener accepts at most max connections at a time. A connection beyond
 // that is accepted and closed at once, and counted, instead of being left
 // in the backlog of the kernel, where it would be dropped without a trace.
+// The HTTP and the HTTPS listener share the slots.
 type listener struct {
 	net.Listener
 	slots  chan struct{}
@@ -307,6 +380,11 @@ type listener struct {
 	drops  *Drops
 	reject func(*Conn)
 	now    func() time.Time
+	// tls is the configuration of the HTTPS listener, nil on the HTTP
+	// listener. handshake bounds the time the handshake may take to
+	// write; net/http bounds its reads.
+	tls       *tls.Config
+	handshake time.Duration
 }
 
 func (l *listener) Accept() (net.Conn, error) {
@@ -317,13 +395,32 @@ func (l *listener) Accept() (net.Conn, error) {
 		}
 		select {
 		case l.slots <- struct{}{}:
-			return &Conn{
-				Conn: c, limits: l.limits, drops: l.drops, reject: l.reject, now: l.now,
-				release: func() { <-l.slots },
-			}, nil
+			return l.wrap(c), nil
 		default:
 			_ = c.Close()
 			l.drops.Add(store.DropConnectionLimit, 0)
 		}
 	}
+}
+
+// wrap puts the recording Conn around c, and on the HTTPS listener the TLS
+// connection between them. The handshake runs on the first read of
+// net/http, in the goroutine of the connection, so that a slow client never
+// holds up Accept.
+func (l *listener) wrap(c net.Conn) *Conn {
+	rc := &Conn{
+		Conn: c, limits: l.limits, drops: l.drops, reject: l.reject, now: l.now,
+		release: func() { <-l.slots },
+	}
+	if l.tls == nil {
+		return rc
+	}
+	// net/http sets the write deadline only after it read a head; until
+	// then, this one bounds what the handshake writes.
+	_ = c.SetWriteDeadline(time.Now().Add(l.handshake))
+	rc.scheme = group.HTTPS
+	rc.raw = &rawConn{Conn: c, owner: rc}
+	rc.tls = tls.Server(rc.raw, l.tls)
+	rc.Conn = rc.tls
+	return rc
 }

@@ -418,8 +418,58 @@ func TestHARURL(t *testing.T) {
 		"*":                     "http://h/",
 		"other.example:443":     "http://h/",
 	} {
-		if got := harURL("h", []byte(target)); got != want {
+		if got := harURL("http://", "h", []byte(target)); got != want {
 			t.Errorf("%q: %q, want %q", target, got, want)
+		}
+	}
+	if got := harURL("https://", "h:8443", []byte("/p")); got != "https://h:8443/p" {
+		t.Errorf("over TLS: %q", got)
+	}
+}
+
+func TestExportOverTLS(t *testing.T) {
+	tests := []struct {
+		host       string
+		serverName []byte
+		noted      bool
+	}{
+		{"shop.example", []byte("shop.example"), false},
+		{"Shop.Example:8443", []byte("shop.EXAMPLE"), false},
+		{"shop.example", []byte("other.example"), true},
+		{"shop.example", nil, true},
+		{"192.0.2.1:8443", nil, false},
+		{"[2001:db8::1]:8443", nil, false},
+		{"192.0.2.1", []byte("shop.example"), true},
+		// No host for the URL: what a client sends is host.invalid.
+		{"a b", []byte("shop.example"), true},
+	}
+	for _, tc := range tests {
+		in := input("GET /p HTTP/1.1\r\nHost: "+tc.host+"\r\n\r\n", "", false)
+		in.Request.TLS = &store.TLS{Version: 0x0304, CipherSuite: 0x1301, ServerName: tc.serverName}
+		c := CurlCommand(in)
+		if c.Refused != nil {
+			t.Fatalf("%s: refused %+v", tc.host, c.Refused)
+		}
+		got := shellWords(t, c.Command)
+		url := string(got[len(got)-1])
+		if !strings.HasPrefix(url, "https://") || slices.ContainsFunc(got, func(b []byte) bool {
+			return string(b) == "--insecure" || string(b) == "-k"
+		}) {
+			t.Errorf("%s: command %s", tc.host, c.Command)
+		}
+		if slices.Contains(c.Notes, NoteServerName) != tc.noted {
+			t.Errorf("%s with %q: notes %v", tc.host, tc.serverName, c.Notes)
+		}
+		refused, notes := CheckHAR(in)
+		if refused != nil || slices.Contains(notes, NoteServerName) != tc.noted {
+			t.Errorf("%s with %q: HAR notes %v", tc.host, tc.serverName, notes)
+		}
+		var b strings.Builder
+		if _, err := WriteHAR(&b, in); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(b.String(), `"url": "https://`) {
+			t.Errorf("%s: HAR without https: %.300s", tc.host, b.String())
 		}
 	}
 }

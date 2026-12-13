@@ -23,6 +23,7 @@ import (
 	"github.com/Koebes26/skopos/internal/httpx"
 	"github.com/Koebes26/skopos/internal/indexer"
 	"github.com/Koebes26/skopos/internal/store/sqlite"
+	"github.com/Koebes26/skopos/internal/tlsca"
 	"github.com/Koebes26/skopos/internal/ui"
 	"github.com/Koebes26/skopos/web"
 )
@@ -38,9 +39,19 @@ var uiLimits = httpx.Limits{
 	IdleTimeout:       120 * time.Second,
 }
 
+// Listener names a listener of the process.
+type Listener string
+
+// The listeners of Skopos.
+const (
+	CaptureHTTP  Listener = "capture_http"
+	CaptureHTTPS Listener = "capture_https"
+	UI           Listener = "ui"
+)
+
 // Ready is called once per listener after it accepts connections. Tests use
 // it to learn the port of a listener on ":0".
-type Ready func(role config.Role, addr net.Addr)
+type Ready func(l Listener, addr net.Addr)
 
 // listen opens a listener. Tests replace it to make a listener fail while
 // it serves.
@@ -50,11 +61,12 @@ var listen = func(ctx context.Context, addr string) (net.Listener, error) {
 }
 
 type listener struct {
-	role   config.Role
+	name   Listener
+	addr   string
 	server *http.Server
 	ln     net.Listener
 	// wrap, if set, wraps the listener before the server serves on it.
-	wrap func(net.Listener) net.Listener
+	wrap func(net.Listener) (net.Listener, error)
 }
 
 // Run opens the store, then a listener for each role in cfg, and serves until
@@ -126,6 +138,19 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 			return fmt.Errorf("capture: %w", rerr)
 		}
 		copts := captureOptions(cfg)
+		if cfg.Capture.HTTPSAddr != "" {
+			// The CA comes before any listener: a broken CA stops the
+			// process before it accepts a single request.
+			ca, err := tlsca.Load(ctx, cfg.DataDir, time.Now(), logger)
+			if err != nil {
+				return err
+			}
+			iss, err := tlsca.NewIssuer(ca, nil)
+			if err != nil {
+				return fmt.Errorf("tls: %w", err)
+			}
+			copts.TLS = &capture.TLSOptions{GetCertificate: iss.GetCertificate, MinVersion: cfg.Capture.TLSMinVersion}
+		}
 		copts.Written = func(stored, counted bool) {
 			var k events.Kind
 			if stored {
@@ -143,13 +168,22 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 		if cerr != nil {
 			return cerr
 		}
-		capt.HTTP.Addr = cfg.Capture.Addr
 		changed = capt.Changed
 		usage = func(context.Context) (int64, *int64, error) {
 			stored, pending := capt.Usage()
 			return stored, &pending, nil
 		}
-		servers = append(servers, listener{role: config.RoleCapture, server: capt.HTTP, wrap: capt.Listener})
+		// Both listeners share one server, and with it the groups, the
+		// limits and the queue.
+		if cfg.Capture.HTTPAddr != "" {
+			servers = append(servers, listener{
+				name: CaptureHTTP, addr: cfg.Capture.HTTPAddr, server: capt.HTTP,
+				wrap: func(ln net.Listener) (net.Listener, error) { return capt.Listener(ln), nil },
+			})
+		}
+		if cfg.Capture.HTTPSAddr != "" {
+			servers = append(servers, listener{name: CaptureHTTPS, addr: cfg.Capture.HTTPSAddr, server: capt.HTTP, wrap: capt.TLSListener})
+		}
 		writerDone := make(chan struct{})
 		go func() {
 			defer close(writerDone)
@@ -184,11 +218,10 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 			opts.SignIn = auth.NewBasic(cfg.Admin.User, cfg.Admin.Password, throttle, logger).Middleware
 		}
 		s := httpx.NewServer(ui.Handler(opts), uiLimits, logger, string(config.RoleUI))
-		s.Addr = cfg.UI.Addr
 		// Streams never become idle; Shutdown would wait for them until
 		// its deadline.
 		s.RegisterOnShutdown(hub.Close)
-		servers = append(servers, listener{role: config.RoleUI, server: s})
+		servers = append(servers, listener{name: UI, addr: cfg.UI.Addr, server: s})
 	}
 	if len(servers) == 0 {
 		return errors.New("no role to run")
@@ -197,34 +230,37 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 	// Open every listener before serving any, so that a port conflict stops
 	// the process before it accepts a single request.
 	for i := range servers {
-		ln, err := listen(ctx, servers[i].server.Addr)
+		ln, err := listen(ctx, servers[i].addr)
 		if err != nil {
 			closeAll(servers)
-			return fmt.Errorf("%s listener: %w", servers[i].role, err)
-		}
-		if servers[i].wrap != nil {
-			ln = servers[i].wrap(ln)
+			return fmt.Errorf("%s listener: %w", servers[i].name, err)
 		}
 		servers[i].ln = ln
+		if servers[i].wrap != nil {
+			if servers[i].ln, err = servers[i].wrap(ln); err != nil {
+				closeAll(servers)
+				return fmt.Errorf("%s listener: %w", servers[i].name, err)
+			}
+		}
 	}
 
 	errs := make(chan error, len(servers))
 	for _, s := range servers {
 		logger.LogAttrs(ctx, slog.LevelInfo, "listening",
-			slog.String("role", string(s.role)), slog.String("addr", s.ln.Addr().String()))
-		if s.role == config.RoleUI && !cfg.SignInRequired() {
+			slog.String("listener", string(s.name)), slog.String("addr", s.ln.Addr().String()))
+		if s.name == UI && !cfg.SignInRequired() {
 			logger.LogAttrs(ctx, slog.LevelWarn, "sign-in disabled; the web UI is reachable from this machine without a password",
 				slog.String("addr", s.ln.Addr().String()))
 		}
 		go func() {
 			if err := s.server.Serve(s.ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				errs <- fmt.Errorf("%s listener: %w", s.role, err)
+				errs <- fmt.Errorf("%s listener: %w", s.name, err)
 				return
 			}
 			errs <- nil
 		}()
 		if ready != nil {
-			ready(s.role, s.ln.Addr())
+			ready(s.name, s.ln.Addr())
 		}
 	}
 
@@ -274,12 +310,19 @@ func captureOptions(cfg *config.Config) capture.Options {
 
 func shutdown(ctx context.Context, servers []listener) error {
 	var errs []error
+	done := map[*http.Server]bool{}
 	for _, s := range servers {
+		// The listeners of the capture role share a server, which shuts
+		// down once for both.
+		if done[s.server] {
+			continue
+		}
+		done[s.server] = true
 		if err := s.server.Shutdown(ctx); err != nil {
 			// The deadline passed with requests still running. Cut them
 			// off instead of waiting for a client that may never finish.
 			_ = s.server.Close()
-			errs = append(errs, fmt.Errorf("%s listener: shutdown: %w", s.role, err))
+			errs = append(errs, fmt.Errorf("%s listener: shutdown: %w", s.name, err))
 		}
 	}
 	return errors.Join(errs...)

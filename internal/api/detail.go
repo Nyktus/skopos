@@ -27,9 +27,13 @@ func spanOf(start, n int) *span {
 // structure derived from them. The body is served on its own, because it
 // can be large.
 type detailJSON struct {
-	Request   summaryJSON   `json:"request"`
-	Head      []byte        `json:"head"`
-	Trailing  []byte        `json:"trailing"`
+	Request  summaryJSON `json:"request"`
+	Head     []byte      `json:"head"`
+	Trailing []byte      `json:"trailing"`
+	// ALPN holds the application protocols the client offered in its
+	// ClientHello, each Base64, in its order; null without TLS or without
+	// the extension.
+	ALPN      [][]byte      `json:"alpn"`
 	Parsed    parsedJSON    `json:"parsed"`
 	Body      bodyJSON      `json:"body"`
 	Anomalies []anomalyJSON `json:"anomalies"`
@@ -183,6 +187,7 @@ func detailOf(req store.Request) detailJSON {
 		Request:  summaryOf(req.RequestSummary),
 		Head:     nonNil(req.Head),
 		Trailing: nonNil(req.Trailing),
+		ALPN:     req.ALPN,
 		Parsed:   parsedOf(&h),
 	}
 	var chunked *rawhttp.Chunked

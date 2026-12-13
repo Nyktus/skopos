@@ -20,9 +20,12 @@ package export
 
 import (
 	"bytes"
+	"net"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 
@@ -100,6 +103,10 @@ const (
 	NoteHostPlaceholder = "host_placeholder"
 	// NoteParseError: Skopos did not read the request whole.
 	NoteParseError = "parse_error"
+	// NoteServerName: the request came over TLS with a server name (SNI)
+	// other than the host of the URL, or with none; a client sends the
+	// host of the URL.
+	NoteServerName = "server_name"
 )
 
 // Placeholder is the host of a URL when the request names none that can
@@ -145,6 +152,35 @@ func isToken(b []byte) bool {
 // literal, with an optional port. Anything else, such as userinfo, a path or
 // a percent escape, would change what the URL means.
 var hostName = regexp.MustCompile(`^(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?$`)
+
+// scheme returns the scheme of a URL of the request: https for a request
+// that came over TLS.
+func (in *Input) scheme() string {
+	if in.Request.TLS != nil {
+		return "https://"
+	}
+	return "http://"
+}
+
+// serverNameDiffers reports whether a request came over TLS with a server
+// name that a client of a URL with host would not send: none, or another
+// name. Case does not matter in a host name, and a port is not part of the
+// server name.
+func (in *Input) serverNameDiffers(host string) bool {
+	t := in.Request.TLS
+	if t == nil {
+		return false
+	}
+	name := host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		name = h
+	}
+	if ip, err := netip.ParseAddr(strings.Trim(name, "[]")); err == nil {
+		// Clients send no server name for an address.
+		return t.ServerName != nil && string(t.ServerName) != ip.String()
+	}
+	return t.ServerName == nil || !strings.EqualFold(string(t.ServerName), name)
+}
 
 // urlHost returns the host for a URL of the request and whether it is the
 // Host field as received.

@@ -195,6 +195,8 @@ func Run(t *testing.T, f Factory) {
 		{"Drops", testDrops},
 		{"StoredBytes", testStoredBytes},
 		{"TrailingBounds", testTrailingBounds},
+		{"TLS", testTLS},
+		{"TLSBounds", testTLSBounds},
 		{"BatchIsAtomic", testBatchIsAtomic},
 		{"ListRequests", testListRequests},
 		{"ListBoundsValues", testListBoundsValues},
@@ -609,6 +611,10 @@ func requestEqual(t *testing.T, got, want store.Request) {
 		g.ParseError != w.ParseError || g.ResponseStatus != w.ResponseStatus {
 		t.Errorf("summary = %+v\nwant      %+v", g, w)
 	}
+	tlsEqual(t, g.TLS, w.TLS)
+	if !alpnEqual(got.ALPN, want.ALPN) {
+		t.Errorf("alpn = %q, want %q", got.ALPN, want.ALPN)
+	}
 	for name, pair := range map[string][2][]byte{
 		"proto": {g.Proto, w.Proto}, "method": {g.Method, w.Method}, "target": {g.Target, w.Target}, "path": {g.Path, w.Path},
 		"host": {g.Host, w.Host}, "head": {got.Head, want.Head}, "body": {got.Body, want.Body},
@@ -756,6 +762,7 @@ func testDrops(e *env) {
 		{Reason: store.DropMalformed, Count: 2, At: t0},
 		{Reason: store.DropIncomplete, Count: 3, At: t1},
 		{Reason: store.DropStoreError, GroupID: g.ID, Count: 6, At: t1},
+		{Reason: store.DropTLSHandshake, Count: 8, At: t1},
 	}})
 	e.write(store.Batch{Drops: []store.Drop{
 		{Reason: store.DropNoGroup, Count: 3, At: t1},
@@ -774,6 +781,7 @@ func testDrops(e *env) {
 		store.DropMalformed:       {Reason: store.DropMalformed, Count: 2, At: t0},
 		store.DropIncomplete:      {Reason: store.DropIncomplete, Count: 3, At: t1},
 		store.DropStoreError:      {Reason: store.DropStoreError, GroupID: g.ID, Count: 6, At: t1},
+		store.DropTLSHandshake:    {Reason: store.DropTLSHandshake, Count: 8, At: t1},
 	}
 	if len(drops) != len(want) {
 		t.Fatalf("Drops = %+v", drops)
@@ -794,6 +802,7 @@ func testDrops(e *env) {
 		"connection with group":     {Reason: store.DropConnectionLimit, GroupID: g.ID, Count: 1, At: t0},
 		"malformed with group":      {Reason: store.DropMalformed, GroupID: g.ID, Count: 1, At: t0},
 		"incomplete with group":     {Reason: store.DropIncomplete, GroupID: g.ID, Count: 1, At: t0},
+		"handshake with group":      {Reason: store.DropTLSHandshake, GroupID: g.ID, Count: 1, At: t0},
 		"zero count":                {Reason: store.DropNoGroup, At: t0},
 		"negative count":            {Reason: store.DropNoGroup, Count: -1, At: t0},
 		"without time":              {Reason: store.DropNoGroup, Count: 1},
@@ -1104,5 +1113,107 @@ func testTrailingBounds(e *env) {
 	exact.TrailingSize = 1 << 20
 	if ids := e.write(store.Batch{Requests: []store.Request{exact}}); ids[0] == 0 {
 		t.Error("request with the maximum of trailing bytes was not stored")
+	}
+}
+
+func tlsEqual(t *testing.T, got, want *store.TLS) {
+	t.Helper()
+	switch {
+	case got == nil && want == nil:
+	case got == nil || want == nil:
+		t.Errorf("tls = %+v, want %+v", got, want)
+	case got.Version != want.Version || got.CipherSuite != want.CipherSuite ||
+		!bytes.Equal(got.ServerName, want.ServerName) || (got.ServerName == nil) != (want.ServerName == nil):
+		t.Errorf("tls = %+v, want %+v", *got, *want)
+	}
+}
+
+func alpnEqual(a, b [][]byte) bool {
+	if (a == nil) != (b == nil) || len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !bytes.Equal(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func testTLS(e *env) {
+	t := e.t
+	g := e.create("/a")
+	w := e.start(g.ID)
+
+	full := Req(w, e.clock.Now(), 1)
+	// Hostile bytes in the server name and the protocols stay bytes, and
+	// a protocol of 255 bytes keeps its length.
+	full.TLS = &store.TLS{Version: 0x0301, CipherSuite: 0x000a, ServerName: []byte("ex\x00\xffample\x1b[31m")}
+	full.ALPN = [][]byte{[]byte("h2"), {0x00, 0xff}, bytes.Repeat([]byte("p"), 255), []byte("http/1.1")}
+	noSNI := Req(w, e.clock.Now(), 2)
+	noSNI.TLS = &store.TLS{Version: 0x0304, CipherSuite: 0x1301}
+	plain := Req(w, e.clock.Now(), 3)
+	ids := e.write(store.Batch{Requests: []store.Request{full, noSNI, plain}})
+
+	for i, want := range []store.Request{full, noSNI, plain} {
+		got, err := e.s.Request(e.ctx(), ids[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		want.ID = ids[i]
+		requestEqual(t, got, want)
+	}
+
+	list := e.list(store.RequestFilter{Limit: 10})
+	if len(list) != 3 {
+		t.Fatalf("list = %+v", list)
+	}
+	tlsEqual(t, list[2].TLS, full.TLS)
+	tlsEqual(t, list[1].TLS, noSNI.TLS)
+	tlsEqual(t, list[0].TLS, nil)
+
+	want := int64(len(full.Head)+len(noSNI.Head)+len(plain.Head)) + full.TLSBytes()
+	if n := e.storedBytes(); n != want {
+		t.Errorf("stored bytes = %d, want %d with the server name and protocols", n, want)
+	}
+
+	// A long server name is cut in lists like the other values.
+	long := Req(w, e.clock.Now(), 4)
+	long.TLS = &store.TLS{Version: 0x0303, CipherSuite: 0xc02b, ServerName: bytes.Repeat([]byte("s"), store.MaxListValueBytes+1)}
+	e.write(store.Batch{Requests: []store.Request{long}})
+	top := e.list(store.RequestFilter{Limit: 1})[0]
+	if !top.Shortened || top.TLS == nil || len(top.TLS.ServerName) != store.MaxListValueBytes {
+		t.Errorf("long server name in a list: shortened %v, tls %+v", top.Shortened, top.TLS)
+	}
+}
+
+func testTLSBounds(e *env) {
+	t := e.t
+	g := e.create("/a")
+	w := e.start(g.ID)
+	bad := map[string]func(*store.Request){
+		"protocols without TLS": func(r *store.Request) { r.ALPN = [][]byte{[]byte("h2")} },
+		"empty server name":     func(r *store.Request) { r.TLS = &store.TLS{Version: 0x0303, ServerName: []byte{}} },
+		"empty protocol list":   func(r *store.Request) { r.TLS, r.ALPN = &store.TLS{Version: 0x0303}, [][]byte{} },
+		"empty protocol":        func(r *store.Request) { r.TLS, r.ALPN = &store.TLS{Version: 0x0303}, [][]byte{{}} },
+		"protocol of 256 bytes": func(r *store.Request) {
+			r.TLS, r.ALPN = &store.TLS{Version: 0x0303}, [][]byte{bytes.Repeat([]byte("p"), 256)}
+		},
+		"more than the ClientHello holds": func(r *store.Request) {
+			r.TLS = &store.TLS{Version: 0x0303, ServerName: bytes.Repeat([]byte("s"), store.MaxTLSBytes-1)}
+			r.ALPN = [][]byte{[]byte("h2")}
+		},
+	}
+	for name, mutate := range bad {
+		r := Req(w, e.clock.Now(), 1)
+		mutate(&r)
+		_, err := e.s.WriteBatch(e.ctx(), store.Batch{Requests: []store.Request{r}})
+		wantErr(t, err, store.ErrInvalid, name)
+	}
+	exact := Req(w, e.clock.Now(), 2)
+	exact.TLS = &store.TLS{Version: 0x0303, ServerName: bytes.Repeat([]byte("s"), store.MaxTLSBytes-3)}
+	exact.ALPN = [][]byte{[]byte("h2")}
+	if ids := e.write(store.Batch{Requests: []store.Request{exact}}); ids[0] == 0 {
+		t.Error("request with the maximum of TLS bytes was not stored")
 	}
 }

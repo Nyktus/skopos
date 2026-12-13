@@ -82,11 +82,23 @@ export interface RequestSummary {
   trailingSize: number;
   parseError: string;
   responseStatus: number;
+  // The TLS connection the request arrived on; null for plain HTTP.
+  tls: TLSInfo | null;
   // The analysis has run: findings and anomalies hold its codes, and the
   // search and the filters by code can find the request.
   analyzed: boolean;
   findings: string[];
   anomalies: string[];
+}
+
+// The TLS connection of a request. The names come from the server; the
+// server name is bytes as the client sent them, null if it sent none.
+export interface TLSInfo {
+  version: number;
+  versionName: string;
+  cipherSuite: number;
+  cipherSuiteName: string;
+  serverName: Uint8Array | null;
 }
 
 export interface RequestPage {
@@ -173,6 +185,9 @@ export interface CapturedRequest {
   request: RequestSummary;
   head: Uint8Array;
   trailing: Uint8Array;
+  // The application protocols the client offered (ALPN), in its order;
+  // null without TLS or without the extension.
+  alpn: Uint8Array[] | null;
   parsed: {
     complete: boolean;
     end: number;
@@ -410,9 +425,21 @@ function readSummary(v: unknown): RequestSummary {
     trailingSize: int(o.trailing_size),
     parseError: str(o.parse_error),
     responseStatus: int(o.response_status),
+    tls: nullable(o.tls, readTLS),
     analyzed: bool(o.analyzed),
     findings: list(o.findings, str),
     anomalies: list(o.anomalies, str),
+  };
+}
+
+function readTLS(v: unknown): TLSInfo {
+  const o = obj(v);
+  return {
+    version: int(o.version),
+    versionName: str(o.version_name),
+    cipherSuite: int(o.cipher_suite),
+    cipherSuiteName: str(o.cipher_suite_name),
+    serverName: nullable(o.server_name, bytesOf),
   };
 }
 
@@ -450,6 +477,7 @@ function readCaptured(v: unknown): CapturedRequest {
     request: readSummary(o.request),
     head: bytesOf(o.head),
     trailing: bytesOf(o.trailing),
+    alpn: nullable(o.alpn, (a) => list(a, bytesOf)),
     parsed: {
       complete: bool(p.complete),
       end: int(p.end),

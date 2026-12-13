@@ -159,13 +159,13 @@ func (d *Decision) Release() {
 }
 
 // Route decides about a request from its target and Host header as they
-// arrived. The first group in the order that matches takes the request,
+// arrived on a listener of scheme. The first group in the order that matches takes the request,
 // whether it runs or not: a stopped group does not pass the request on.
 // A request to a group that reached its limit counts as limit_reached, both
 // while its window is still open here and after the store closed it, so
 // that the reason does not depend on when the store wrote the batch.
-func (r *Router) Route(target, hostHeader []byte) Decision {
-	path, host := ParseTarget(target, hostHeader)
+func (r *Router) Route(target, hostHeader []byte, scheme Scheme) Decision {
+	path, host := ParseTarget(target, hostHeader, scheme)
 	d := Decision{Path: path, Drop: store.DropNoGroup}
 	// One snapshot for the whole decision, even if a reload replaces it
 	// meanwhile.

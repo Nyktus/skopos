@@ -5,6 +5,8 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json/v2"
 	"errors"
 	"io"
@@ -23,6 +25,7 @@ import (
 	"github.com/Koebes26/skopos/internal/config"
 	"github.com/Koebes26/skopos/internal/store"
 	"github.com/Koebes26/skopos/internal/store/sqlite"
+	"github.com/Koebes26/skopos/internal/tlsca"
 	"github.com/Koebes26/skopos/web"
 )
 
@@ -34,7 +37,9 @@ func testConfig(t *testing.T, env ...string) *config.Config {
 	}
 	// The configuration refuses port 0, which no operator needs; tests
 	// need it to get free ports.
-	cfg.Capture.Addr = "127.0.0.1:0"
+	cfg.Capture.HTTPAddr = "127.0.0.1:0"
+	// Most tests need no HTTPS listener, which would make a CA.
+	cfg.Capture.HTTPSAddr = ""
 	cfg.UI.Addr = "127.0.0.1:0"
 	cfg.DataDir = t.TempDir()
 	return cfg
@@ -42,15 +47,15 @@ func testConfig(t *testing.T, env ...string) *config.Config {
 
 type started struct {
 	mu    sync.Mutex
-	addrs map[config.Role]string
+	addrs map[Listener]string
 	all   chan struct{}
 	want  int
 }
 
-func (s *started) ready(role config.Role, addr net.Addr) {
+func (s *started) ready(l Listener, addr net.Addr) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.addrs[role] = addr.String()
+	s.addrs[l] = addr.String()
 	if len(s.addrs) == s.want {
 		close(s.all)
 	}
@@ -58,10 +63,21 @@ func (s *started) ready(role config.Role, addr net.Addr) {
 
 // runApp starts Run and returns the listener addresses and a function that
 // stops it and returns its error.
-func runApp(t *testing.T, cfg *config.Config) (map[config.Role]string, func() error) {
+func runApp(t *testing.T, cfg *config.Config) (map[Listener]string, func() error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
-	s := &started{addrs: map[config.Role]string{}, all: make(chan struct{}), want: len(cfg.Roles)}
+	want := 0
+	if cfg.Has(config.RoleUI) {
+		want++
+	}
+	if cfg.Has(config.RoleCapture) {
+		for _, a := range []string{cfg.Capture.HTTPAddr, cfg.Capture.HTTPSAddr} {
+			if a != "" {
+				want++
+			}
+		}
+	}
+	s := &started{addrs: map[Listener]string{}, all: make(chan struct{}), want: want}
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, cfg, slog.New(slog.DiscardHandler), s.ready) }()
 	select {
@@ -112,7 +128,7 @@ func TestRunServesTheEmbeddedWebUI(t *testing.T) {
 	addrs, stop := runApp(t, testConfig(t))
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addrs[config.RoleUI]+"/groups", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addrs[UI]+"/groups", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,15 +158,15 @@ func TestRunServesBothRolesAndStops(t *testing.T) {
 	cfg := testConfig(t, config.EnvAdminPassword+"="+password)
 	addrs, stop := runApp(t, cfg)
 
-	if status, _ := get(t, "http://"+addrs[config.RoleCapture]+"/api/health", "", ""); status != http.StatusNotFound {
+	if status, _ := get(t, "http://"+addrs[CaptureHTTP]+"/api/health", "", ""); status != http.StatusNotFound {
 		t.Errorf("capture listener served the UI health check: %d", status)
 	}
-	if status, h := get(t, "http://"+addrs[config.RoleCapture]+"/", "admin", password); status != http.StatusNotFound ||
+	if status, h := get(t, "http://"+addrs[CaptureHTTP]+"/", "admin", password); status != http.StatusNotFound ||
 		h.Get("WWW-Authenticate") != "" {
 		t.Errorf("capture listener: status %d, challenge %q", status, h.Get("WWW-Authenticate"))
 	}
 
-	ui := "http://" + addrs[config.RoleUI]
+	ui := "http://" + addrs[UI]
 	if status, _ := get(t, ui+"/api/health", "", ""); status != http.StatusOK {
 		t.Errorf("health: %d", status)
 	}
@@ -178,7 +194,7 @@ func TestRunServesBothRolesAndStops(t *testing.T) {
 func TestRunSingleRole(t *testing.T) {
 	cfg := testConfig(t, config.EnvRoles+"=capture")
 	addrs, stop := runApp(t, cfg)
-	if len(addrs) != 1 || addrs[config.RoleCapture] == "" {
+	if len(addrs) != 1 || addrs[CaptureHTTP] == "" {
 		t.Fatalf("listeners = %v", addrs)
 	}
 	if err := stop(); err != nil {
@@ -211,7 +227,7 @@ func TestRunReportsEveryFailedListener(t *testing.T) {
 	if ctx.Err() != nil {
 		t.Fatal("Run waited for the context instead of returning on the failure")
 	}
-	for _, want := range []string{"capture listener: accept failed", "ui listener: accept failed"} {
+	for _, want := range []string{"capture_http listener: accept failed", "ui listener: accept failed"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("Run = %v, want it to contain %q", err, want)
 		}
@@ -231,7 +247,7 @@ func TestRunFailsOnPortConflict(t *testing.T) {
 	ready := false
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	err = Run(ctx, cfg, slog.New(slog.DiscardHandler), func(config.Role, net.Addr) { ready = true })
+	err = Run(ctx, cfg, slog.New(slog.DiscardHandler), func(Listener, net.Addr) { ready = true })
 	if err == nil || !strings.Contains(err.Error(), "ui listener") {
 		t.Fatalf("Run = %v, want a ui listener error", err)
 	}
@@ -250,7 +266,7 @@ func TestRunFailsWithoutStore(t *testing.T) {
 	ready := false
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	err := Run(ctx, cfg, slog.New(slog.DiscardHandler), func(config.Role, net.Addr) { ready = true })
+	err := Run(ctx, cfg, slog.New(slog.DiscardHandler), func(Listener, net.Addr) { ready = true })
 	if err == nil || !strings.Contains(err.Error(), "store") {
 		t.Fatalf("Run = %v, want a store error", err)
 	}
@@ -283,7 +299,7 @@ func TestRunRecordsAndFlushesOnShutdown(t *testing.T) {
 	}
 
 	addrs, stop := runApp(t, cfg)
-	capture := "http://" + addrs[config.RoleCapture]
+	capture := "http://" + addrs[CaptureHTTP]
 	if status, _ := get(t, capture+"/hook/x", "", ""); status != http.StatusAccepted {
 		t.Errorf("recorded request: %d", status)
 	}
@@ -365,7 +381,7 @@ func apiCall(t *testing.T, method, url, body string, v any) int {
 func TestRunAPIChangesCapture(t *testing.T) {
 	cfg := testConfig(t, config.EnvAdminPassword+"="+apiPassword)
 	addrs, stop := runApp(t, cfg)
-	ui, capture := "http://"+addrs[config.RoleUI], "http://"+addrs[config.RoleCapture]
+	ui, capture := "http://"+addrs[UI], "http://"+addrs[CaptureHTTP]
 
 	var created struct {
 		Group struct {
@@ -468,7 +484,7 @@ func TestRunAPIChangesCapture(t *testing.T) {
 func TestRunStreamsChanges(t *testing.T) {
 	cfg := testConfig(t, config.EnvAdminPassword+"="+apiPassword)
 	addrs, stop := runApp(t, cfg)
-	ui, capture := "http://"+addrs[config.RoleUI], "http://"+addrs[config.RoleCapture]
+	ui, capture := "http://"+addrs[UI], "http://"+addrs[CaptureHTTP]
 
 	// The capture listener answers the path of the stream like any other
 	// path that nothing records.
@@ -568,5 +584,96 @@ func TestRunStreamsChanges(t *testing.T) {
 	// Without ending the stream, the shutdown would wait for its deadline.
 	if d := time.Since(start); d > cfg.ShutdownTimeout/2 {
 		t.Errorf("stop with an open stream took %v", d)
+	}
+}
+
+func TestRunServesHTTPS(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Capture.HTTPSAddr = "127.0.0.1:0"
+	st, err := sqlite.Open(t.Context(), sqlite.Options{Dir: cfg.DataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := st.CreateGroup(t.Context(), store.GroupSpec{
+		PathPrefix: "/", Host: "api.example", Limit: 5,
+		Response: store.Response{Responder: store.ResponderStatic, Status: http.StatusAccepted},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.StartGroup(t.Context(), g.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	addrs, stop := runApp(t, cfg)
+	if addrs[CaptureHTTP] == "" || addrs[CaptureHTTPS] == "" {
+		t.Fatalf("listeners = %v", addrs)
+	}
+	// The CA is in the data directory, and a client that trusts it
+	// verifies the leaf for the host it asked for.
+	pemBytes, err := os.ReadFile(filepath.Join(cfg.DataDir, tlsca.CertFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{tlsca.CertFile, tlsca.KeyFile} {
+		if fi, err := os.Stat(filepath.Join(cfg.DataDir, name)); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %v, %v", name, fi, err)
+		}
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pemBytes) {
+		t.Fatal("no certificate in the CA file")
+	}
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "api.example", MinVersion: tls.VersionTLS12},
+	}}
+	_, port, _ := net.SplitHostPort(addrs[CaptureHTTPS])
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://127.0.0.1:"+port+"/x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "api.example"
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Errorf("HTTPS request: %d", resp.StatusCode)
+	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err = sqlite.Open(t.Context(), sqlite.Options{Dir: cfg.DataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close() //nolint:errcheck // test cleanup
+	list, err := st.Requests(t.Context(), store.RequestFilter{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].TLS == nil || string(list[0].TLS.ServerName) != "api.example" {
+		t.Errorf("stored %+v", list)
+	}
+}
+
+func TestRunRefusesBrokenCA(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Capture.HTTPSAddr = "127.0.0.1:0"
+	if err := os.WriteFile(filepath.Join(cfg.DataDir, tlsca.KeyFile), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ready := false
+	err := Run(t.Context(), cfg, slog.New(slog.DiscardHandler), func(Listener, net.Addr) { ready = true })
+	if err == nil || !strings.Contains(err.Error(), tlsca.CertFile) {
+		t.Fatalf("Run = %v, want an error about the CA", err)
+	}
+	if ready {
+		t.Error("a listener served although the CA was broken")
 	}
 }

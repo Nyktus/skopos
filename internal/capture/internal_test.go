@@ -572,12 +572,12 @@ func TestRequestOwnsItsBytes(t *testing.T) {
 			}
 			feed(t, c, peer, []byte(head), 64)
 			parsed := rawhttp.ParseHead(c.head())
-			path, _ := group.ParseTarget(parsed.Target, nil)
+			path, _ := group.ParseTarget(parsed.Target, nil, group.HTTP)
 			d := group.Decision{Path: path, Group: 1, Window: 2, Responder: staticOK(t)}
 			c.startBody(parsed.End, f, bound)
 			feed(t, c, peer, []byte(body+"tail"), 2)
 			rec := c.finish()
-			req := newRequest(rec, &d, "")
+			req := newRequest(rec, &d, "", group.HTTP)
 
 			want := []string{"POST", "/a%2Fb?x=1", "HTTP/1.1", "h.example", "/a/b", head, body, "tail"}
 			got := func() []string {

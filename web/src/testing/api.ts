@@ -120,6 +120,7 @@ export function apiSummary(over: Record<string, unknown> = {}) {
     trailing_size: 0,
     parse_error: '',
     response_status: 200,
+    tls: null,
     analyzed: true,
     findings: [],
     anomalies: [],
@@ -130,7 +131,7 @@ export function apiSummary(over: Record<string, unknown> = {}) {
 // The detail of a captured request with the given head, as the API writes
 // it. The request line is found the way the server finds it; fields are
 // left out, because the views take lines from the head itself.
-export function apiDetail(head: string | Uint8Array, over: { request?: Record<string, unknown>; anomalies?: unknown[]; findings?: unknown[]; findingsDropped?: number; body?: Record<string, unknown>; trailing?: Uint8Array; export?: Record<string, unknown> } = {}) {
+export function apiDetail(head: string | Uint8Array, over: { request?: Record<string, unknown>; anomalies?: unknown[]; findings?: unknown[]; findingsDropped?: number; body?: Record<string, unknown>; trailing?: Uint8Array; alpn?: Uint8Array[] | null; export?: Record<string, unknown> } = {}) {
   const h = bytesOf(head);
   let lineEnd = h.indexOf(0x0a);
   if (lineEnd < 0) lineEnd = h.length;
@@ -149,6 +150,7 @@ export function apiDetail(head: string | Uint8Array, over: { request?: Record<st
     request: apiSummary({ head_size: h.length, ...over.request }),
     head: b64(h),
     trailing: b64(over.trailing ?? new Uint8Array()),
+    alpn: over.alpn ? over.alpn.map(b64) : null,
     parsed: {
       complete: complete > 0,
       end: complete,

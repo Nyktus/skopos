@@ -210,6 +210,40 @@ function onTabKey(event: KeyboardEvent, i: number) {
             {{ request.peer }}
           </dd>
         </div>
+        <div v-if="request.tls">
+          <dt>TLS</dt><dd class="mono">
+            {{ request.tls.version }} · {{ request.tls.cipher }}
+          </dd>
+        </div>
+        <div v-if="request.tls">
+          <dt>Server name</dt><dd class="mono">
+            <ByteText
+              v-if="request.tls.serverName"
+              :bytes="request.tls.serverName"
+              :max-chars="160"
+            />
+            <template v-else>
+              none sent
+            </template>
+          </dd>
+        </div>
+        <div v-if="request.tls">
+          <dt>ALPN offered</dt><dd class="mono">
+            <template v-if="request.tls.alpn">
+              <span
+                v-for="(p, i) in request.tls.alpn"
+                :key="i"
+                class="detail__alpn"
+              ><ByteText
+                :bytes="p"
+                :max-chars="40"
+              /></span>
+            </template>
+            <template v-else>
+              none
+            </template>
+          </dd>
+        </div>
         <div v-if="request.decodedPath">
           <dt>Path, decoded</dt><dd class="mono">
             <ByteText
@@ -564,6 +598,10 @@ function onTabKey(event: KeyboardEvent, i: number) {
   gap: var(--space-1) var(--space-5);
   font-size: var(--size-small);
   color: var(--ink-2);
+}
+
+.detail__alpn + .detail__alpn::before {
+  content: ", ";
 }
 
 .detail__meta > div {

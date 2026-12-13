@@ -28,6 +28,7 @@ function summary(over: Partial<RequestSummary> = {}): RequestSummary {
     trailingSize: 0,
     parseError: '',
     responseStatus: 200,
+    tls: null,
     analyzed: true,
     findings: [],
     anomalies: [],
@@ -40,6 +41,7 @@ function captured(head: Uint8Array, over: Partial<CapturedRequest> = {}, sum: Pa
     request: summary({ headSize: head.length, ...sum }),
     head,
     trailing: new Uint8Array(),
+    alpn: null,
     parsed: {
       complete: true,
       end: head.length,

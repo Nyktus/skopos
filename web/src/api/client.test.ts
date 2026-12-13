@@ -244,6 +244,28 @@ describe('Base64', () => {
     expect((await failure(getRequest(2 ** 53))).kind).toBe('invalid');
   });
 
+  it('reads the TLS connection, its server name and protocols as bytes, and null for plain HTTP', async () => {
+    const enc = new TextEncoder();
+    fakeApi(() =>
+      json(200, apiDetail('GET / HTTP/1.1\r\n\r\n', {
+        request: { tls: { version: 769, version_name: 'TLS 1.0', cipher_suite: 10, cipher_suite_name: 'TLS_RSA_WITH_3DES_EDE_CBC_SHA', server_name: btoa('<b>x</b>') } },
+        alpn: [enc.encode('h2'), new Uint8Array([0, 0xff])],
+      })),
+    );
+    const c = await getRequest(4);
+    expect(c.request.tls).toMatchObject({ version: 769, versionName: 'TLS 1.0', cipherSuite: 10, cipherSuiteName: 'TLS_RSA_WITH_3DES_EDE_CBC_SHA' });
+    expect(new TextDecoder().decode(c.request.tls?.serverName ?? new Uint8Array())).toBe('<b>x</b>');
+    expect(c.alpn?.map((p) => Array.from(p))).toEqual([[0x68, 0x32], [0, 0xff]]);
+
+    fakeApi(() => json(200, apiDetail('GET / HTTP/1.1\r\n\r\n')));
+    const plain = await getRequest(4);
+    expect(plain.request.tls).toBeNull();
+    expect(plain.alpn).toBeNull();
+
+    fakeApi(() => json(200, apiDetail('GET / HTTP/1.1\r\n\r\n', { request: { tls: { version: 'TLS 1.3' } } })));
+    expect((await failure(getRequest(4))).kind).toBe('invalid');
+  });
+
   it('reads the exports, the command as bytes, and refuses a refusal of another shape', async () => {
     const command = "curl -X 'GET' --url 'http://a/'";
     fakeApi(() =>

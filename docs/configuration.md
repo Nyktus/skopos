@@ -12,8 +12,9 @@ Skopos reads its configuration from environment variables only. It checks all of
 | Variable | Default | Meaning |
 |---|---|---|
 | `SKOPOS_ROLES` | `capture,ui` | Roles this process runs: `capture`, `ui` or both, separated by a comma. |
-| `SKOPOS_CAPTURE_ADDR` | `:8080` | Listen address of the capture listener. |
-| `SKOPOS_UI_ADDR` | `127.0.0.1:9090` | Listen address of the web UI. Must differ from the capture address. The container image sets `:9090`. |
+| `SKOPOS_CAPTURE_HTTPS_ADDR` | `:8443` | Listen address of the HTTPS capture listener, or `off`. See [TLS of the capture role](#tls-of-the-capture-role). |
+| `SKOPOS_CAPTURE_HTTP_ADDR` | `off` | Listen address of the HTTP capture listener, such as `:8080`, or `off`. The capture role needs at least one of the two. |
+| `SKOPOS_UI_ADDR` | `127.0.0.1:9090` | Listen address of the web UI. Must differ from the capture addresses. The container image sets `:9090`. |
 | `SKOPOS_UI_HOSTS` | `localhost,127.0.0.1,::1` | Host names the web UI answers to, without a port, separated by a comma. Requests with any other `Host` header get `403`, which protects a UI on loopback against DNS rebinding. Add the name under which analysts reach the UI. |
 | `SKOPOS_SHUTDOWN_TIMEOUT` | `10s` | How long running requests may take to finish after `SIGTERM` or `SIGINT`, together with writing the captured requests that still wait for the store. |
 
@@ -31,6 +32,21 @@ Failed sign-in attempts are throttled per client address (per `/64` network for 
 
 Basic authentication sends the credentials with every request. Outside loopback, serve the UI over TLS, for example through a TLS-terminating reverse proxy. Signing out works only by closing the browser.
 
+## TLS of the capture role
+
+The HTTPS capture listener terminates TLS itself, with a certificate authority (CA) of its own, and records each request after decryption together with its TLS details: version, cipher suite, server name (SNI) and the application protocols (ALPN) the client offered.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SKOPOS_CAPTURE_TLS_MIN_VERSION` | `1.2` | Oldest version of TLS accepted: `1.0`, `1.1`, `1.2` or `1.3`. Lower it to record what old clients send. |
+
+- At its first start with the HTTPS listener, Skopos creates the CA in the data directory: `capture-ca.pem` (the certificate) and `capture-ca-key.pem` (its private key), both with mode `0600`. The start log names the SHA-256 fingerprint of the certificate. The CA is valid for ten years. If one of the files is missing, does not match the other or has expired, Skopos does not start; remove both files to create a new CA, which clients must then be told to trust again.
+- For every host a client asks for, Skopos makes a certificate signed by the CA, valid for seven days, in memory only: the name the client sent (SNI) if it is a valid DNS name or IP address, otherwise the address the client connected to. Clients that support ECDSA get an ECDSA certificate, others an RSA certificate.
+- To make a client trust the capture listener, give it `capture-ca.pem`, for example with `curl --cacert capture-ca.pem`. Copy it out of the data directory; Skopos does not offer it for download. Trust it in test clients only, never in the trust store of a system or browser that is used for anything else: whoever gets hold of the private key can impersonate any host to such a client.
+- Every cipher suite that Go implements is accepted, the insecure ones included (RSA key exchange, 3DES, RC4), so that an old client gets as far as its request. Go chooses the best suite a client offers, so a client that offers a secure one gets it. Nothing is negotiated by ALPN: the listener speaks HTTP/1.1, and a client that offers only `h2` is not turned away.
+- A connection that sent bytes but whose handshake failed or timed out (no common version or cipher suite, plain HTTP on the HTTPS port) is counted as `tls_handshake`. The handshake has `SKOPOS_CAPTURE_READ_HEADER_TIMEOUT` to finish.
+- A host loses the default port of the listener its request arrived on: `:443` on HTTPS, `:80` on HTTP. The host of a group is stored without either, so a group on `example.com` catches the host on both listeners.
+
 ## Limits of the capture listener
 
 The capture listener answers one request per connection and closes it (`Connection: close`). Bytes that arrive after the request and before the answer, such as a pipelined or smuggled second request, are stored with it as trailing bytes (at most 4 KiB).
@@ -40,7 +56,7 @@ The capture listener answers one request per connection and closes it (`Connecti
 | `SKOPOS_CAPTURE_MAX_HEADER_BYTES` | `65536` | 1024 to 1048576 | Size of the request line and headers. Larger requests get `431`. |
 | `SKOPOS_CAPTURE_MAX_BODY_BYTES` | `1048576` | 0 to 67108864 | Bytes of a body that are stored. |
 | `SKOPOS_CAPTURE_MAX_READ_BYTES` | `16777216` | 0 to 1073741824 | Bytes of a body that are read to learn its size; beyond the stored part they are discarded. A larger body is stored with its size as a lower bound, and the connection is closed after the answer. Not smaller than `SKOPOS_CAPTURE_MAX_BODY_BYTES`. |
-| `SKOPOS_CAPTURE_MAX_CONNECTIONS` | `256` | 1 to 65535 | Connections served at a time. A connection beyond that is closed at once and counted. |
+| `SKOPOS_CAPTURE_MAX_CONNECTIONS` | `256` | 1 to 65535 | Connections served at a time, over both capture listeners together. A connection beyond that is closed at once and counted. |
 | `SKOPOS_CAPTURE_READ_HEADER_TIMEOUT` | `10s` | | Time to read the request line and headers. Not longer than the read timeout. |
 | `SKOPOS_CAPTURE_READ_TIMEOUT` | `30s` | | Time to read the whole request. |
 | `SKOPOS_CAPTURE_WRITE_TIMEOUT` | `30s` | | Time to write the response. |
@@ -52,10 +68,10 @@ Captured requests go to the store through a queue, so that an answer never waits
 | Variable | Default | Range | Meaning |
 |---|---|---|---|
 | `SKOPOS_QUEUE_SIZE` | `1000` | 1 to 1000000 | Requests that wait for the store. |
-| `SKOPOS_QUEUE_MAX_BYTES` | `67108864` | 1048576 to 4294967296 | Bytes of requests that wait for the store. Must hold at least one request of the largest size: header limit plus 4 KiB, body limit and 4 KiB of trailing bytes. |
-| `SKOPOS_MAX_STORAGE_BYTES` | `1073741824` | 1048576 to 1099511627776 | Captured bytes the store keeps: heads, stored bodies and trailing bytes. The database file is larger, by its own structure, its write-ahead log and the index of the search, which can reach several times the text it indexes (see below). When the limit is reached, new requests are counted as `storage_full`; groups keep running, and nothing is deleted on its own. Delete groups to make room. |
+| `SKOPOS_QUEUE_MAX_BYTES` | `67108864` | 1048576 to 4294967296 | Bytes of requests that wait for the store. Must hold at least one request of the largest size: header limit plus 4 KiB, body limit, 4 KiB of trailing bytes and, with the HTTPS listener, 64 KiB for the server name and protocols of the ClientHello. |
+| `SKOPOS_MAX_STORAGE_BYTES` | `1073741824` | 1048576 to 1099511627776 | Captured bytes the store keeps: heads, stored bodies, trailing bytes and the server names and protocols of ClientHellos. The database file is larger, by its own structure, its write-ahead log and the index of the search, which can reach several times the text it indexes (see below). When the limit is reached, new requests are counted as `storage_full`; groups keep running, and nothing is deleted on its own. Delete groups to make room. |
 
-A request is admitted when its largest possible size fits: its head, its body up to the stored limit (or its `Content-Length`, if smaller) and 4 KiB of trailing bytes. Once admitted, it counts with its real size.
+A request is admitted when its largest possible size fits: its head, its body up to the stored limit (or its `Content-Length`, if smaller), 4 KiB of trailing bytes and its server name and protocols. Once admitted, it counts with its real size.
 
 The search indexes the text of every head and of the first 64 KiB of every body (and of its decoded chunks). Its index does not count towards `SKOPOS_MAX_STORAGE_BYTES`. Text in requests makes an index of about one to two times its size; random printable characters, the worst case a sender can choose, make about seven times. Plan the disk of the data directory for up to eight times `SKOPOS_MAX_STORAGE_BYTES` when hostile senders can fill the store.
 
@@ -69,7 +85,7 @@ The search indexes the text of every head and of the first 64 KiB of every body 
 
 ### Data directory
 
-Skopos keeps its database in `skopos.db` in the data directory, next to the files `skopos.db-wal` and `skopos.db-shm` of SQLite's write-ahead log. All three are created with mode `0600`. An existing directory or database file that other users can access, including a write-ahead log left from a copy, is left as it is and reported with a warning at start, because the directory may be a mount point that Skopos does not own.
+Skopos keeps its database in `skopos.db` in the data directory, next to the files `skopos.db-wal` and `skopos.db-shm` of SQLite's write-ahead log, and, with the HTTPS capture listener, the CA in `capture-ca.pem` and `capture-ca-key.pem`. All of them are created with mode `0600`. An existing directory or file that other users can access, including a write-ahead log left from a copy, is left as it is and reported with a warning at start, because the directory may be a mount point that Skopos does not own.
 
 At start, Skopos brings the schema of the database up to date in one transaction. It refuses to start if the database was created by a build with a different schema, or by a newer build.
 

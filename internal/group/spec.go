@@ -96,7 +96,9 @@ func NormalizePrefix(p string) (string, error) {
 }
 
 // NormalizeHost checks the host of a group and returns it in lower case
-// without the default port 80. An empty host stands for any host. A
+// without a default port, 80 or 443: a group names a host, and catches it
+// on both listeners, where a request loses the default port of its own
+// scheme. An empty host stands for any host. A
 // trailing dot stays: "example.com." is a different Host header, and a
 // group without a host catches it. Only ASCII letters are lowered, because
 // Unicode case folding would turn characters such as the Kelvin sign into
@@ -139,7 +141,7 @@ func NormalizeHost(h string) (string, error) {
 		if !strings.HasPrefix(port, ":") || err != nil || n == 0 || port[1] == '0' {
 			return "", invalid("port must be a number from 1 to 65535")
 		}
-		if n == 80 {
+		if n == 80 || n == 443 {
 			port = ""
 		}
 	}

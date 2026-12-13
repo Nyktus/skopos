@@ -68,6 +68,18 @@ CREATE TABLE requests (
     trailing_size   INTEGER NOT NULL DEFAULT 0 CHECK (trailing_size >= 0),
     parse_error     TEXT    CHECK (length(parse_error) BETWEEN 1 AND 64),
     response_status INTEGER CHECK (response_status BETWEEN 100 AND 599),
+    -- The TLS connection, NULL without TLS: the code points of the version
+    -- and cipher suite crypto/tls negotiated, the server name (SNI) as
+    -- received, NULL without one, and the application protocols the client
+    -- offered (ALPN), each with the byte of its length as in the
+    -- ClientHello, NULL without the extension.
+    tls_version     INTEGER CHECK (tls_version BETWEEN 0 AND 65535),
+    tls_cipher      INTEGER CHECK (tls_cipher BETWEEN 0 AND 65535),
+    tls_server_name BLOB    CHECK (length(tls_server_name) >= 1),
+    tls_alpn        BLOB    CHECK (length(tls_alpn) >= 2),
+    CHECK ((tls_version IS NULL) = (tls_cipher IS NULL)),
+    CHECK (tls_version IS NOT NULL OR (tls_server_name IS NULL AND tls_alpn IS NULL)),
+    CHECK (coalesce(length(tls_server_name), 0) + coalesce(length(tls_alpn), 0) <= 65536),
     -- The window must belong to the group.
     FOREIGN KEY (window_id, group_id) REFERENCES capture_windows (id, group_id) ON DELETE CASCADE
 ) STRICT;
@@ -120,13 +132,14 @@ END;
 -- Requests that were not recorded, by reason and group.
 CREATE TABLE drop_counters (
     reason   TEXT    NOT NULL CHECK (reason IN ('queue_full', 'storage_full', 'group_stopped', 'limit_reached', 'no_group',
-                                                'connection_limit', 'malformed', 'incomplete', 'store_error')),
+                                                'connection_limit', 'malformed', 'incomplete', 'store_error',
+                                                'tls_handshake')),
     group_id INTEGER REFERENCES groups (id) ON DELETE CASCADE,
     count    INTEGER NOT NULL CHECK (count > 0),
     last_at  INTEGER NOT NULL,
     CHECK (reason NOT IN ('group_stopped', 'limit_reached', 'store_error') OR group_id IS NOT NULL),
     -- These arise before a request is matched to a group, or for none.
-    CHECK (reason NOT IN ('no_group', 'connection_limit', 'malformed', 'incomplete') OR group_id IS NULL)
+    CHECK (reason NOT IN ('no_group', 'connection_limit', 'malformed', 'incomplete', 'tls_handshake') OR group_id IS NULL)
 ) STRICT;
 
 CREATE UNIQUE INDEX drop_counters_key ON drop_counters (reason, coalesce(group_id, 0));

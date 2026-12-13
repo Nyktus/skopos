@@ -99,22 +99,29 @@ func insertRequest(ctx context.Context, tx *sql.Tx, r *store.Request) (int64, er
 		return 0, err
 	}
 
-	var parseError, status any
+	var parseError, status, tlsVersion, tlsCipher, serverName, alpn any
 	if r.ParseError != "" {
 		parseError = r.ParseError
 	}
 	if r.ResponseStatus != 0 {
 		status = r.ResponseStatus
 	}
+	if r.TLS != nil {
+		tlsVersion, tlsCipher, serverName = int64(r.TLS.Version), int64(r.TLS.CipherSuite), nullBlob(r.TLS.ServerName)
+		if r.ALPN != nil {
+			alpn = encodeALPN(r.ALPN)
+		}
+	}
 	var id int64
 	if err := tx.QueryRowContext(ctx, `INSERT INTO requests
 		(group_id, window_id, received_at, peer_addr, proto, method, target, path, host, head, head_size,
-		 body_size, body_size_exact, body_stored, trailing_size, parse_error, response_status)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		 body_size, body_size_exact, body_stored, trailing_size, parse_error, response_status,
+		 tls_version, tls_cipher, tls_server_name, tls_alpn)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 		r.GroupID, r.WindowID, at, r.PeerAddr,
 		nullBlob(r.Proto), nullBlob(r.Method), nullBlob(r.Target), nullBlob(r.Path), nullBlob(r.Host),
 		blob(r.Head), r.HeadSize, r.BodySize, r.BodySizeExact, len(r.Body), r.TrailingSize,
-		parseError, status).Scan(&id); err != nil {
+		parseError, status, tlsVersion, tlsCipher, serverName, alpn).Scan(&id); err != nil {
 		return 0, err
 	}
 	if len(r.Body) > 0 || len(r.Trailing) > 0 {
@@ -147,15 +154,70 @@ func checkRequest(r *store.Request) error {
 		return fmt.Errorf("%w: parse error code must be text of at most 64 bytes", store.ErrInvalid)
 	case r.ResponseStatus != 0 && (r.ResponseStatus < 100 || r.ResponseStatus > 599):
 		return fmt.Errorf("%w: response status %d", store.ErrInvalid, r.ResponseStatus)
+	case r.TLS == nil && r.ALPN != nil:
+		return fmt.Errorf("%w: application protocols need TLS", store.ErrInvalid)
+	case r.TLS != nil && r.TLS.ServerName != nil && len(r.TLS.ServerName) == 0:
+		return fmt.Errorf("%w: a server name must not be empty; nil means none", store.ErrInvalid)
+	case r.ALPN != nil && !validALPN(r.ALPN):
+		return fmt.Errorf("%w: application protocols must be 1 or more, each of 1 to 255 bytes", store.ErrInvalid)
+	case r.TLSBytes() > store.MaxTLSBytes:
+		return fmt.Errorf("%w: server name and application protocols must not exceed %d bytes", store.ErrInvalid, store.MaxTLSBytes)
 	}
 	return nil
+}
+
+// validALPN reports whether protos can be stored as a protocol name list of
+// a ClientHello: at least one protocol, each of 1 to 255 bytes.
+func validALPN(protos [][]byte) bool {
+	if len(protos) == 0 {
+		return false
+	}
+	for _, p := range protos {
+		if len(p) == 0 || len(p) > 255 {
+			return false
+		}
+	}
+	return true
+}
+
+// encodeALPN writes protocol names as in the ClientHello: each with one byte
+// of length before it. The encoding keeps every name exact, whatever bytes
+// it holds.
+func encodeALPN(protos [][]byte) []byte {
+	n := 0
+	for _, p := range protos {
+		n += 1 + len(p)
+	}
+	b := make([]byte, 0, n)
+	for _, p := range protos {
+		b = append(b, byte(len(p))) //nolint:gosec // G115: checkRequest bounds each name to 255 bytes
+		b = append(b, p...)
+	}
+	return b
+}
+
+// decodeALPN reads what encodeALPN wrote. nil stays nil.
+func decodeALPN(b []byte) ([][]byte, error) {
+	if b == nil {
+		return nil, nil
+	}
+	protos := [][]byte{}
+	for len(b) > 0 {
+		n := int(b[0])
+		if n == 0 || 1+n > len(b) {
+			return nil, errors.New("stored application protocols are not a valid list")
+		}
+		protos = append(protos, b[1:1+n:1+n])
+		b = b[1+n:]
+	}
+	return protos, nil
 }
 
 func checkDrop(d store.Drop) error {
 	switch d.Reason {
 	case store.DropQueueFull, store.DropStorageFull, store.DropGroupStopped, store.DropLimitReached,
 		store.DropNoGroup, store.DropConnectionLimit, store.DropMalformed, store.DropIncomplete,
-		store.DropStoreError:
+		store.DropStoreError, store.DropTLSHandshake:
 	default:
 		return fmt.Errorf("%w: unknown reason %q", store.ErrInvalid, d.Reason)
 	}
@@ -213,13 +275,16 @@ var (
 	(SELECT group_concat(c.kind || ':' || c.code, ',') FROM request_codes c WHERE c.request_id = r.id)`
 	summaryColumns = `r.id, r.group_id, r.window_id, r.received_at, r.peer_addr,
 	r.proto, r.method, r.target, r.path, r.host, r.head_size, r.body_size, r.body_size_exact,
-	r.body_stored, r.trailing_size, r.parse_error, r.response_status, 0, ` + indexColumns
+	r.body_stored, r.trailing_size, r.parse_error, r.response_status,
+	r.tls_version, r.tls_cipher, r.tls_server_name, 0, ` + indexColumns
 	listColumns = fmt.Sprintf(`r.id, r.group_id, r.window_id, r.received_at, r.peer_addr,
 	%[2]s, %[3]s, %[4]s, %[5]s, %[6]s,
 	r.head_size, r.body_size, r.body_size_exact, r.body_stored, r.trailing_size, r.parse_error, r.response_status,
+	r.tls_version, r.tls_cipher, %[7]s,
 	max(coalesce(length(r.proto), 0), coalesce(length(r.method), 0), coalesce(length(r.target), 0),
-	    coalesce(length(r.path), 0), coalesce(length(r.host), 0)) > %[1]d, `+indexColumns,
-		store.MaxListValueBytes, cut("r.proto"), cut("r.method"), cut("r.target"), cut("r.path"), cut("r.host"))
+	    coalesce(length(r.path), 0), coalesce(length(r.host), 0), coalesce(length(r.tls_server_name), 0)) > %[1]d, `+indexColumns,
+		store.MaxListValueBytes, cut("r.proto"), cut("r.method"), cut("r.target"), cut("r.path"), cut("r.host"),
+		cut("r.tls_server_name"))
 )
 
 // cut shortens a column to MaxListValueBytes; col is a constant of this
@@ -232,11 +297,18 @@ func cut(col string) string {
 // Request returns a captured request with its raw bytes.
 func (s *Store) Request(ctx context.Context, id int64) (store.Request, error) {
 	var r store.Request
-	row := s.r.QueryRowContext(ctx, "SELECT "+summaryColumns+`, r.head, b.body, b.trailing
+	var alpn []byte
+	row := s.r.QueryRowContext(ctx, "SELECT "+summaryColumns+`, r.head, b.body, b.trailing, r.tls_alpn
 		FROM requests r LEFT JOIN request_bodies b ON b.request_id = r.id WHERE r.id = ?`, id)
-	err := scanSummary(row, &r.RequestSummary, &r.Head, &r.Body, &r.Trailing)
+	err := scanSummary(row, &r.RequestSummary, &r.Head, &r.Body, &r.Trailing, &alpn)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, store.ErrNotFound
+	}
+	if err != nil {
+		return r, err
+	}
+	if r.ALPN, err = decodeALPN(alpn); err != nil {
+		return r, err
 	}
 	if r.Body == nil {
 		r.Body = []byte{}
@@ -334,15 +406,26 @@ func scanSummary(sc scanner, r *store.RequestSummary, extra ...any) error {
 		received   int64
 		parseError sql.NullString
 		status     sql.NullInt64
+		tlsVersion sql.NullInt64
+		tlsCipher  sql.NullInt64
+		serverName []byte
 		codes      sql.NullString
 	)
 	dest := append([]any{
 		&r.ID, &r.GroupID, &r.WindowID, &received, &r.PeerAddr,
 		&r.Proto, &r.Method, &r.Target, &r.Path, &r.Host, &r.HeadSize, &r.BodySize, &r.BodySizeExact,
-		&r.BodyStored, &r.TrailingSize, &parseError, &status, &r.Shortened, &r.IndexVersion, &codes,
+		&r.BodyStored, &r.TrailingSize, &parseError, &status, &tlsVersion, &tlsCipher, &serverName,
+		&r.Shortened, &r.IndexVersion, &codes,
 	}, extra...)
 	if err := sc.Scan(dest...); err != nil {
 		return err
+	}
+	if tlsVersion.Valid {
+		// The schema bounds both to 16 bits.
+		r.TLS = &store.TLS{
+			Version: uint16(tlsVersion.Int64), CipherSuite: uint16(tlsCipher.Int64), //nolint:gosec // G115: bounded by the schema
+			ServerName: serverName,
+		}
 	}
 	r.ReceivedAt = fromMicros(received)
 	r.ParseError = parseError.String
@@ -401,7 +484,8 @@ func (s *Store) Drops(ctx context.Context) ([]store.Drop, error) {
 func (s *Store) StoredBytes(ctx context.Context) (int64, error) {
 	var n int64
 	err := s.r.QueryRowContext(ctx, `SELECT
-		(SELECT coalesce(sum(length(head)), 0) FROM requests) +
+		(SELECT coalesce(sum(length(head) + coalesce(length(tls_server_name), 0) + coalesce(length(tls_alpn), 0)), 0)
+		 FROM requests) +
 		(SELECT coalesce(sum(length(body) + length(trailing)), 0) FROM request_bodies)`).Scan(&n)
 	return n, err
 }

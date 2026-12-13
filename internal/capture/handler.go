@@ -98,7 +98,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if code == ErrParserPanic {
 		target, host = []byte(r.RequestURI), []byte(r.Host)
 	}
-	d := h.router.Route(target, host)
+	d := h.router.Route(target, host, c.scheme)
 	if !d.Recorded() {
 		h.drops.Add(d.Drop, d.Group)
 		NotFound(w)
@@ -116,7 +116,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// request can become, before the body is read: a request turned away
 	// here has read nothing more than one that matched no group, and has
 	// had no "100 Continue".
-	reserved := int64(headEnd) + h.bodyBound(r) + store.MaxTrailingBytes
+	tlsInfo, alpn := c.tlsInfo()
+	reserved := int64(headEnd) + h.bodyBound(r) + store.MaxTrailingBytes + tlsBytes(tlsInfo, alpn)
 	if !h.usage.Reserve(reserved) {
 		h.turnAway(w, &d, store.DropStorageFull)
 		return
@@ -131,14 +132,15 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	limitHit, readErr := drain(r.Body, h.maxRead)
 	rec := c.finish()
 
-	req := newRequest(rec, &d, code)
+	req := newRequest(rec, &d, code, c.scheme)
 	req.PeerAddr = r.RemoteAddr
+	req.TLS, req.ALPN = tlsInfo, alpn
 	if req.ReceivedAt.IsZero() {
 		req.ReceivedAt = h.now()
 	}
 	req.ParseError = bodyError(code, rec, limitHit, readErr)
 
-	size := int64(len(req.Head) + len(req.Body) + len(req.Trailing))
+	size := int64(len(req.Head)+len(req.Body)+len(req.Trailing)) + req.TLSBytes()
 	h.usage.Cancel(reserved - size)
 	h.rec.Commit(req, reserved, size)
 	d.Responder.Respond(w, r)
@@ -173,7 +175,7 @@ func (h *handler) recordRejected(c *Conn) {
 		h.drops.Add(store.DropMalformed, 0)
 		return
 	}
-	d = h.router.Route(head.Target, hostHeader(&head))
+	d = h.router.Route(head.Target, hostHeader(&head), c.scheme)
 	if !d.Recorded() {
 		h.drops.Add(d.Drop, d.Group)
 		return
@@ -182,7 +184,9 @@ func (h *handler) recordRejected(c *Conn) {
 	// The request is built before room is reserved, so that nothing
 	// after the reservations can fail.
 	rec, headSize := splitRejected(rj, head.End)
-	req := newRequest(rec, &d, ErrRequestRejected)
+	req := newRequest(rec, &d, ErrRequestRejected, c.scheme)
+	// net/http read the head, so the handshake is complete.
+	req.TLS, req.ALPN = c.tlsInfo()
 	// Without its empty line, the head is everything that arrived, of
 	// which the first bytes are kept.
 	req.HeadSize = headSize
@@ -190,7 +194,7 @@ func (h *handler) recordRejected(c *Conn) {
 	req.PeerAddr = c.RemoteAddr().String()
 	req.ParseError = ErrRequestRejected
 	req.ResponseStatus = rj.status
-	size := int64(len(req.Head) + len(req.Trailing))
+	size := int64(len(req.Head)+len(req.Trailing)) + req.TLSBytes()
 	if !h.usage.Reserve(size) {
 		h.turnAwayRejected(&d, store.DropStorageFull)
 		return
@@ -235,14 +239,14 @@ func splitRejected(rj rejection, end int) (rec recording, headSize int64) {
 // so that they share its memory. Body and trailing bytes are handed over
 // without spare capacity: after finish, the connection no longer writes to
 // them.
-func newRequest(rec recording, d *group.Decision, code string) store.Request {
+func newRequest(rec recording, d *group.Decision, code string, scheme group.Scheme) store.Request {
 	head := bytes.Clone(rec.head)
 	parsed, _ := parseHead(head)
 	host := hostHeader(&parsed)
 	path := bytes.Clone(d.Path)
 	if code != ErrParserPanic {
 		// The same function the router used, on the same bytes.
-		path, _ = group.ParseTarget(parsed.Target, host)
+		path, _ = group.ParseTarget(parsed.Target, host, scheme)
 	}
 	return store.Request{
 		RequestSummary: store.RequestSummary{
@@ -255,6 +259,12 @@ func newRequest(rec recording, d *group.Decision, code string) store.Request {
 		Body:     fit(rec.body),
 		Trailing: fit(rec.trailing),
 	}
+}
+
+// tlsBytes returns the bytes the TLS details of a request take in the store.
+func tlsBytes(info *store.TLS, alpn [][]byte) int64 {
+	r := store.Request{RequestSummary: store.RequestSummary{TLS: info}, ALPN: alpn}
+	return r.TLSBytes()
 }
 
 // fit returns b without spare capacity, never nil. A buffer that grew while

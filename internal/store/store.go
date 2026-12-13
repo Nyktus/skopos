@@ -49,6 +49,10 @@ const (
 	MaxListValueBytes = 1024
 	// MaxTrailingBytes bounds the bytes kept after the end of a request.
 	MaxTrailingBytes = 4 << 10
+	// MaxTLSBytes bounds the server name and the offered application
+	// protocols of a request together. Both come from the ClientHello,
+	// which crypto/tls reads up to 64 KiB, so that they are kept whole.
+	MaxTLSBytes = 64 << 10
 )
 
 // Responder selects how a group answers the requests it records.
@@ -177,8 +181,12 @@ type RequestSummary struct {
 	// or smuggled requests. Request.Trailing keeps at most
 	// MaxTrailingBytes of them.
 	TrailingSize int64
-	// Shortened reports that a list cut Proto, Method, Target, Path or Host to
-	// MaxListValueBytes. Request returns them whole.
+	// TLS describes the connection the request arrived on, nil for a
+	// connection without TLS.
+	TLS *TLS
+	// Shortened reports that a list cut Proto, Method, Target, Path, Host
+	// or the server name of TLS to MaxListValueBytes. Request returns them
+	// whole.
 	Shortened bool
 	// ParseError is a code set by Skopos when the request did not parse,
 	// empty otherwise. It never contains captured data.
@@ -209,6 +217,35 @@ type Request struct {
 	Body []byte
 	// Trailing holds the first bytes after the end of the request.
 	Trailing []byte
+	// ALPN holds the application protocols the client offered in its
+	// ClientHello, in its order, as received; nil without TLS or without
+	// the extension. Lists leave it out.
+	ALPN [][]byte
+}
+
+// TLS describes the TLS connection of a captured request. Version and
+// CipherSuite are the code points crypto/tls negotiated.
+type TLS struct {
+	Version     uint16
+	CipherSuite uint16
+	// ServerName is the server name (SNI) the client sent, as received;
+	// nil if it sent none.
+	ServerName []byte
+}
+
+// TLSBytes returns the bytes of r that come from its ClientHello: the
+// server name and the offered application protocols, each protocol with
+// the byte of its length, as it is stored. They count towards the stored
+// bytes.
+func (r *Request) TLSBytes() int64 {
+	var n int64
+	if r.TLS != nil {
+		n += int64(len(r.TLS.ServerName))
+	}
+	for _, p := range r.ALPN {
+		n += 1 + int64(len(p))
+	}
+	return n
 }
 
 // DropReason says why a request was not recorded.
@@ -239,6 +276,10 @@ const (
 	// DropStoreError: the request was accepted for recording, but writing
 	// its batch to the store failed.
 	DropStoreError DropReason = "store_error"
+	// DropTLSHandshake: a client sent bytes to the HTTPS listener, but the
+	// TLS handshake failed or did not finish, so that no request could be
+	// read.
+	DropTLSHandshake DropReason = "tls_handshake"
 )
 
 // Grouped reports whether a count of r belongs to a group. Counts of the
@@ -388,8 +429,9 @@ type Store interface {
 	// Drops returns the counts of requests that were not recorded.
 	Drops(ctx context.Context) ([]Drop, error)
 	// StoredBytes returns the bytes of captured requests that the store
-	// keeps: heads, bodies and trailing bytes, without the overhead of
-	// the database. The capture role bounds this sum.
+	// keeps: heads, bodies, trailing bytes and the bytes of their
+	// ClientHello (Request.TLSBytes), without the overhead of the
+	// database. The capture role bounds this sum.
 	StoredBytes(ctx context.Context) (int64, error)
 
 	// Close releases the store. Calls after Close fail.

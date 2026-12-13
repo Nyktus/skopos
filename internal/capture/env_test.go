@@ -5,6 +5,8 @@ package capture_test
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"log/slog"
@@ -18,6 +20,7 @@ import (
 	"github.com/Koebes26/skopos/internal/group"
 	"github.com/Koebes26/skopos/internal/store"
 	"github.com/Koebes26/skopos/internal/store/sqlite"
+	"github.com/Koebes26/skopos/internal/tlsca"
 )
 
 // env runs the capture role on a real listener and a real store, because
@@ -29,8 +32,12 @@ type env struct {
 	svc    *group.Service
 	addr   string
 	once   sync.Once
-	served chan struct{}
+	served sync.WaitGroup
 	ran    chan struct{}
+	// tlsAddr is the address of the HTTPS listener, roots trust its CA;
+	// both are only set with withTLS.
+	tlsAddr string
+	roots   *x509.CertPool
 }
 
 func defaultOptions() capture.Options {
@@ -60,6 +67,14 @@ func withStore(wrap func(store.Store) store.Store) envOption {
 	return func(_ *capture.Options, s *store.Store) { *s = wrap(*s) }
 }
 
+// withTLS adds the HTTPS listener with a new CA, accepting TLS from
+// minVersion on.
+func withTLS(minVersion uint16) envOption {
+	return func(o *capture.Options, _ *store.Store) {
+		o.TLS = &capture.TLSOptions{MinVersion: minVersion}
+	}
+}
+
 func newEnv(t *testing.T, opts ...envOption) *env {
 	t.Helper()
 	ctx := t.Context()
@@ -77,29 +92,99 @@ func newEnv(t *testing.T, opts ...envOption) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var roots *x509.CertPool
+	if o.TLS != nil {
+		ca, err := tlsca.Load(ctx, t.TempDir(), time.Now(), slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		iss, err := tlsca.NewIssuer(ca, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.TLS.GetCertificate = iss.GetCertificate
+		roots = x509.NewCertPool()
+		roots.AddCert(ca.Certificate())
+	}
 	srv, err := capture.NewServer(ctx, st, router, o, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var lc net.ListenConfig
-	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	ln := listen(t)
 	e := &env{
 		t: t, st: st, srv: srv, svc: group.NewService(st, srv.Changed), addr: ln.Addr().String(),
-		served: make(chan struct{}), ran: make(chan struct{}),
+		ran: make(chan struct{}), roots: roots,
 	}
 	go func() {
 		defer close(e.ran)
 		srv.Run(context.WithoutCancel(ctx))
 	}()
-	go func() {
-		defer close(e.served)
-		_ = srv.HTTP.Serve(srv.Listener(ln))
-	}()
+	e.serve(srv.Listener(ln))
+	if o.TLS != nil {
+		tln := listen(t)
+		e.tlsAddr = tln.Addr().String()
+		wrapped, err := srv.TLSListener(tln)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.serve(wrapped)
+	}
 	t.Cleanup(e.stop)
 	return e
+}
+
+func listen(t *testing.T) net.Listener {
+	t.Helper()
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ln
+}
+
+func (e *env) serve(ln net.Listener) {
+	e.served.Add(1)
+	go func() {
+		defer e.served.Done()
+		_ = e.srv.HTTP.Serve(ln)
+	}()
+}
+
+// dialTLS opens a TLS connection to the HTTPS listener with cfg, which
+// trusts the CA of the listener unless it says otherwise.
+func (e *env) dialTLS(cfg *tls.Config) (*tls.Conn, error) {
+	e.t.Helper()
+	if cfg.RootCAs == nil {
+		cfg.RootCAs = e.roots
+	}
+	d := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 2 * time.Second}, Config: cfg}
+	c, err := d.DialContext(e.t.Context(), "tcp", e.tlsAddr)
+	if err != nil {
+		return nil, err
+	}
+	tc := c.(*tls.Conn) //nolint:forcetypeassert // tls.Dialer returns *tls.Conn
+	_ = tc.SetDeadline(time.Now().Add(5 * time.Second))
+	return tc, nil
+}
+
+// sendTLS sends raw bytes over TLS with cfg and returns the answer, with
+// the Date header removed.
+func (e *env) sendTLS(cfg *tls.Config, raw string) string {
+	e.t.Helper()
+	c, err := e.dialTLS(cfg)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if _, err := io.WriteString(c, raw); err != nil {
+		e.t.Fatal(err)
+	}
+	resp, err := io.ReadAll(c)
+	if err != nil && !isReset(err) {
+		e.t.Fatalf("read: %v", err)
+	}
+	return withoutDate(string(resp))
 }
 
 // stop shuts the server down and writes what is queued, so that the store
@@ -111,7 +196,7 @@ func (e *env) stop() {
 		if err := e.srv.HTTP.Shutdown(ctx); err != nil {
 			_ = e.srv.HTTP.Close()
 		}
-		<-e.served
+		e.served.Wait()
 		if err := e.srv.Close(ctx); err != nil {
 			e.t.Errorf("close: %v", err)
 		}

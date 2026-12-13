@@ -5,6 +5,7 @@ package api
 
 import (
 	"bytes"
+	"crypto/tls"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -44,6 +45,8 @@ type summaryJSON struct {
 	TrailingSize   int64   `json:"trailing_size"`
 	ParseError     string  `json:"parse_error"`
 	ResponseStatus int     `json:"response_status"`
+	// TLS describes the TLS connection; null for plain HTTP.
+	TLS *tlsJSON `json:"tls"`
 	// Analyzed reports that Findings and Anomalies come from the current
 	// analysis; until then, filters by them and the search skip the request.
 	Analyzed  bool     `json:"analyzed"`
@@ -51,9 +54,32 @@ type summaryJSON struct {
 	Anomalies []string `json:"anomalies"`
 }
 
+// tlsJSON is the TLS connection of a request. Version and cipher suite are
+// the code points with the names crypto/tls gives them; the server name is
+// Base64, null if the client sent none.
+type tlsJSON struct {
+	Version         uint16 `json:"version"`
+	VersionName     string `json:"version_name"`
+	CipherSuite     uint16 `json:"cipher_suite"`
+	CipherSuiteName string `json:"cipher_suite_name"`
+	ServerName      []byte `json:"server_name"`
+}
+
+func tlsOf(t *store.TLS) *tlsJSON {
+	if t == nil {
+		return nil
+	}
+	return &tlsJSON{
+		Version: t.Version, VersionName: tls.VersionName(t.Version),
+		CipherSuite: t.CipherSuite, CipherSuiteName: tls.CipherSuiteName(t.CipherSuite),
+		ServerName: t.ServerName,
+	}
+}
+
 func summaryOf(s store.RequestSummary) summaryJSON {
 	return summaryJSON{
-		ID: s.ID, GroupID: s.GroupID, WindowID: s.WindowID, ReceivedAt: timeOf(s.ReceivedAt),
+		TLS: tlsOf(s.TLS),
+		ID:  s.ID, GroupID: s.GroupID, WindowID: s.WindowID, ReceivedAt: timeOf(s.ReceivedAt),
 		PeerAddr: s.PeerAddr, Method: s.Method, Target: s.Target, Proto: s.Proto, Path: s.Path, Host: s.Host,
 		Shortened: s.Shortened, HeadSize: s.HeadSize, BodySize: s.BodySize, BodySizeExact: s.BodySizeExact,
 		BodyStored: s.BodyStored, TrailingSize: s.TrailingSize, ParseError: s.ParseError, ResponseStatus: s.ResponseStatus,

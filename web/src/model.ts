@@ -76,6 +76,15 @@ export interface RequestDetail {
   id: string;
   received: string;
   peer: string;
+  // The TLS connection: version and cipher suite as the server names them,
+  // the server name and the offered protocols as the client sent them.
+  // null for plain HTTP.
+  tls: {
+    version: string;
+    cipher: string;
+    serverName: Uint8Array | null;
+    alpn: Uint8Array[] | null;
+  } | null;
   group: string;
   method: Uint8Array | null;
   target: Uint8Array | null;

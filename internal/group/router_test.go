@@ -93,7 +93,7 @@ func TestRouteOrderAndState(t *testing.T) {
 		{"//api/v1", "h", 5, 15, ""},
 	}
 	for _, tc := range tests {
-		d := r.Route([]byte(tc.target), []byte(tc.host))
+		d := r.Route([]byte(tc.target), []byte(tc.host), HTTP)
 		if d.Group != tc.group || d.Window != tc.window || d.Drop != tc.drop || d.Recorded() != (tc.drop == "") ||
 			(d.Responder != nil) != (tc.drop == "") {
 			t.Errorf("Route(%q, %q) = group %d window %d drop %q recorded %v; want %d %d %q",
@@ -105,7 +105,7 @@ func TestRouteOrderAndState(t *testing.T) {
 	if err := r.Reload(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	d := r.Route([]byte("/b"), nil)
+	d := r.Route([]byte("/b"), nil, HTTP)
 	if d.Group != 0 || d.Drop != store.DropNoGroup || d.Recorded() || string(d.Path) != "/b" {
 		t.Errorf("no group: %+v", d)
 	}
@@ -118,11 +118,11 @@ func TestRouteLimit(t *testing.T) {
 	r := newRouter(t, l)
 	// The window had 1 of 3 places used when it was loaded.
 	for i := range 2 {
-		if d := r.Route([]byte("/"), nil); !d.Recorded() {
+		if d := r.Route([]byte("/"), nil, HTTP); !d.Recorded() {
 			t.Fatalf("request %d not recorded: %+v", i, d)
 		}
 	}
-	d := r.Route([]byte("/"), nil)
+	d := r.Route([]byte("/"), nil, HTTP)
 	if d.Recorded() || d.Drop != store.DropLimitReached || d.Group != 1 {
 		t.Fatalf("over the limit: %+v", d)
 	}
@@ -132,7 +132,7 @@ func TestRouteLimit(t *testing.T) {
 	if err := r.Reload(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if d := r.Route([]byte("/"), nil); d.Recorded() {
+	if d := r.Route([]byte("/"), nil, HTTP); d.Recorded() {
 		t.Fatalf("reload reset the count: %+v", d)
 	}
 
@@ -141,7 +141,7 @@ func TestRouteLimit(t *testing.T) {
 	if err := r.Reload(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	first := r.Route([]byte("/"), nil)
+	first := r.Route([]byte("/"), nil, HTTP)
 	if !first.Recorded() || first.Window != 12 {
 		t.Fatalf("new window: %+v", first)
 	}
@@ -150,10 +150,10 @@ func TestRouteLimit(t *testing.T) {
 	if first.Recorded() {
 		t.Error("released decision still recorded")
 	}
-	if d := r.Route([]byte("/"), nil); !d.Recorded() {
+	if d := r.Route([]byte("/"), nil, HTTP); !d.Recorded() {
 		t.Fatalf("released place not available: %+v", d)
 	}
-	if d := r.Route([]byte("/"), nil); d.Recorded() {
+	if d := r.Route([]byte("/"), nil, HTTP); d.Recorded() {
 		t.Fatalf("double release gave two places: %+v", d)
 	}
 	var none Decision
@@ -188,7 +188,7 @@ func TestRouteLimitConcurrent(t *testing.T) {
 						t.Error(err)
 					}
 				}
-				d := r.Route([]byte("/x"), nil)
+				d := r.Route([]byte("/x"), nil, HTTP)
 				switch {
 				case d.Recorded():
 					recorded.Add(1)
@@ -217,7 +217,7 @@ func TestReloadErrorKeepsSnapshot(t *testing.T) {
 	if err := r.Reload(t.Context()); err == nil {
 		t.Fatal("Reload without error")
 	}
-	if d := r.Route([]byte("/"), nil); !d.Recorded() {
+	if d := r.Route([]byte("/"), nil, HTTP); !d.Recorded() {
 		t.Errorf("snapshot lost after a failed reload: %+v", d)
 	}
 
@@ -272,7 +272,7 @@ func TestServiceKeepsRouterCurrent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := r.Route([]byte("/hook/a"), []byte("api.example")); d.Group != hook.ID || d.Drop != store.DropGroupStopped {
+	if d := r.Route([]byte("/hook/a"), []byte("api.example"), HTTP); d.Group != hook.ID || d.Drop != store.DropGroupStopped {
 		t.Fatalf("stopped group: %+v", d)
 	}
 
@@ -281,12 +281,12 @@ func TestServiceKeepsRouterCurrent(t *testing.T) {
 	}
 	var decisions []Decision
 	for range 3 {
-		decisions = append(decisions, r.Route([]byte("/hook/a"), []byte("api.example")))
+		decisions = append(decisions, r.Route([]byte("/hook/a"), []byte("api.example"), HTTP))
 	}
 	if !decisions[0].Recorded() || !decisions[1].Recorded() || decisions[2].Drop != store.DropLimitReached {
 		t.Fatalf("limit 2: %+v", decisions)
 	}
-	if d := r.Route([]byte("/other"), []byte("api.example")); d.Group != all.ID || !d.Recorded() {
+	if d := r.Route([]byte("/other"), []byte("api.example"), HTTP); d.Group != all.ID || !d.Recorded() {
 		t.Fatalf("catch-all: %+v", d)
 	}
 
@@ -317,7 +317,7 @@ func TestServiceKeepsRouterCurrent(t *testing.T) {
 	if err := r.Reload(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if d := r.Route([]byte("/hook/a"), []byte("api.example")); d.Drop != store.DropLimitReached {
+	if d := r.Route([]byte("/hook/a"), []byte("api.example"), HTTP); d.Drop != store.DropLimitReached {
 		t.Fatalf("full group after reload: %+v", d)
 	}
 
@@ -325,27 +325,27 @@ func TestServiceKeepsRouterCurrent(t *testing.T) {
 	if _, err := svc.Start(ctx, hook.ID); err != nil {
 		t.Fatal(err)
 	}
-	if d := r.Route([]byte("/hook"), []byte("api.example")); !d.Recorded() || d.Window == decisions[0].Window {
+	if d := r.Route([]byte("/hook"), []byte("api.example"), HTTP); !d.Recorded() || d.Window == decisions[0].Window {
 		t.Fatalf("after restart: %+v", d)
 	}
 
 	if err := svc.Stop(ctx, hook.ID); err != nil {
 		t.Fatal(err)
 	}
-	if d := r.Route([]byte("/hook"), []byte("api.example")); d.Drop != store.DropGroupStopped {
+	if d := r.Route([]byte("/hook"), []byte("api.example"), HTTP); d.Drop != store.DropGroupStopped {
 		t.Fatalf("after stop: %+v", d)
 	}
 	if err := svc.Reorder(ctx, []int64{all.ID, hook.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if d := r.Route([]byte("/hook"), []byte("api.example")); d.Group != all.ID {
+	if d := r.Route([]byte("/hook"), []byte("api.example"), HTTP); d.Group != all.ID {
 		t.Fatalf("after reorder: %+v", d)
 	}
 	upd := spec("/x")
 	if _, err := svc.Update(ctx, all.ID, upd); err != nil {
 		t.Fatal(err)
 	}
-	if d := r.Route([]byte("/hook"), []byte("api.example")); d.Group != hook.ID {
+	if d := r.Route([]byte("/hook"), []byte("api.example"), HTTP); d.Group != hook.ID {
 		t.Fatalf("after update: %+v", d)
 	}
 	if _, err := svc.Delete(ctx, hook.ID); err != nil {
@@ -354,10 +354,10 @@ func TestServiceKeepsRouterCurrent(t *testing.T) {
 	if err := svc.StopAll(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if d := r.Route([]byte("/x"), nil); d.Drop != store.DropGroupStopped {
+	if d := r.Route([]byte("/x"), nil, HTTP); d.Drop != store.DropGroupStopped {
 		t.Fatalf("after stop all: %+v", d)
 	}
-	if d := r.Route([]byte("/hook"), []byte("api.example")); d.Drop != store.DropNoGroup {
+	if d := r.Route([]byte("/hook"), []byte("api.example"), HTTP); d.Drop != store.DropNoGroup {
 		t.Fatalf("after delete: %+v", d)
 	}
 }
@@ -394,7 +394,7 @@ func TestServiceReloadsAfterTheCallerLeft(t *testing.T) {
 	if err := svc.Stop(ctx, g.ID); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
-	if d := r.Route([]byte("/"), nil); d.Drop != store.DropGroupStopped {
+	if d := r.Route([]byte("/"), nil, HTTP); d.Drop != store.DropGroupStopped {
 		t.Fatalf("capture still records after the stop: %+v", d)
 	}
 }

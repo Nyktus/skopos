@@ -109,6 +109,9 @@ func CurlCommand(in Input) Curl {
 	if !hostOK {
 		notes = append(notes, NoteHostPlaceholder)
 	}
+	if in.serverNameDiffers(host) {
+		notes = append(notes, NoteServerName)
+	}
 	hostSkipped, lengths := false, 0
 	for i := range h.Fields {
 		f := &h.Fields[i]
@@ -149,7 +152,9 @@ func CurlCommand(in Input) Curl {
 			notes = append(notes, NoteBodyFile)
 		}
 	}
-	arg("--url", []byte("http://"+host+"/"))
+	// Over TLS, curl checks the certificate of the system it sends to,
+	// as it should; --insecure is the analyst's choice to make.
+	arg("--url", []byte(in.scheme()+host+"/"))
 	c.Command = cmd
 	c.Notes = unique(notes)
 	return c

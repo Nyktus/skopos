@@ -7,9 +7,36 @@ import (
 	"bytes"
 )
 
+// Scheme is how a request arrived at the capture role: over plain HTTP or
+// over TLS. It decides the default port that the host of a request loses.
+type Scheme uint8
+
+// The schemes of the capture listeners.
+const (
+	HTTP Scheme = iota
+	HTTPS
+)
+
+// String returns "http" or "https".
+func (s Scheme) String() string {
+	if s == HTTPS {
+		return "https"
+	}
+	return "http"
+}
+
+// defaultPort returns the port that a host of the scheme has when it names
+// none, with its colon.
+func (s Scheme) defaultPort() string {
+	if s == HTTPS {
+		return ":443"
+	}
+	return ":80"
+}
+
 // ParseTarget returns the path that a request is matched by and the host
 // that counts for it, from the request target and the Host header as they
-// arrived. Both inputs are hostile; ParseTarget never fails and never
+// arrived on a listener of scheme. Both inputs are hostile; ParseTarget never fails and never
 // panics.
 //
 // The path is the target up to the query, with percent escapes decoded
@@ -20,15 +47,20 @@ import (
 // a group on "/" matches.
 //
 // In the absolute form ("http://host/path"), the host comes from the target
-// instead of the Host header, as HTTP requires of servers. The host is in
-// ASCII lower case without the default port 80.
-func ParseTarget(target, hostHeader []byte) (path, host []byte) {
+// instead of the Host header, as HTTP requires of servers, and the scheme of
+// the target decides the default port. The host is in ASCII lower case
+// without the default port: 80 for HTTP, 443 for HTTPS.
+func ParseTarget(target, hostHeader []byte, scheme Scheme) (path, host []byte) {
 	host = hostHeader
 	var raw []byte
 	switch {
 	case len(target) > 0 && target[0] == '/':
 		raw = target
 	case hasPrefixFold(target, "http://"), hasPrefixFold(target, "https://"):
+		scheme = HTTP
+		if hasPrefixFold(target, "https://") {
+			scheme = HTTPS
+		}
 		rest := target[bytes.IndexByte(target, ':')+3:]
 		end := bytes.IndexAny(rest, "/?")
 		if end < 0 {
@@ -42,12 +74,12 @@ func ParseTarget(target, hostHeader []byte) (path, host []byte) {
 			raw = []byte("/")
 		}
 	default:
-		return nil, normalizeRequestHost(host)
+		return nil, normalizeRequestHost(host, scheme)
 	}
 	if q := bytes.IndexByte(raw, '?'); q >= 0 {
 		raw = raw[:q]
 	}
-	return decode(raw), normalizeRequestHost(host)
+	return decode(raw), normalizeRequestHost(host, scheme)
 }
 
 func hasPrefixFold(b []byte, prefix string) bool {
@@ -91,10 +123,10 @@ func unhex(c byte) byte {
 
 // normalizeRequestHost lowers ASCII letters only, so that no Unicode case
 // folding turns one byte sequence into another, and removes the default
-// port. The result is a new slice.
-func normalizeRequestHost(h []byte) []byte {
+// port of scheme. The result is a new slice.
+func normalizeRequestHost(h []byte, scheme Scheme) []byte {
 	out := lowerASCII(h)
-	if p := bytes.LastIndexByte(out, ':'); p > 0 && string(out[p:]) == ":80" && out[p-1] != ':' {
+	if p := bytes.LastIndexByte(out, ':'); p > 0 && string(out[p:]) == scheme.defaultPort() && out[p-1] != ':' {
 		out = out[:p]
 	}
 	return out

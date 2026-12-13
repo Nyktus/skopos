@@ -44,7 +44,8 @@ func TestParseTarget(t *testing.T) {
 		{"/x", "ÄÖ", "/x", "ÄÖ"},
 		// Absolute form: the host of the target counts.
 		{"http://Target.example/test", "header.example", "/test", "target.example"},
-		{"HTTPS://target.example:80/a%2Fb?q", "header.example", "/a/b", "target.example"},
+		{"HTTPS://target.example:80/a%2Fb?q", "header.example", "/a/b", "target.example:80"},
+		{"HTTPS://target.example:443/a%2Fb?q", "header.example", "/a/b", "target.example"},
 		{"http://user:pw@target.example/x", "h", "/x", "target.example"},
 		{"http://target.example", "h", "/", "target.example"},
 		{"http://target.example?x=1", "h", "/", "target.example"},
@@ -58,7 +59,7 @@ func TestParseTarget(t *testing.T) {
 		{"http:/x", "h", none, "h"},
 	}
 	for _, tc := range tests {
-		path, host := ParseTarget([]byte(tc.target), []byte(tc.host))
+		path, host := ParseTarget([]byte(tc.target), []byte(tc.host), HTTP)
 		gotPath := string(path)
 		if path == nil {
 			gotPath = none
@@ -70,12 +71,39 @@ func TestParseTarget(t *testing.T) {
 	}
 }
 
+func TestParseTargetDefaultPort(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		target, host string
+		scheme       Scheme
+		wantHost     string
+	}{
+		{"/x", "example.com:80", HTTP, "example.com"},
+		{"/x", "example.com:443", HTTP, "example.com:443"},
+		{"/x", "example.com:443", HTTPS, "example.com"},
+		{"/x", "example.com:80", HTTPS, "example.com:80"},
+		{"/x", "[::1]:443", HTTPS, "[::1]"},
+		{"/x", "::443", HTTPS, "::443"},
+		{"*", "Example.com:443", HTTPS, "example.com"},
+		// The absolute form brings its own scheme, whatever the listener.
+		{"http://t.example:80/x", "h", HTTPS, "t.example"},
+		{"http://t.example:443/x", "h", HTTPS, "t.example:443"},
+		{"https://t.example:443/x", "h", HTTP, "t.example"},
+	}
+	for _, tc := range tests {
+		_, host := ParseTarget([]byte(tc.target), []byte(tc.host), tc.scheme)
+		if string(host) != tc.wantHost {
+			t.Errorf("ParseTarget(%q, %q, %s) host = %q, want %q", tc.target, tc.host, tc.scheme, host, tc.wantHost)
+		}
+	}
+}
+
 func TestParseTargetDoesNotAlias(t *testing.T) {
 	t.Parallel()
 	for _, target := range []string{"/abc", "/%zz", "http://H/abc"} {
 		in := []byte(target)
 		host := []byte("H")
-		path, h := ParseTarget(in, host)
+		path, h := ParseTarget(in, host, HTTP)
 		path[0], h[0] = 'X', 'X'
 		if string(in) != target || string(host) != "H" {
 			t.Errorf("ParseTarget(%q) returned slices of its input", target)
@@ -144,10 +172,14 @@ func TestMatchesDoesNotAllocate(t *testing.T) {
 
 func FuzzParseTarget(f *testing.F) {
 	for _, s := range []string{"/test", "/%74est?x", "http://h:80/a%2Fb", "*", "/%zz", "/a\x00", "HTTPS://u@h"} {
-		f.Add([]byte(s), []byte("Example:80"))
+		f.Add([]byte(s), []byte("Example:80"), false)
 	}
-	f.Fuzz(func(t *testing.T, target, host []byte) {
-		path, h := ParseTarget(target, host)
+	f.Fuzz(func(t *testing.T, target, host []byte, secure bool) {
+		scheme := HTTP
+		if secure {
+			scheme = HTTPS
+		}
+		path, h := ParseTarget(target, host, scheme)
 		if path != nil && len(path) == 0 {
 			t.Fatalf("empty, non-nil path for %q", target)
 		}

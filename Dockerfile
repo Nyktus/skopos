@@ -36,5 +36,7 @@ COPY --from=build /out/root/ /
 ENV SKOPOS_UI_ADDR=:9090
 
 USER 65532:65532
-EXPOSE 8080 9090
+# The HTTPS capture listener is on by default; the HTTP one only with
+# SKOPOS_CAPTURE_HTTP_ADDR=:8080.
+EXPOSE 8443 8080 9090
 ENTRYPOINT ["/skopos"]

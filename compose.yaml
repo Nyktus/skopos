@@ -1,8 +1,10 @@
 # SPDX-FileCopyrightText: The Skopos Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# Local operation: the capture port is published on every interface, the web
-# UI on loopback of the host only. Set the password in the environment or in
+# Local operation: the HTTPS capture port is published on every interface,
+# the web UI on loopback of the host only. The CA of the capture listener is
+# created in the volume at the first start (capture-ca.pem); copy it out with
+# "docker compose cp skopos:/data/capture-ca.pem ." for test clients. Set the password in the environment or in
 # a .env file next to this file:
 #
 #   SKOPOS_ADMIN_PASSWORD='at least 15 characters'
@@ -16,7 +18,7 @@ services:
     build: .
     image: skopos:dev
     ports:
-      - "8080:8080"
+      - "8443:8443"
       - "127.0.0.1:9090:9090"
     environment:
       SKOPOS_ADMIN_PASSWORD: ${SKOPOS_ADMIN_PASSWORD:?set SKOPOS_ADMIN_PASSWORD (at least 15 characters) in the environment or in .env}

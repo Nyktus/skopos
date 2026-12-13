@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1034,5 +1035,50 @@ func TestDownloadErrorsAreJSON(t *testing.T) {
 		json.Unmarshal(resp.Body.Bytes(), &out) != nil || out.Error.Code != "range_not_satisfiable" ||
 		resp.Header().Get("Content-Disposition") != "" {
 		t.Errorf("unsatisfiable range: %d %v %s", resp.Code, resp.Header(), resp.Body)
+	}
+}
+
+func TestTLSDetails(t *testing.T) {
+	e := newEnv(t)
+	g := e.createGroup("/a")
+	w, _ := e.st.StartGroup(t.Context(), g.ID)
+	overTLS := request(w, []byte("GET / HTTP/1.1\r\nHost: shop.example\r\n\r\n"), nil)
+	overTLS.TLS = &store.TLS{Version: 0x0301, CipherSuite: 0x000a, ServerName: []byte("<b>\x00\xff")}
+	overTLS.ALPN = [][]byte{[]byte("h2"), []byte("\x1b[31m")}
+	plain := request(w, []byte("GET / HTTP/1.1\r\n\r\n"), nil)
+	ids, err := e.st.WriteBatch(t.Context(), store.Batch{Requests: []store.Request{overTLS, plain}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	d, raw := e.detail(ids[0])
+	got := d.Request.TLS
+	if got == nil || got.Version != 0x0301 || got.VersionName != "TLS 1.0" || got.CipherSuite != 0x000a ||
+		got.CipherSuiteName != "TLS_RSA_WITH_3DES_EDE_CBC_SHA" || string(got.ServerName) != "<b>\x00\xff" {
+		t.Errorf("tls = %+v", got)
+	}
+	if len(d.ALPN) != 2 || string(d.ALPN[1]) != "\x1b[31m" {
+		t.Errorf("alpn = %q", d.ALPN)
+	}
+	// Captured bytes travel as Base64, never as text.
+	if strings.Contains(raw, "<b>") || strings.Contains(raw, "\\u001b") {
+		t.Errorf("captured bytes as text in %s", raw)
+	}
+	if d.Export.Curl.Command == nil || !strings.Contains(string(d.Export.Curl.Command), "'https://shop.example/'") ||
+		!slices.Contains(d.Export.Curl.Notes, "server_name") {
+		t.Errorf("curl over TLS: %s %v", d.Export.Curl.Command, d.Export.Curl.Notes)
+	}
+
+	d, raw = e.detail(ids[1])
+	if d.Request.TLS != nil || d.ALPN != nil || !strings.Contains(raw, `"tls":null`) || !strings.Contains(raw, `"alpn":null`) {
+		t.Errorf("plain request: tls %+v, alpn %q", d.Request.TLS, d.ALPN)
+	}
+
+	var page struct {
+		Requests []summaryJSON `json:"requests"`
+	}
+	e.want(http.StatusOK, http.MethodGet, "/api/requests", "", &page)
+	if len(page.Requests) != 2 || page.Requests[1].TLS == nil || page.Requests[0].TLS != nil {
+		t.Errorf("list %+v", page.Requests)
 	}
 }

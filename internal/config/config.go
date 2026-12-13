@@ -7,6 +7,7 @@
 package config
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -32,7 +33,9 @@ const Prefix = "SKOPOS_"
 // Names of the environment variables.
 const (
 	EnvRoles                    = "SKOPOS_ROLES"
-	EnvCaptureAddr              = "SKOPOS_CAPTURE_ADDR"
+	EnvCaptureHTTPAddr          = "SKOPOS_CAPTURE_HTTP_ADDR"
+	EnvCaptureHTTPSAddr         = "SKOPOS_CAPTURE_HTTPS_ADDR"
+	EnvCaptureTLSMinVersion     = "SKOPOS_CAPTURE_TLS_MIN_VERSION"
 	EnvUIAddr                   = "SKOPOS_UI_ADDR"
 	EnvUIHosts                  = "SKOPOS_UI_HOSTS"
 	EnvAdminUser                = "SKOPOS_ADMIN_USER"
@@ -86,10 +89,19 @@ const (
 	LogFormatText LogFormat = "text"
 )
 
-// Capture holds the limits of the capture listener. It keeps no connection
-// alive, so there is no idle timeout.
+// Off is the value that switches a listener off.
+const Off = "off"
+
+// Capture holds the listeners of the capture role and their limits. They
+// keep no connection alive, so there is no idle timeout.
 type Capture struct {
-	Addr           string
+	// HTTPAddr and HTTPSAddr are the listen addresses of the HTTP and the
+	// HTTPS listener, empty for a listener that is off.
+	HTTPAddr  string
+	HTTPSAddr string
+	// TLSMinVersion is the oldest version of TLS the HTTPS listener
+	// accepts, a constant of crypto/tls.
+	TLSMinVersion  uint16
 	MaxHeaderBytes int
 	// MaxBodyBytes is how many bytes of a body are stored.
 	MaxBodyBytes int64
@@ -103,10 +115,15 @@ type Capture struct {
 }
 
 // MaxRequestBytes is the most memory one captured request takes: its head
-// with what net/http reads beyond the limit, its stored body and the
-// trailing bytes kept after it.
+// with what net/http reads beyond the limit, its stored body, the trailing
+// bytes kept after it and, over TLS, the server name and protocols of its
+// ClientHello.
 func (c Capture) MaxRequestBytes() int64 {
-	return int64(c.MaxHeaderBytes) + HeaderSlack + c.MaxBodyBytes + store.MaxTrailingBytes
+	n := int64(c.MaxHeaderBytes) + HeaderSlack + c.MaxBodyBytes + store.MaxTrailingBytes
+	if c.HTTPSAddr != "" {
+		n += store.MaxTLSBytes
+	}
+	return n
 }
 
 // Queue bounds the captured requests that wait for the store.
@@ -184,7 +201,9 @@ func Load(environ []string, open func(string) (*os.File, error)) (*Config, error
 	c := &Config{
 		Roles: p.roles(EnvRoles),
 		Capture: Capture{
-			Addr:              p.addr(EnvCaptureAddr, ":8080"),
+			HTTPAddr:          p.optionalAddr(EnvCaptureHTTPAddr, ""),
+			HTTPSAddr:         p.optionalAddr(EnvCaptureHTTPSAddr, ":8443"),
+			TLSMinVersion:     p.tlsVersion(EnvCaptureTLSMinVersion, tls.VersionTLS12),
 			MaxHeaderBytes:    int(p.bytes(EnvCaptureMaxHeaderBytes, 64<<10, 1<<10, 1<<20)),
 			MaxBodyBytes:      p.bytes(EnvCaptureMaxBodyBytes, 1<<20, 0, 64<<20),
 			MaxReadBytes:      p.bytes(EnvCaptureMaxReadBytes, 16<<20, 0, 1<<30),
@@ -222,8 +241,20 @@ func Load(environ []string, open func(string) (*os.File, error)) (*Config, error
 		p.errorf("%s must hold at least one request of the largest size (%d bytes with the head and body limits)",
 			EnvQueueMaxBytes, c.Capture.MaxRequestBytes())
 	}
-	if c.Has(RoleCapture) && c.Has(RoleUI) && c.Capture.Addr == c.UI.Addr {
-		p.errorf("%s and %s must differ: the capture listener never serves the web UI", EnvCaptureAddr, EnvUIAddr)
+	if c.Has(RoleCapture) {
+		if c.Capture.HTTPAddr == "" && c.Capture.HTTPSAddr == "" {
+			p.errorf("%s and %s are both off: the capture role needs at least one listener", EnvCaptureHTTPAddr, EnvCaptureHTTPSAddr)
+		}
+		if c.Capture.HTTPAddr != "" && c.Capture.HTTPAddr == c.Capture.HTTPSAddr {
+			p.errorf("%s and %s must differ", EnvCaptureHTTPAddr, EnvCaptureHTTPSAddr)
+		}
+		for _, l := range []struct{ key, addr string }{
+			{EnvCaptureHTTPAddr, c.Capture.HTTPAddr}, {EnvCaptureHTTPSAddr, c.Capture.HTTPSAddr},
+		} {
+			if c.Has(RoleUI) && l.addr != "" && l.addr == c.UI.Addr {
+				p.errorf("%s and %s must differ: the capture listener never serves the web UI", l.key, EnvUIAddr)
+			}
+		}
 	}
 	if c.Has(RoleUI) && !c.SignInRequired() && !IsLoopback(c.UI.Addr) {
 		p.errorf("the web UI listens on %s, which is not loopback only: set %s or %s, or listen on 127.0.0.1, ::1 or localhost",
@@ -238,7 +269,7 @@ func Load(environ []string, open func(string) (*os.File, error)) (*Config, error
 
 // known lists every variable that Load reads.
 var known = []string{
-	EnvRoles, EnvCaptureAddr, EnvUIAddr, EnvUIHosts, EnvAdminUser,
+	EnvRoles, EnvCaptureHTTPAddr, EnvCaptureHTTPSAddr, EnvCaptureTLSMinVersion, EnvUIAddr, EnvUIHosts, EnvAdminUser,
 	EnvAdminPassword, EnvAdminPasswordFile, EnvDataDir, EnvLogLevel,
 	EnvLogFormat, EnvShutdownTimeout, EnvCaptureMaxHeaderBytes,
 	EnvCaptureMaxBodyBytes, EnvCaptureReadHeaderTimeout, EnvCaptureReadTimeout,
@@ -331,6 +362,41 @@ func (p *parser) addr(key, def string) string {
 		p.errorf("%s: host %s is neither an IP address nor a host name", key, strconv.Quote(host))
 	}
 	return v
+}
+
+// optionalAddr reads a listen address that can be switched off with "off";
+// an empty result means off.
+func (p *parser) optionalAddr(key, def string) string {
+	if v, ok := p.env[key]; ok && strings.EqualFold(v, Off) {
+		return ""
+	}
+	if def == "" {
+		if _, ok := p.env[key]; !ok {
+			return ""
+		}
+	}
+	return p.addr(key, def)
+}
+
+// tlsVersion reads a version of TLS from 1.0 to 1.3.
+func (p *parser) tlsVersion(key string, def uint16) uint16 {
+	v, ok := p.lookup(key)
+	if !ok {
+		return def
+	}
+	switch v {
+	case "1.0":
+		return tls.VersionTLS10
+	case "1.1":
+		return tls.VersionTLS11
+	case "1.2":
+		return tls.VersionTLS12
+	case "1.3":
+		return tls.VersionTLS13
+	default:
+		p.errorf("%s: %s is not one of 1.0, 1.1, 1.2, 1.3", key, strconv.Quote(v))
+		return def
+	}
 }
 
 func (p *parser) hosts(key, def string) []string {

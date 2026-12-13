@@ -111,6 +111,7 @@ var noteWords = map[string]string{
 	NoteFolded:          "Folded field values are joined with single spaces.",
 	NoteHostPlaceholder: "The request named no host that can stand in a URL; the URL names host.invalid.",
 	NoteParseError:      "Skopos did not read the request whole.",
+	NoteServerName:      "The request came over TLS with another server name (SNI), or with none.",
 }
 
 // creator is the version of this build, as the Go toolchain recorded it.
@@ -145,8 +146,12 @@ func CheckHAR(in Input) (*Refusal, []string) {
 		}
 	}
 	notes := in.bodyNotes()
-	if _, ok := urlHost(h); !ok {
+	host, ok := urlHost(h)
+	if !ok {
 		notes = append(notes, NoteHostPlaceholder)
+	}
+	if in.serverNameDiffers(host) {
+		notes = append(notes, NoteServerName)
 	}
 	if body, _ := in.payload(); !isText(body) {
 		notes = append(notes, NoteBodyBase64)
@@ -180,7 +185,7 @@ func WriteHAR(w io.Writer, in Input) (*Refusal, error) {
 	host, _ := urlHost(h)
 
 	req := harRequest{
-		Method: string(h.Method), URL: harURL(host, h.Target), HTTPVersion: string(h.Proto),
+		Method: string(h.Method), URL: harURL(in.scheme(), host, h.Target), HTTPVersion: string(h.Proto),
 		Cookies: []harPair{}, Headers: make([]harPair, 0, len(h.Fields)), QueryString: []harPair{},
 		HeadersSize: r.HeadSize, RequestTarget: string(h.Target),
 	}
@@ -239,18 +244,18 @@ func WriteHAR(w io.Writer, in Input) (*Refusal, error) {
 	return nil, json.MarshalWrite(w, f, jsontext.WithIndent("  "))
 }
 
-// harURL is the URL of the request: the host with a target that is a
-// path, a target that is a URL itself, and the root of the host for any
+// harURL is the URL of the request: scheme and host with a target that is
+// a path, a target that is a URL itself, and the root of the host for any
 // other form (an authority or "*"), which _requestTarget keeps exactly.
-func harURL(host string, target []byte) string {
+func harURL(scheme, host string, target []byte) string {
 	t := string(target)
 	switch {
 	case strings.HasPrefix(t, "/"):
-		return "http://" + host + t
+		return scheme + host + t
 	case hasPrefixFold(t, "http://"), hasPrefixFold(t, "https://"):
 		return t
 	default:
-		return "http://" + host + "/"
+		return scheme + host + "/"
 	}
 }
 

@@ -53,6 +53,16 @@ A request turned away in step 2 or 3 gives its place in the capture window back.
 - When the own parser fails on such a request, there is nothing to match it by; it is counted as `malformed`. Matching and recording recover from a panic on their own, because they run after `net/http` handed the connection back, outside its recovery of handlers; such a request is counted as `malformed` as well.
 - Before `net/http` closes a connection with bytes left unread, such as after a `431`, it half-closes it and waits briefly. `Conn` passes the half-close on to the TCP connection; otherwise the kernel would answer the unread bytes with a reset, which can discard the answer before the client reads it.
 
+## TLS
+
+- The HTTPS listener and the HTTP listener share one capture server: the groups, the limits, the connection slots and the queue. Each connection knows its scheme, which decides the default port its host loses when it is matched (see [groups.md](groups.md)).
+- `Conn` wraps the TLS connection, so that it records the bytes after decryption, exactly as on the HTTP listener. Below the TLS connection, a thin wrapper counts the bytes the client sent and leads `GetCertificate` to the `Conn` above, which keeps the server name and the offered protocols of the ClientHello. Version and cipher suite come from the connection state once a request was read.
+- `net/http` sees no `*tls.Conn` and does no handshake of its own. The handshake runs on the first read of `net/http`, in the goroutine of the connection, so a slow client never holds up `Accept`. Its reads are bounded by the read deadline `net/http` sets for the head; its writes by a write deadline of the same length, set when the connection is accepted, until `net/http` sets its own.
+- A connection that sent bytes but never finished its handshake is counted as `tls_handshake` when it closes. One that finished its handshake and sent nothing more is not counted, like a connection that sent nothing on the HTTP listener.
+- Session tickets are off, so every connection makes a full handshake and every ClientHello shows what its client offers.
+- Before unread bytes (`431`), the half-close of `net/http` reaches `tls.Conn.CloseWrite`, which sends the alert that ends the TLS stream (`close_notify`); a client stops reading there, before the reset that closing with unread bytes causes. Closing the TLS connection sends the same alert.
+- Certificates come from package `internal/tlsca`: the CA in the data directory, and a leaf for each host made in memory and cached (at most 1024, least recently used first out). The name of a leaf is checked before it goes into a certificate; a server name that is no valid DNS name or IP address gets the leaf of the local address. Two keys per process, ECDSA P-256 and RSA 2048, serve all leaves: a key per leaf would let any client make Skopos generate keys.
+
 ## Connections that never reach a group
 
 - At most `SKOPOS_CAPTURE_MAX_CONNECTIONS` connections are served at a time. A connection beyond that is accepted and closed at once, and counted as `connection_limit`. Leaving it in the backlog of the kernel would drop it without a trace.
