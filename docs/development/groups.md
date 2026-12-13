@@ -21,6 +21,7 @@ Package `internal/group` decides which group takes a request, whether the group 
 
 - The capture role keeps a snapshot of the groups in memory and a count for each open capture window. A request reserves its place in the window before it is answered, so that the answer never waits for the store. The store counts again when it writes the request and closes the window at its limit, as a last guard.
 - Every change to the groups goes through `group.Service`, which reloads the snapshot afterwards, also when the caller has gone away in the meantime. The count of a window that stays open survives the reload. A request that cannot be handed to the store after all gives its place back.
+- A window keeps the limit the group had when it started. A changed limit applies from the next start; until then, the UI shows the limit of the open window.
 
 ## Responses
 
