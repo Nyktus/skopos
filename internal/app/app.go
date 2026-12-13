@@ -21,6 +21,7 @@ import (
 	"github.com/Koebes26/skopos/internal/events"
 	"github.com/Koebes26/skopos/internal/group"
 	"github.com/Koebes26/skopos/internal/httpx"
+	"github.com/Koebes26/skopos/internal/indexer"
 	"github.com/Koebes26/skopos/internal/store/sqlite"
 	"github.com/Koebes26/skopos/internal/ui"
 	"github.com/Koebes26/skopos/web"
@@ -86,6 +87,26 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 		n, err := st.StoredBytes(ctx)
 		return n, nil, err
 	}
+	// The analysis after writing serves the filters of the UI, so it runs
+	// with the UI role. It stops before the store closes, because that was
+	// deferred earlier.
+	var idx *indexer.Indexer
+	if cfg.Has(config.RoleUI) {
+		idx = indexer.New(indexer.Options{
+			Store: st, Version: api.IndexVersion, Derive: api.IndexEntryOf, Logger: logger,
+			Indexed: func() { hub.Publish(events.Requests | events.Status) },
+		})
+		ictx, stopIndex := context.WithCancel(context.WithoutCancel(ctx))
+		indexDone := make(chan struct{})
+		go func() {
+			defer close(indexDone)
+			idx.Run(ictx)
+		}()
+		defer func() {
+			stopIndex()
+			<-indexDone
+		}()
+	}
 	// flush writes what the capture role queued; nil without the role or
 	// once it ran.
 	var flush func(context.Context) error
@@ -114,6 +135,9 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 				k |= events.Status
 			}
 			hub.Publish(k)
+			if stored && idx != nil {
+				idx.Wake()
+			}
 		}
 		capt, cerr := capture.NewServer(ctx, st, router, copts, logger)
 		if cerr != nil {
@@ -153,7 +177,7 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 		opts := ui.Options{Hosts: cfg.UI.Hosts, API: api.Handler(api.Options{
 			Store: st, Groups: group.NewService(st, publish), Usage: usage,
 			StorageLimit: cfg.MaxStorageBytes, Logger: logger,
-			Events: hub.Handler(events.StreamOptions{}),
+			Events: hub.Handler(events.StreamOptions{}), IndexPending: idx.Pending,
 		}), Files: web.Dist()}
 		if cfg.SignInRequired() {
 			throttle := auth.NewThrottle(auth.DefaultBurst, auth.DefaultInterval, auth.DefaultMaxEntries, time.Now)

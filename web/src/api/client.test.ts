@@ -9,6 +9,7 @@ import {
   deleteGroup,
   fromBase64,
   getBody,
+  getMatches,
   getRequest,
   getStatus,
   listRequests,
@@ -192,6 +193,40 @@ describe('Base64', () => {
       expect((await failure(listRequests(bad))).kind).toBe('invalid');
     }
     expect(calls).toHaveLength(2);
+  });
+
+  it('sends the search and the filters as the API names them, the term as typed', async () => {
+    const { calls } = fakeApi(() => json(200, { requests: [], next_before: null }));
+    await listRequests({ q: `' OR 1=1 -- &x=.*`, method: 'P\u0000ST', since: '2026-12-13T10:00:00Z', until: '', bodyMin: 0, bodyMax: null, finding: 'xss', anomaly: '' });
+    const url = new URL(calls[0]?.url ?? '', 'http://ui.test');
+    expect([...url.searchParams.keys()]).toEqual(['q', 'method', 'since', 'finding', 'body_min']);
+    expect(url.searchParams.get('q')).toBe(`' OR 1=1 -- &x=.*`);
+    expect(url.searchParams.get('method')).toBe('P\u0000ST');
+    expect(url.searchParams.get('body_min')).toBe('0');
+  });
+
+  it('reads the codes of a summary and the waiting analysis of the status, and refuses another shape', async () => {
+    fakeApi(() => json(200, { requests: [apiSummary({ analyzed: true, findings: ['xss'], anomalies: ['bare_lf'] })], next_before: null }));
+    const page = await listRequests();
+    expect(page.requests[0]).toMatchObject({ analyzed: true, findings: ['xss'], anomalies: ['bare_lf'] });
+    fakeApi(() => json(200, { requests: [apiSummary({ findings: [1] })], next_before: null }));
+    expect((await failure(listRequests())).kind).toBe('invalid');
+    fakeApi(() => json(200, apiStatus([], { pending: 4 })));
+    expect((await getStatus()).index).toEqual({ pending: 4 });
+    fakeApi(() => json(200, apiStatus([], null)));
+    expect((await getStatus()).index).toBeNull();
+    fakeApi(() => json(200, { ...apiStatus(), index: { pending: 'x' } }));
+    expect((await failure(getStatus())).kind).toBe('invalid');
+  });
+
+  it('asks the server where a term occurs and refuses a place in an unknown part', async () => {
+    const { calls } = fakeApi(() => json(200, { matches: [{ in: 'body_decoded', range: [1, 4] }], count: 3 }));
+    const m = await getMatches(5, 'a&b c');
+    expect(calls[0]?.url).toBe('/api/requests/5/matches?q=a%26b+c');
+    expect(m).toEqual({ matches: [{ in: 'body_decoded', range: [1, 4] }], count: 3 });
+    fakeApi(() => json(200, { matches: [{ in: 'trailing', range: [1, 4] }], count: 1 }));
+    expect((await failure(getMatches(5, 'abc'))).kind).toBe('invalid');
+    expect((await failure(getMatches(0, 'abc'))).kind).toBe('invalid');
   });
 
   it('reads a captured request with every value as bytes, refusing spans that run backwards', async () => {

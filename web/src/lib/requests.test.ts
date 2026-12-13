@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CapturedRequest, Finding, RequestSummary } from '../api/client';
 import { utf8 } from './bytes';
-import { detailOf, findingMarks, findingWords, galleyLines, placeFindings, slipOf } from './requests';
+import { anomalyChoices, anomalyTitle, detailOf, findingChoices, findingMarks, findingTitle, findingWords, galleyLines, placeFindings, slipOf } from './requests';
 
 const markup = '<img src=x onerror=alert(1)>';
 
@@ -28,6 +28,9 @@ function summary(over: Partial<RequestSummary> = {}): RequestSummary {
     trailingSize: 0,
     parseError: '',
     responseStatus: 200,
+    analyzed: true,
+    findings: [],
+    anomalies: [],
     ...over,
   };
 }
@@ -312,5 +315,60 @@ describe('slipOf', () => {
     expect(slipOf(summary({ shortened: true }), 'g').marks).toEqual(['cut']);
     expect(slipOf(summary({ parseError: 'head_unparsed' }), 'g').marks).toEqual(['conflict']);
     expect(slipOf(summary({ headSize: 10, bodySize: 20, trailingSize: 3 }), 'g').size).toBe(33);
+  });
+
+  it('marks the kinds of the codes the analysis stored, an attack first, each once', () => {
+    expect(slipOf(summary({ findings: ['base64', 'hash', 'xss'], anomalies: ['bare_lf', 'obs_fold'] }), 'g').marks).toEqual(['attack', 'conflict', 'differs', 'recognized']);
+    expect(slipOf(summary({ findings: ['jwt_header'] }), 'g').marks).toEqual(['recognized']);
+    expect(slipOf(summary({ findings: ['analysis_partial'], shortened: true }), 'g').marks).toEqual(['cut']);
+    expect(slipOf(summary({ anomalies: ['duplicate_host'], parseError: 'head_unparsed' }), 'g').marks).toEqual(['conflict', 'duplicate']);
+    // A code the UI does not know marks nothing: its kind is unknown.
+    expect(slipOf(summary({ findings: ['future_code'], anomalies: ['future_anomaly'] }), 'g').marks).toEqual([]);
+  });
+});
+
+describe('choices of the filters', () => {
+  it('offers every finding a request can be filtered by with its title, and none that only stands inside another', () => {
+    const codes = findingChoices.map((c) => c.code);
+    expect(codes).toContain('sql_injection');
+    expect(codes).toContain('jwt');
+    expect(codes).not.toContain('jwt_header');
+    expect(findingChoices.every((c) => c.title !== '' && !c.title.endsWith('.') && !c.title.startsWith('Pattern'))).toBe(true);
+    expect(findingTitle('xss')).toBe('Script injection marker');
+    expect(findingTitle('nope')).toBe('nope');
+    expect(anomalyChoices.map((c) => c.code)).toContain('content_length_with_transfer_encoding');
+    expect(anomalyTitle('bare_lf')).toBe('Bare line feed');
+  });
+});
+
+describe('detailOf with a search', () => {
+  it('puts the places of the server into the raw bytes and the body view, shifted and cut', () => {
+    const head = utf8('GET /union HTTP/1.1\r\n\r\n');
+    const body = { bytes: utf8('a union b'), total: 9 };
+    const matches = {
+      matches: [
+        { in: 'head' as const, range: [5, 10] as [number, number] },
+        { in: 'body' as const, range: [2, 7] as [number, number] },
+        { in: 'body' as const, range: [8, 20] as [number, number] },
+        { in: 'body_decoded' as const, range: [0, 3] as [number, number] },
+      ],
+      count: 7,
+    };
+    const d = detailOf(captured(head), 'g', body, { part: body, decoded: false }, { term: 'union', matches });
+    expect(d.search).toEqual({ term: 'union', count: 7, listed: 4 });
+    expect(d.rawMatches).toEqual([
+      [5, 10],
+      [head.length + 2, head.length + 7],
+      [head.length + 8, head.length + 9],
+    ]);
+    expect(d.bodyMatches).toEqual([
+      [2, 7],
+      [8, 9],
+    ]);
+    const decoded = detailOf(captured(head), 'g', body, { part: body, decoded: true }, { term: 'union', matches });
+    expect(decoded.bodyMatches).toEqual([[0, 3]]);
+    const none = detailOf(captured(head), 'g', body, { part: body, decoded: false });
+    expect(none.search).toBeNull();
+    expect(none.rawMatches).toEqual([]);
   });
 });

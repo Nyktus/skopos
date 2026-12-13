@@ -85,3 +85,13 @@ SPDX-License-Identifier: Apache-2.0
   border-bottom-color: var(--proof);
   background: var(--proof-wash);
 }
+
+/* A place where the search term matched: framed on a turquoise wash, so
+   that it reads apart from the underline of a note, and the colour of the
+   bytes stays as it is. */
+.byte-match {
+  color: inherit;
+  background: var(--turquoise-wash);
+  outline: 1px solid var(--turquoise-ink);
+  outline-offset: -1px;
+}

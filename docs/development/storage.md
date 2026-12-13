@@ -8,6 +8,7 @@ Skopos keeps its state behind the interface in `internal/store`. The SQLite impl
 - `WriteBatch` is the only way captured requests reach the store. It counts each request in its window and stops a window that reaches its limit, in the same transaction. A request beyond the limit is counted as dropped, never stored. Requests and counts of a group that was deleted in the meantime are discarded.
 - Deleting a group deletes its windows, requests and counts, and returns how many requests it deleted, counted in the same transaction. `GroupRequestCounts` gives the number of stored requests of every group, which the UI shows before an analyst deletes one.
 - There are at most `store.MaxGroups` groups, because the capture role checks every request against all of them. The rules of paths, hosts and responses live in `internal/group` (see [groups.md](groups.md)); the store only refuses what it cannot keep faithfully.
+- The analysis after writing reads its backlog with `IndexBacklog` and stores codes and the text of the search with `WriteIndex`, versioned, apart from `WriteBatch` (see [analysis.md](analysis.md) and [search.md](search.md)). `Requests` filters by them; a request without an entry is never found by them.
 - Errors that callers act on are `store.ErrNotFound`, `store.ErrConflict` and `store.ErrInvalid`, tested with `errors.Is`.
 
 ## Schema
@@ -19,6 +20,7 @@ Skopos keeps its state behind the interface in `internal/store`. The SQLite impl
 - Bodies live in their own table, so that lists of requests never read them. The body is stored as it arrived on the connection, with the framing of a chunked transfer coding; the decoded body is derived when it is read. Bytes that followed the request (`trailing`, at most 4 KiB) live in the same table; `requests.trailing_size` counts all of them.
 - `StoredBytes` sums heads, bodies and trailing bytes. The capture role bounds this sum; it is not the size of the database file.
 - Counts of requests that were not recorded carry a group when the reason has one: `group_stopped`, `limit_reached` and `store_error` always, `queue_full` and `storage_full` when the request had matched a group. `no_group`, `connection_limit`, `malformed` and `incomplete` arise before or without a match and never carry a group.
+- `request_index` holds the version of the analysis of each request, `request_codes` its codes for the filters, and the virtual table `request_text` the text of the search. They hang on the request and go with it; the text table keeps no content, so a trigger removes its entry.
 - Times are microseconds since the Unix epoch, UTC, which is the precision of PostgreSQL.
 - A group runs while it has an open capture window. There is no state column; a unique partial index allows at most one open window per group.
 - Request IDs are never reused, so that a link or an export never points to a different request.

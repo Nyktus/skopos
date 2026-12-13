@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 import { computed, ref, watch } from 'vue';
 import type { GalleyLine } from '../model';
 import { alarmKinds } from '../model';
+import { pieces } from '../lib/marks';
 import AppIcon from './AppIcon.vue';
 import ByteText from './ByteText';
 import ProofMark from './ProofMark.vue';
@@ -23,6 +24,8 @@ const props = defineProps<{
   maxChars?: number;
   // A line, counted from 0, that starts pinned, for a view that opens on it.
   initialPin?: number;
+  // Places [start, end) in raw where a search term matched; framed.
+  matches?: [number, number][];
 }>();
 
 const emit = defineEmits<{
@@ -42,25 +45,19 @@ watch(
   },
 );
 
-// pieces splits a line where notes mark a part of it.
+// Each line is split where notes mark a part of it and where a search term
+// matched. The first noted piece sends the leader to the margin.
 const prepared = computed(() =>
   props.lines.map((l) => {
-    const hits = l.notes
-      .flatMap((n) => (n.range ? [n.range, ...(n.more ?? [])] : (n.more ?? [])).map((range) => ({ range, alarm: alarmKinds.includes(n.kind) })))
-      .map((h) => ({ ...h, range: [Math.max(l.start, h.range[0]), Math.min(l.end, h.range[1])] as [number, number] }))
-      .filter((h) => h.range[0] < h.range[1])
-      .sort((a, b) => a.range[0] - b.range[0]);
-    const pieces: { bytes: Uint8Array; hit: null | 'alarm' | 'note'; leader: boolean }[] = [];
-    let at = l.start;
-    hits.forEach((h, i) => {
-      if (h.range[0] < at) return;
-      if (h.range[0] > at) pieces.push({ bytes: props.raw.subarray(at, h.range[0]), hit: null, leader: false });
-      pieces.push({ bytes: props.raw.subarray(h.range[0], h.range[1]), hit: h.alarm ? 'alarm' : 'note', leader: i === 0 });
-      at = h.range[1];
+    const marks = l.notes.flatMap((n) => (n.range ? [n.range, ...(n.more ?? [])] : (n.more ?? [])).map((range) => ({ range, alarm: alarmKinds.includes(n.kind) })));
+    let leader = false;
+    const parts = pieces(l.start, l.end, marks, props.matches ?? []).map((p) => {
+      const first = p.mark !== null && !leader;
+      if (first) leader = true;
+      return { bytes: props.raw.subarray(p.from, p.to), hit: p.mark, match: p.match, leader: first };
     });
-    if (at < l.end || pieces.length === 0) pieces.push({ bytes: props.raw.subarray(at, l.end), hit: null, leader: false });
     const alarm = l.notes.some((n) => alarmKinds.includes(n.kind));
-    return { ...l, pieces, alarm, wholeLine: alarm && hits.length === 0 && l.terminator !== 'lf' };
+    return { ...l, pieces: parts, alarm, wholeLine: alarm && !leader && l.terminator !== 'lf' };
   }),
 );
 
@@ -124,9 +121,11 @@ function copyLine(i: number) {
           class="galley__bytes"
           :class="{ 'galley__bytes--alarm': line.wholeLine }"
         >
-          <template
+          <component
+            :is="piece.match ? 'mark' : 'span'"
             v-for="(piece, p) in line.pieces"
             :key="p"
+            :class="{ 'byte-match': piece.match }"
           >
             <span
               v-if="piece.hit"
@@ -141,7 +140,7 @@ function copyLine(i: number) {
               :bytes="piece.bytes"
               :max-chars="maxChars ?? 400"
             />
-          </template>
+          </component>
         </span>
         <span
           class="galley__ending"

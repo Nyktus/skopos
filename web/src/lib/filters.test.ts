@@ -1,0 +1,71 @@
+// SPDX-FileCopyrightText: The Skopos Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import { describe as suite, expect, it } from 'vitest';
+import { describe, filtered, filterOf, queryOf, timeInput, timeOfInput, usesAnalysis } from './filters';
+
+suite('filters', () => {
+  it('reads the filter from the address and leaves out values not of their form', () => {
+    expect(filterOf({ group: '3', q: 'union', method: 'POST', since: '2026-12-13T10:00:00Z', body_min: '0', body_max: '1024', finding: 'xss', anomaly: 'bare_lf' })).toEqual({
+      group: 3,
+      q: 'union',
+      method: 'POST',
+      since: '2026-12-13T10:00:00Z',
+      until: '',
+      bodyMin: 0,
+      bodyMax: 1024,
+      finding: 'xss',
+      anomaly: 'bare_lf',
+    });
+    const bad = filterOf({ group: '0', body_min: '-1', body_max: '01', q: ['a', 'b'] });
+    expect(bad.group).toBeNull();
+    expect(bad.bodyMin).toBeNull();
+    expect(bad.bodyMax).toBeNull();
+    expect(bad.q).toBe('');
+    expect(filterOf({ group: '9007199254740993' }).group).toBeNull();
+  });
+
+  it('writes the filter into the address and keeps everything else', () => {
+    expect(queryOf({ group: 2, q: 'a b', bodyMin: 0, bodyMax: null, finding: '' }, { tab: 'x', q: 'old', finding: 'xss', anomaly: 'bare_lf' })).toEqual({
+      tab: 'x',
+      group: '2',
+      q: 'a b',
+      body_min: '0',
+    });
+    expect(queryOf({}, { group: '1' })).toEqual({});
+  });
+
+  it('tells what narrows the list and what needs the analysis', () => {
+    expect(filtered({ group: 1 })).toBe(false);
+    expect(filtered({ bodyMax: 0 })).toBe(true);
+    expect(filtered({ method: 'GET' })).toBe(true);
+    expect(usesAnalysis({ method: 'GET', bodyMin: 1 })).toBe(false);
+    for (const f of [{ q: 'abc' }, { finding: 'xss' }, { anomaly: 'bare_lf' }]) expect(usesAnalysis(f)).toBe(true);
+  });
+
+  it('turns times between the field and RFC 3339 in UTC', () => {
+    expect(timeOfInput('2026-12-13T10:00')).toBe('2026-12-13T10:00:00Z');
+    expect(timeOfInput('2026-12-13T10:00:05')).toBe('2026-12-13T10:00:05Z');
+    expect(timeOfInput('')).toBe('');
+    expect(timeOfInput('yesterday')).toBe('');
+    expect(timeInput('2026-12-13T10:00:05.123456Z')).toBe('2026-12-13T10:00:05');
+    expect(timeInput('2026-12-13T10:00:05+01:00')).toBe('');
+  });
+
+  it('describes the filter, keeping typed values apart from its own words', () => {
+    const parts = describe(
+      { group: 1, q: 'x<b>', method: 'GET', since: '2026-12-13T10:00:00Z', bodyMin: 1024, bodyMax: 2048, finding: 'xss', anomaly: 'bare_lf' },
+      { group: () => '/hooks', finding: (c) => `F ${c}`, anomaly: (c) => `A ${c}` },
+    );
+    expect(parts).toEqual([
+      { text: '/hooks' },
+      { text: 'containing', value: 'x<b>' },
+      { text: 'method', value: 'GET' },
+      { text: 'from 2026-12-13 10:00:00 UTC' },
+      { text: 'body of 1024 to 2048 bytes' },
+      { text: 'finding: F xss' },
+      { text: 'anomaly: A bare_lf' },
+    ]);
+    expect(describe({ bodyMax: 0 }, { group: String, finding: String, anomaly: String })).toEqual([{ text: 'body of at most 0 bytes' }]);
+  });
+});

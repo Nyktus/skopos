@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The Skopos Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import type { Anomaly, BodyPart, CapturedRequest, Finding, RequestSummary, Span } from '../api/client';
+import type { Anomaly, BodyPart, CapturedRequest, Finding, Matches, RequestSummary, Span } from '../api/client';
 import { bodyPath } from '../api/client';
 import type { ByteMark, GalleyLine, MarginNote, MarkKind, RequestDetail, RequestSlip } from '../model';
 import { alarmKinds } from '../model';
@@ -169,6 +169,39 @@ export function findingWords(f: Finding): { kind: MarkKind; title: string; text:
   }
 }
 
+// The codes of findings a list can be filtered by, with the title of their
+// note. Findings that only stand inside another (the parts of a token) are
+// filtered by the finding they belong to.
+const findingCodes = [
+  'path_traversal', 'sql_injection', 'xss', 'template_injection', 'shell_injection', 'crlf_injection', 'log4shell',
+  'probe_path', 'scanner_user_agent', 'oast_domain', 'jwt', 'base64', 'percent_encoding', 'hex', 'hash', 'high_entropy',
+  'analysis_partial', 'analysis_failed',
+];
+
+export interface CodeChoice {
+  code: string;
+  title: string;
+}
+
+function untitled(title: string): string {
+  return title.replace(/\.$/, '');
+}
+
+// A finding with nothing but its code, for words that do not depend on the
+// rest.
+function bareFinding(code: string): Finding {
+  return { code, variant: '', in: '', range: null, parent: null, decoded: null, decodedSize: 0, truncated: false };
+}
+
+export const findingChoices: CodeChoice[] = findingCodes.map((code) => ({
+  code,
+  title: untitled(findingWords(bareFinding(code)).title),
+}));
+
+export function findingTitle(code: string): string {
+  return findingChoices.find((c) => c.code === code)?.title ?? code;
+}
+
 // Codes whose decoded bytes are the value they were found in once it is
 // percent-decoded, rather than an encoding of their own.
 const decodedForm = new Set([...Object.keys(attackWords), 'log4shell', 'oast_domain', 'scanner_user_agent']);
@@ -284,6 +317,12 @@ const parseErrorWords: Record<string, string> = {
   framing_mismatch: 'The HTTP server and Skopos disagree about where the body ends.',
 };
 
+export const anomalyChoices: CodeChoice[] = Object.entries(anomalyWords).map(([code, w]) => ({ code, title: untitled(w.title) }));
+
+export function anomalyTitle(code: string): string {
+  return anomalyChoices.find((c) => c.code === code)?.title ?? code;
+}
+
 function wordsOf(code: string) {
   return anomalyWords[code] ?? { kind: 'differs' as MarkKind, title: 'Structural oddity.', text: () => `Reported as ${code}.` };
 }
@@ -339,7 +378,26 @@ export function galleyLines(head: Uint8Array, end: number, anomalies: Anomaly[])
 
 // detailOf builds the detail of a captured request. body is the preview as
 // received; shown is the part the body view shows, decoded or as received.
-export function detailOf(c: CapturedRequest, group: string, body: BodyPart, shown: { part: BodyPart; decoded: boolean }): RequestDetail {
+// matchesIn lists the places of a search in one part, shifted by base and
+// cut to the length of what a view shows.
+function matchesIn(m: Matches | null, part: string, base: number, length: number): [number, number][] {
+  const out: [number, number][] = [];
+  for (const x of m?.matches ?? []) {
+    if (x.in !== part) continue;
+    const from = base + x.range[0];
+    const to = Math.min(base + x.range[1], length);
+    if (from < to) out.push([from, to]);
+  }
+  return out;
+}
+
+export function detailOf(
+  c: CapturedRequest,
+  group: string,
+  body: BodyPart,
+  shown: { part: BodyPart; decoded: boolean },
+  search: { term: string; matches: Matches } | null = null,
+): RequestDetail {
   const r = c.request;
   const headEnd = c.head.length;
   const { lines, rest } = galleyLines(c.head, c.parsed.end, c.anomalies);
@@ -397,6 +455,9 @@ export function detailOf(c: CapturedRequest, group: string, body: BodyPart, show
     body: shown.part.bytes,
     bodyMarks: findingMarks(c.findings, shown.decoded ? 'body_decoded' : 'body', 0, shown.part.bytes.length),
     rawMarks: [...findingMarks(c.findings, 'head', 0, headEnd), ...findingMarks(c.findings, 'body', headEnd, raw.length)],
+    search: search ? { term: search.term, count: search.matches.count, listed: search.matches.matches.length } : null,
+    rawMatches: search ? [...matchesIn(search.matches, 'head', 0, headEnd), ...matchesIn(search.matches, 'body', headEnd, raw.length)] : [],
+    bodyMatches: search ? matchesIn(search.matches, shown.decoded ? 'body_decoded' : 'body', 0, shown.part.bytes.length) : [],
     malformed: c.parsed.method === null,
     notes,
     trailing: c.trailing,
@@ -420,11 +481,26 @@ function hidden(b: Uint8Array | null): boolean {
   return b !== null && segments(b).some((s) => s.kind === 'mark');
 }
 
+// The mark a code of the analysis gets in a slip: the mark of its note in
+// the detail. A code the UI does not know marks nothing, because its kind
+// is unknown.
+function codeMark(code: string, kind: 'finding' | 'anomaly'): MarkKind | null {
+  if (kind === 'anomaly') return anomalyWords[code]?.kind ?? null;
+  if (!findingCodes.includes(code) && !code.startsWith('jwt_')) return null;
+  return findingWords(bareFinding(code)).kind;
+}
+
 export function slipOf(r: RequestSummary, group: string): RequestSlip {
   const marks: MarkKind[] = [];
   if (r.parseError) marks.push('conflict');
   if (hidden(r.method) || hidden(r.target) || hidden(r.path)) marks.push('invisible');
   if (r.shortened || r.bodyStored < r.bodySize || !r.bodySizeExact) marks.push('cut');
+  // The codes the analysis stored: one mark per kind, an attack first,
+  // because it is what an analyst scans the list for.
+  const found = [...r.findings.map((c) => codeMark(c, 'finding')), ...r.anomalies.map((c) => codeMark(c, 'anomaly'))];
+  for (const kind of ['attack', 'conflict', 'duplicate', 'differs', 'recognized', 'cut'] as const) {
+    if (found.includes(kind) && !marks.includes(kind)) marks.push(kind);
+  }
   return {
     id: String(r.id),
     received: r.receivedAt,

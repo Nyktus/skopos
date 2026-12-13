@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/Koebes26/skopos/internal/store"
 )
@@ -205,16 +206,19 @@ func addDrop(ctx context.Context, tx *sql.Tx, d store.Drop) error {
 // summaryColumns reads the values of a request whole; listColumns cuts
 // them for lists. substr and length count bytes on a BLOB. Only long values
 // go through substr, because substr turns an empty BLOB into NULL, which
-// would make an empty value look unreadable.
+// would make an empty value look unreadable. Both end with the version of
+// the analysis and its codes as kind:code, separated by commas.
 var (
+	indexColumns = `coalesce((SELECT i.version FROM request_index i WHERE i.request_id = r.id), 0),
+	(SELECT group_concat(c.kind || ':' || c.code, ',') FROM request_codes c WHERE c.request_id = r.id)`
 	summaryColumns = `r.id, r.group_id, r.window_id, r.received_at, r.peer_addr,
 	r.proto, r.method, r.target, r.path, r.host, r.head_size, r.body_size, r.body_size_exact,
-	r.body_stored, r.trailing_size, r.parse_error, r.response_status, 0`
+	r.body_stored, r.trailing_size, r.parse_error, r.response_status, 0, ` + indexColumns
 	listColumns = fmt.Sprintf(`r.id, r.group_id, r.window_id, r.received_at, r.peer_addr,
 	%[2]s, %[3]s, %[4]s, %[5]s, %[6]s,
 	r.head_size, r.body_size, r.body_size_exact, r.body_stored, r.trailing_size, r.parse_error, r.response_status,
 	max(coalesce(length(r.proto), 0), coalesce(length(r.method), 0), coalesce(length(r.target), 0),
-	    coalesce(length(r.path), 0), coalesce(length(r.host), 0)) > %[1]d`,
+	    coalesce(length(r.path), 0), coalesce(length(r.host), 0)) > %[1]d, `+indexColumns,
 		store.MaxListValueBytes, cut("r.proto"), cut("r.method"), cut("r.target"), cut("r.path"), cut("r.host"))
 )
 
@@ -243,34 +247,72 @@ func (s *Store) Request(ctx context.Context, id int64) (store.Request, error) {
 	return r, err
 }
 
-// The queries of Requests, by filter: group, before, after. Each filter has
-// its own constant text, so that SQLite picks the index that fits it.
-var listFrom = "SELECT " + listColumns + " FROM requests r "
+// listQuery builds the query of Requests. Every condition is a constant of
+// this function; only the values are bound.
+func listQuery(f *store.RequestFilter) (string, []any) {
+	var (
+		where []string
+		args  []any
+	)
+	add := func(cond string, v any) {
+		where = append(where, cond)
+		args = append(args, v)
+	}
+	if f.GroupID != 0 {
+		add("r.group_id = ?", f.GroupID)
+	}
+	if f.BeforeID != 0 {
+		add("r.id < ?", f.BeforeID)
+	}
+	if f.AfterID != 0 {
+		add("r.id > ?", f.AfterID)
+	}
+	if f.Search != "" {
+		add("r.id IN (SELECT rowid FROM request_text WHERE request_text MATCH ?)", ftsPhrase(f.Search))
+	}
+	if f.Method != nil {
+		add("r.method = ?", blob(f.Method))
+	}
+	if !f.Since.IsZero() {
+		add("r.received_at >= ?", micros(f.Since))
+	}
+	if !f.Until.IsZero() {
+		add("r.received_at < ?", micros(f.Until))
+	}
+	if f.MinBodySize != nil {
+		add("r.body_size >= ?", *f.MinBodySize)
+	}
+	if f.MaxBodySize != nil {
+		add("r.body_size <= ?", *f.MaxBodySize)
+	}
+	if f.Finding != "" {
+		add("r.id IN (SELECT request_id FROM request_codes WHERE kind = 'finding' AND code = ?)", f.Finding)
+	}
+	if f.Anomaly != "" {
+		add("r.id IN (SELECT request_id FROM request_codes WHERE kind = 'anomaly' AND code = ?)", f.Anomaly)
+	}
+	q := "SELECT " + listColumns + " FROM requests r "
+	if len(where) > 0 {
+		q += "WHERE " + strings.Join(where, " AND ") + " "
+	}
+	return q + "ORDER BY r.id DESC LIMIT ?", append(args, f.Limit)
+}
 
-var listQueries = map[[3]bool]string{
-	{false, false, false}: listFrom + "ORDER BY r.id DESC LIMIT ?",
-	{true, false, false}:  listFrom + "WHERE r.group_id = ? ORDER BY r.id DESC LIMIT ?",
-	{false, true, false}:  listFrom + "WHERE r.id < ? ORDER BY r.id DESC LIMIT ?",
-	{true, true, false}:   listFrom + "WHERE r.group_id = ? AND r.id < ? ORDER BY r.id DESC LIMIT ?",
-	{false, false, true}:  listFrom + "WHERE r.id > ? ORDER BY r.id DESC LIMIT ?",
-	{true, false, true}:   listFrom + "WHERE r.group_id = ? AND r.id > ? ORDER BY r.id DESC LIMIT ?",
-	{false, true, true}:   listFrom + "WHERE r.id < ? AND r.id > ? ORDER BY r.id DESC LIMIT ?",
-	{true, true, true}:    listFrom + "WHERE r.group_id = ? AND r.id < ? AND r.id > ? ORDER BY r.id DESC LIMIT ?",
+// ftsPhrase turns a term into an FTS5 string, so that the term is one phrase
+// and none of its characters is read as an operator of the query syntax:
+// inside double quotes, a double quote is written twice and every other
+// character stands for itself. The trigram tokenizer then matches the
+// phrase as a substring.
+func ftsPhrase(term string) string {
+	return `"` + strings.ReplaceAll(term, `"`, `""`) + `"`
 }
 
 // Requests lists captured requests, newest first.
 func (s *Store) Requests(ctx context.Context, f store.RequestFilter) ([]store.RequestSummary, error) {
-	if f.Limit < 1 || f.Limit > store.MaxListRequests || f.GroupID < 0 || f.BeforeID < 0 || f.AfterID < 0 {
-		return nil, fmt.Errorf("%w: list limit must be from 1 to %d", store.ErrInvalid, store.MaxListRequests)
+	if err := f.Check(); err != nil {
+		return nil, err
 	}
-	var args []any
-	for _, v := range []int64{f.GroupID, f.BeforeID, f.AfterID} {
-		if v != 0 {
-			args = append(args, v)
-		}
-	}
-	args = append(args, f.Limit)
-	q := listQueries[[3]bool{f.GroupID != 0, f.BeforeID != 0, f.AfterID != 0}]
+	q, args := listQuery(&f)
 	rows, err := s.r.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -292,11 +334,12 @@ func scanSummary(sc scanner, r *store.RequestSummary, extra ...any) error {
 		received   int64
 		parseError sql.NullString
 		status     sql.NullInt64
+		codes      sql.NullString
 	)
 	dest := append([]any{
 		&r.ID, &r.GroupID, &r.WindowID, &received, &r.PeerAddr,
 		&r.Proto, &r.Method, &r.Target, &r.Path, &r.Host, &r.HeadSize, &r.BodySize, &r.BodySizeExact,
-		&r.BodyStored, &r.TrailingSize, &parseError, &status, &r.Shortened,
+		&r.BodyStored, &r.TrailingSize, &parseError, &status, &r.Shortened, &r.IndexVersion, &codes,
 	}, extra...)
 	if err := sc.Scan(dest...); err != nil {
 		return err
@@ -304,7 +347,28 @@ func scanSummary(sc scanner, r *store.RequestSummary, extra ...any) error {
 	r.ReceivedAt = fromMicros(received)
 	r.ParseError = parseError.String
 	r.ResponseStatus = int(status.Int64)
+	r.Findings, r.Anomalies = splitCodes(codes.String)
 	return nil
+}
+
+// splitCodes reads the codes of a request as group_concat joined them, in
+// no particular order, and sorts them.
+func splitCodes(joined string) (findings, anomalies []string) {
+	findings, anomalies = []string{}, []string{}
+	if joined == "" {
+		return findings, anomalies
+	}
+	for _, kc := range strings.Split(joined, ",") {
+		kind, code, _ := strings.Cut(kc, ":")
+		if kind == "finding" {
+			findings = append(findings, code)
+		} else {
+			anomalies = append(anomalies, code)
+		}
+	}
+	slices.Sort(findings)
+	slices.Sort(anomalies)
+	return findings, anomalies
 }
 
 // Drops returns the counts of requests that were not recorded.

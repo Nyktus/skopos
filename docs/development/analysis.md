@@ -4,7 +4,9 @@ Package `internal/analysis` recognizes patterns in a captured request and report
 
 ## When it runs
 
-The analysis runs whenever the detail of a request is read, like the parsing of its structure. Its offsets therefore always fit the stored bytes, and better detectors apply to requests captured earlier. The capture role and the writer of the store never run it, so it cannot slow down capturing. A filter by finding will need the codes of every request; they will be stored by a separate pass after writing, never by the writer.
+The analysis runs whenever the detail of a request is read, like the parsing of its structure. Its offsets therefore always fit the stored bytes, and better detectors apply to requests captured earlier. The capture role and the writer of the store never run it, so it cannot slow down capturing.
+
+The filters of the list need the codes of every request. Package `internal/indexer` stores them, together with the text of the search (see [search.md](search.md)), in a pass of its own after writing: it runs with the UI role, reads the requests that are due in the order of their IDs, analyzes them and writes their codes in small transactions, so that the writer of the capture role never waits long for the write lock. Every entry carries the version of what derived it (`api.IndexVersion`, made of `analysis.Version`, the version of the anomalies and `search.Version`); when a new build raises one of them, the pass analyzes every stored request again, and until it reaches a request, filters use its old codes. Raise `analysis.Version` whenever a change of a detector can change the codes it reports for a stored request.
 
 ## Limits
 
@@ -52,5 +54,6 @@ The list of attack markers is small on purpose. Each marks the bytes it found, s
 ## Adding a detector
 
 - Return offsets in the bytes it was given, a code, and a variant from a fixed list in the code. Never a sentence, never captured bytes outside `Decoded`.
-- Add the words for the code to `web/src/lib/requests.ts` and say which mark it gets.
+- Add the words for the code to `web/src/lib/requests.ts` and say which mark it gets; add it to the codes the list can be filtered by, unless it only stands inside another finding.
+- Raise `analysis.Version`, so that stored requests are analyzed again.
 - Test it with hostile input (NUL, invalid UTF-8, very long runs) and with the near misses that must not match, add its worst input to `TestWorstCase`, and keep `FuzzAnalyze` passing.

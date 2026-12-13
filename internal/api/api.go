@@ -50,6 +50,9 @@ type Options struct {
 	Logger       *slog.Logger
 	// Events serves the stream of changes at /api/events; nil answers 404.
 	Events http.Handler
+	// IndexPending returns how many requests wait for the analysis that
+	// the filters and the search use; nil without it in this process.
+	IndexPending func(context.Context) (int64, error)
 }
 
 type api struct {
@@ -58,6 +61,8 @@ type api struct {
 	usage  func(context.Context) (int64, *int64, error)
 	limit  int64
 	logger *slog.Logger
+
+	indexPending func(context.Context) (int64, error)
 }
 
 // Handler returns the handler of every path under /api/.
@@ -65,7 +70,10 @@ func Handler(opts Options) http.Handler {
 	if opts.Store == nil || opts.Groups == nil || opts.Usage == nil || opts.Logger == nil {
 		panic("api: store, groups, usage and logger are required")
 	}
-	a := &api{st: opts.Store, groups: opts.Groups, usage: opts.Usage, limit: opts.StorageLimit, logger: opts.Logger}
+	a := &api{
+		st: opts.Store, groups: opts.Groups, usage: opts.Usage, limit: opts.StorageLimit, logger: opts.Logger,
+		indexPending: opts.IndexPending,
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/groups", a.listGroups)
 	mux.HandleFunc("POST /api/groups", a.createGroup)
@@ -81,6 +89,7 @@ func Handler(opts Options) http.Handler {
 	mux.HandleFunc("GET /api/requests/{id}", a.getRequest)
 	mux.HandleFunc("GET /api/requests/{id}/body", a.getBody)
 	mux.HandleFunc("GET /api/requests/{id}/body/decoded", a.getDecodedBody)
+	mux.HandleFunc("GET /api/requests/{id}/matches", a.matches)
 	mux.HandleFunc("GET /api/status", a.status)
 	if opts.Events != nil {
 		mux.Handle("GET /api/events", opts.Events)

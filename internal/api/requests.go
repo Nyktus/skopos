@@ -6,10 +6,15 @@ package api
 import (
 	"bytes"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/Koebes26/skopos/internal/analysis"
 	"github.com/Koebes26/skopos/internal/rawhttp"
+	"github.com/Koebes26/skopos/internal/search"
 	"github.com/Koebes26/skopos/internal/store"
 )
 
@@ -37,6 +42,11 @@ type summaryJSON struct {
 	TrailingSize   int64   `json:"trailing_size"`
 	ParseError     string  `json:"parse_error"`
 	ResponseStatus int     `json:"response_status"`
+	// Analyzed reports that Findings and Anomalies come from the current
+	// analysis; until then, filters by them and the search skip the request.
+	Analyzed  bool     `json:"analyzed"`
+	Findings  []string `json:"findings"`
+	Anomalies []string `json:"anomalies"`
 }
 
 func summaryOf(s store.RequestSummary) summaryJSON {
@@ -45,29 +55,22 @@ func summaryOf(s store.RequestSummary) summaryJSON {
 		PeerAddr: s.PeerAddr, Method: s.Method, Target: s.Target, Proto: s.Proto, Path: s.Path, Host: s.Host,
 		Shortened: s.Shortened, HeadSize: s.HeadSize, BodySize: s.BodySize, BodySizeExact: s.BodySizeExact,
 		BodyStored: s.BodyStored, TrailingSize: s.TrailingSize, ParseError: s.ParseError, ResponseStatus: s.ResponseStatus,
+		Analyzed: s.IndexVersion == IndexVersion, Findings: nonNilCodes(s.Findings), Anomalies: nonNilCodes(s.Anomalies),
 	}
 }
 
-func (a *api) listRequests(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	f := store.RequestFilter{Limit: DefaultListLimit}
-	for name, dst := range map[string]*int64{"group": &f.GroupID, "before": &f.BeforeID, "after": &f.AfterID} {
-		if v, ok := q[name]; ok {
-			id, valid := parseID(v[0])
-			if len(v) != 1 || !valid {
-				writeError(w, http.StatusBadRequest, "invalid", "group, before and after must be IDs")
-				return
-			}
-			*dst = id
-		}
+func nonNilCodes(c []string) []string {
+	if c == nil {
+		return []string{}
 	}
-	if v, ok := q["limit"]; ok {
-		n, valid := parseID(v[0])
-		if len(v) != 1 || !valid || n > store.MaxListRequests {
-			writeError(w, http.StatusBadRequest, "invalid", "limit must be from 1 to "+strconv.Itoa(store.MaxListRequests))
-			return
-		}
-		f.Limit = int(n)
+	return c
+}
+
+func (a *api) listRequests(w http.ResponseWriter, r *http.Request) {
+	f, msg := filterOf(r.URL.Query())
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, "invalid", msg)
+		return
 	}
 	list, err := a.st.Requests(r.Context(), f)
 	if err != nil {
@@ -84,6 +87,138 @@ func (a *api) listRequests(w http.ResponseWriter, r *http.Request) {
 	if len(list) == f.Limit {
 		next := list[len(list)-1].ID
 		out.NextBefore = &next
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// filterOf reads the filter of a list from the query. Each parameter may
+// appear once; an error is a fixed sentence that names the parameter, never
+// its value.
+func filterOf(q url.Values) (store.RequestFilter, string) {
+	f := store.RequestFilter{Limit: DefaultListLimit}
+	for name := range q {
+		if !slices.Contains(listParams, name) {
+			return f, "unknown parameter; the list takes " + strings.Join(listParams, ", ")
+		}
+		if len(q[name]) != 1 {
+			return f, "each parameter may appear once"
+		}
+	}
+	for name, dst := range map[string]*int64{"group": &f.GroupID, "before": &f.BeforeID, "after": &f.AfterID} {
+		if v, ok := q[name]; ok {
+			id, valid := parseID(v[0])
+			if !valid {
+				return f, "group, before and after must be IDs"
+			}
+			*dst = id
+		}
+	}
+	if v, ok := q["limit"]; ok {
+		n, valid := parseID(v[0])
+		if !valid || n > store.MaxListRequests {
+			return f, "limit must be from 1 to " + strconv.Itoa(store.MaxListRequests)
+		}
+		f.Limit = int(n)
+	}
+	if v, ok := q["q"]; ok {
+		term, err := search.ParseTerm(v[0])
+		if err != nil {
+			// The errors of ParseTerm are fixed sentences.
+			return f, err.Error()
+		}
+		f.Search = term.String()
+	}
+	if v, ok := q["method"]; ok {
+		if v[0] == "" || len(v[0]) > store.MaxListValueBytes {
+			return f, "method must have 1 to " + strconv.Itoa(store.MaxListValueBytes) + " bytes"
+		}
+		f.Method = []byte(v[0])
+	}
+	for name, dst := range map[string]*time.Time{"since": &f.Since, "until": &f.Until} {
+		if v, ok := q[name]; ok {
+			t, err := time.Parse(time.RFC3339Nano, v[0])
+			if err != nil {
+				return f, "since and until must be times in RFC 3339"
+			}
+			*dst = t
+		}
+	}
+	for name, dst := range map[string]**int64{"body_min": &f.MinBodySize, "body_max": &f.MaxBodySize} {
+		if v, ok := q[name]; ok {
+			n, valid := parseSize(v[0])
+			if !valid {
+				return f, "body_min and body_max must be sizes in bytes from 0 to 2^53-1"
+			}
+			*dst = &n
+		}
+	}
+	for name, dst := range map[string]*string{"finding": &f.Finding, "anomaly": &f.Anomaly} {
+		if v, ok := q[name]; ok {
+			if !store.ValidCode(v[0]) {
+				return f, "finding and anomaly must be codes of letters a to z, digits and underscores"
+			}
+			*dst = v[0]
+		}
+	}
+	return f, ""
+}
+
+// listParams are the parameters of the list of requests.
+var listParams = []string{"group", "before", "after", "limit", "q", "method", "since", "until", "body_min", "body_max", "finding", "anomaly"}
+
+// parseSize reads a size in the canonical decimal form of 0 to 2^53-1.
+func parseSize(s string) (int64, bool) {
+	if s == "0" {
+		return 0, true
+	}
+	return parseID(s)
+}
+
+// maxMatches bounds the places of a term in one answer; count says how many
+// there are.
+const maxMatches = 200
+
+type matchJSON struct {
+	In    string `json:"in"`
+	Range span   `json:"range"`
+}
+
+// matches finds a search term in the parts of a request that the search
+// covers, so that the UI marks it without running a search of its own over
+// captured bytes.
+func (a *api) matches(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	v, ok := q["q"]
+	if !ok || len(v) != 1 || len(q) != 1 {
+		writeError(w, http.StatusBadRequest, "invalid", "the parameter q is required, once, and nothing else")
+		return
+	}
+	term, err := search.ParseTerm(v[0])
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid", err.Error())
+		return
+	}
+	req, ok := a.request(w, r)
+	if !ok {
+		return
+	}
+	out := struct {
+		Matches []matchJSON `json:"matches"`
+		Count   int         `json:"count"`
+	}{Matches: []matchJSON{}}
+	find := func(in string, b []byte) {
+		places, n := search.Find(b, term, maxMatches-len(out.Matches))
+		for _, p := range places {
+			out.Matches = append(out.Matches, matchJSON{In: in, Range: span(p)})
+		}
+		out.Count += n
+	}
+	find(inHead, req.Head)
+	find(inBody, searchedPart(req.Body))
+	h := rawhttp.ParseHead(req.Head)
+	if framingOf(&h) == framingChunked {
+		c := rawhttp.DecodeChunked(req.Body)
+		find(string(analysis.InBodyDecoded), searchedPart(c.Data))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -195,6 +330,9 @@ func (a *api) status(w http.ResponseWriter, r *http.Request) {
 		a.internal(w, r, err)
 		return
 	}
+	type indexJSON struct {
+		Pending int64 `json:"pending"`
+	}
 	out := struct {
 		Storage struct {
 			Stored  int64  `json:"stored"`
@@ -202,7 +340,18 @@ func (a *api) status(w http.ResponseWriter, r *http.Request) {
 			Limit   int64  `json:"limit"`
 		} `json:"storage"`
 		Drops []dropJSON `json:"drops"`
+		// Index says how many requests wait for the analysis; null
+		// without it in this process.
+		Index *indexJSON `json:"index"`
 	}{Drops: make([]dropJSON, 0, len(drops))}
+	if a.indexPending != nil {
+		n, err := a.indexPending(r.Context())
+		if err != nil {
+			a.internal(w, r, err)
+			return
+		}
+		out.Index = &indexJSON{Pending: n}
+	}
 	out.Storage.Stored, out.Storage.Pending, out.Storage.Limit = stored, pending, a.limit
 	for _, d := range drops {
 		var g *int64

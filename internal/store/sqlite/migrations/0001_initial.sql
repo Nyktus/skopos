@@ -83,6 +83,40 @@ CREATE TABLE request_bodies (
     trailing   BLOB NOT NULL DEFAULT x'' CHECK (length(trailing) <= 4096)
 ) STRICT;
 
+-- The analysis runs after writing, apart from the writer: version says which
+-- analysis the codes and the search text of a request come from, so that a
+-- newer one replaces them.
+CREATE TABLE request_index (
+    request_id INTEGER PRIMARY KEY REFERENCES requests (id) ON DELETE CASCADE,
+    version    INTEGER NOT NULL CHECK (version > 0)
+) STRICT;
+
+-- The codes of findings and anomalies of each request, for the filters of the
+-- list. Codes come from Skopos, never from a request.
+CREATE TABLE request_codes (
+    request_id INTEGER NOT NULL REFERENCES request_index (request_id) ON DELETE CASCADE,
+    kind       TEXT    NOT NULL CHECK (kind IN ('finding', 'anomaly')),
+    code       TEXT    NOT NULL CHECK (length(code) BETWEEN 1 AND 64 AND code NOT GLOB '*[^a-z0-9_]*'),
+    PRIMARY KEY (request_id, kind, code)
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX request_codes_code ON request_codes (kind, code, request_id);
+
+-- The search: text of the head, of the body and of the decoded data of a
+-- chunked body, as package search derives it, indexed by sequences of three
+-- characters. The text itself is not kept (content=''); the trigger removes
+-- the entry with its request, also when a group takes its requests along.
+CREATE VIRTUAL TABLE request_text USING fts5 (
+    head, body, body_decoded,
+    tokenize = 'trigram case_sensitive 1',
+    content = '',
+    contentless_delete = 1
+);
+
+CREATE TRIGGER request_text_delete AFTER DELETE ON requests BEGIN
+    DELETE FROM request_text WHERE rowid = old.id;
+END;
+
 -- Requests that were not recorded, by reason and group.
 CREATE TABLE drop_counters (
     reason   TEXT    NOT NULL CHECK (reason IN ('queue_full', 'storage_full', 'group_stopped', 'limit_reached', 'no_group',

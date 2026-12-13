@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/Koebes26/skopos/internal/search"
 )
 
 // Errors that callers can test for with errors.Is.
@@ -184,6 +186,14 @@ type RequestSummary struct {
 	// ResponseStatus is the status Skopos answered with, or 0 if it closed
 	// the connection without an answer.
 	ResponseStatus int
+	// IndexVersion is the version of the analysis that Findings, Anomalies
+	// and the search index of the request come from, 0 before it ran.
+	IndexVersion int
+	// Findings and Anomalies are the codes the analysis stored for the
+	// request, each once, in order. The detail of a request computes them
+	// again from the raw bytes.
+	Findings  []string
+	Anomalies []string
 }
 
 // Request is a captured request with its raw bytes. Structure such as the
@@ -261,7 +271,8 @@ type Batch struct {
 	Drops    []Drop
 }
 
-// RequestFilter selects captured requests for a list.
+// RequestFilter selects captured requests for a list. Every condition that
+// is set must hold.
 type RequestFilter struct {
 	// GroupID restricts the list to one group; 0 lists all groups.
 	GroupID int64
@@ -274,6 +285,48 @@ type RequestFilter struct {
 	AfterID int64
 	// Limit is the maximum number of entries, at most MaxListRequests.
 	Limit int
+
+	// Search restricts the list to requests whose indexed text contains
+	// it: a term in the form of search.Term.String. Requests the analysis
+	// has not indexed yet are not found.
+	Search string
+	// Method restricts the list to requests with exactly this method; nil
+	// means any.
+	Method []byte
+	// Since and Until restrict the time of arrival to [Since, Until); a
+	// zero time means no bound.
+	Since, Until time.Time
+	// MinBodySize and MaxBodySize bound the real size of the body; nil
+	// means no bound.
+	MinBodySize, MaxBodySize *int64
+	// Finding and Anomaly restrict the list to requests for which the
+	// analysis stored this code; empty means any.
+	Finding, Anomaly string
+}
+
+// Bounds of an IndexEntry.
+const (
+	// MaxCodes bounds the codes of one kind of one request.
+	MaxCodes = 64
+	// MaxIndexTextBytes bounds each text of one request. The head is the
+	// largest: at most 1 MiB and what net/http reads beyond.
+	MaxIndexTextBytes = 2 << 20
+	// MaxSearchBytes bounds the term of RequestFilter.Search.
+	MaxSearchBytes = 1024
+)
+
+// IndexEntry is what the analysis derived from one captured request, for
+// the search and the filters of the list. The text comes from package
+// search; the store keeps it as given and finds terms in it exactly.
+type IndexEntry struct {
+	RequestID int64
+	// Findings and Anomalies are codes of letters a to z, digits and
+	// underscores, at most MaxCodes each.
+	Findings  []string
+	Anomalies []string
+	// HeadText, BodyText and DecodedText are the text of the head, of the
+	// body as received and of the decoded data of a chunked body.
+	HeadText, BodyText, DecodedText string
 }
 
 // Store keeps the state of Skopos. All methods are safe for concurrent use.
@@ -319,6 +372,16 @@ type Store interface {
 	Request(ctx context.Context, id int64) (Request, error)
 	// Requests lists captured requests, newest first, without raw bytes.
 	Requests(ctx context.Context, f RequestFilter) ([]RequestSummary, error)
+	// IndexBacklog returns, in ascending order, at most limit IDs above
+	// after of requests that have no index entry of this version.
+	IndexBacklog(ctx context.Context, version int, after int64, limit int) ([]int64, error)
+	// WriteIndex stores the entries in one transaction, replacing older
+	// entries of the same requests. Entries of requests that were deleted
+	// in the meantime are discarded.
+	WriteIndex(ctx context.Context, version int, entries []IndexEntry) error
+	// CountRequests returns the number of stored requests with an ID above
+	// after.
+	CountRequests(ctx context.Context, after int64) (int64, error)
 	// Window returns a capture window.
 	Window(ctx context.Context, id int64) (Window, error)
 	// Drops returns the counts of requests that were not recorded.
@@ -330,6 +393,51 @@ type Store interface {
 
 	// Close releases the store. Calls after Close fail.
 	Close() error
+}
+
+// Check reports a filter the store does not accept, wrapped in ErrInvalid.
+func (f RequestFilter) Check() error {
+	switch {
+	case f.Limit < 1 || f.Limit > MaxListRequests:
+		return fmt.Errorf("%w: list limit must be from 1 to %d", ErrInvalid, MaxListRequests)
+	case f.GroupID < 0 || f.BeforeID < 0 || f.AfterID < 0:
+		return fmt.Errorf("%w: IDs must not be negative", ErrInvalid)
+	case f.Search != "" && (len(f.Search) > MaxSearchBytes || !search.IsText(f.Search) ||
+		utf8.RuneCountInString(f.Search) < search.MinTermRunes):
+		// The index holds no shorter sequence, and a control character
+		// would let a term span two runs of text.
+		return fmt.Errorf("%w: search term must be text of %d characters or more", ErrInvalid, search.MinTermRunes)
+	case len(f.Method) > MaxListValueBytes:
+		return fmt.Errorf("%w: method must not be longer than %d bytes", ErrInvalid, MaxListValueBytes)
+	case f.MinBodySize != nil && *f.MinBodySize < 0, f.MaxBodySize != nil && *f.MaxBodySize < 0:
+		return fmt.Errorf("%w: body sizes must not be negative", ErrInvalid)
+	case f.Finding != "" && !ValidCode(f.Finding), f.Anomaly != "" && !ValidCode(f.Anomaly):
+		return fmt.Errorf("%w: codes must be letters a to z, digits and underscores", ErrInvalid)
+	}
+	return nil
+}
+
+// Check reports an entry the store does not accept, wrapped in ErrInvalid.
+func (e *IndexEntry) Check() error {
+	if e.RequestID <= 0 {
+		return fmt.Errorf("%w: request ID is required", ErrInvalid)
+	}
+	for _, codes := range [][]string{e.Findings, e.Anomalies} {
+		if len(codes) > MaxCodes {
+			return fmt.Errorf("%w: at most %d codes of a kind", ErrInvalid, MaxCodes)
+		}
+		for _, c := range codes {
+			if !ValidCode(c) {
+				return fmt.Errorf("%w: codes must be letters a to z, digits and underscores", ErrInvalid)
+			}
+		}
+	}
+	for _, t := range []string{e.HeadText, e.BodyText, e.DecodedText} {
+		if len(t) > MaxIndexTextBytes || !ValidText(t) {
+			return fmt.Errorf("%w: index text must be valid UTF-8 without NUL, at most %d bytes", ErrInvalid, MaxIndexTextBytes)
+		}
+	}
+	return nil
 }
 
 // Check reports values outside the ranges the store accepts, wrapped in
@@ -363,6 +471,21 @@ func (s GroupSpec) Check() error {
 		}
 	}
 	return nil
+}
+
+// ValidCode reports whether s is a code of the analysis: 1 to 64 letters a
+// to z, digits and underscores.
+func ValidCode(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 // ValidText reports whether s can be kept in a text column of every store:

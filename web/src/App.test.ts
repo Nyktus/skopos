@@ -103,7 +103,7 @@ describe('App', () => {
       [0, false],
       [5, true],
     ] as const) {
-      fakeApi(() => json(200, { storage: { stored: 1, pending, limit: 10 }, drops: [] }));
+      fakeApi(() => json(200, { storage: { stored: 1, pending, limit: 10 }, drops: [], index: null }));
       const w = await mountAt('/nowhere');
       await flushPromises();
       expect(w.find('.shell__status').text().includes('pending'), String(pending)).toBe(shown);

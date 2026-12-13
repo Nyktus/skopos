@@ -314,6 +314,56 @@ describe('MarkedBytes', () => {
     expect(w.text()).toContain(markup);
     expect(w.find('img').exists()).toBe(false);
   });
+
+  it('frames the places a search matched apart from the marks, also inside a mark', () => {
+    const bytes = utf8(`x ${markup} y`);
+    const w = mount(MarkedBytes, {
+      props: {
+        bytes,
+        marks: [{ range: [2, 6], alarm: true }],
+        matches: [
+          [4, 8],
+          [0, 1],
+        ],
+      },
+    });
+    expect(w.findAll('mark.byte-match').map((m) => m.text())).toEqual(['x', 'mg', 's']);
+    expect(w.findAll('.byte-hit').map((h) => h.text())).toEqual(['<i', 'mg']);
+    expect(w.text()).toBe(`x ${markup} y`);
+    expect(w.find('img').exists()).toBe(false);
+  });
+});
+
+describe('HexView with matches', () => {
+  it('frames the matched bytes in both columns and names the frame', async () => {
+    const { default: HexView } = await import('./HexView.vue');
+    const w = mount(HexView, { props: { bytes: utf8('abcdef'), matches: [[1, 3]] as [number, number][] } });
+    expect(w.findAll('.hex__byte.byte-match').map((c) => c.text())).toEqual(['62', '63']);
+    expect(w.findAll('.hex__ascii .byte-match').map((c) => c.text())).toEqual(['b', 'c']);
+    expect(w.find('.hex__label').text()).toContain('Search matches');
+    const none = mount(HexView, { props: { bytes: utf8('abc') } });
+    expect(none.find('.hex__label').text()).not.toContain('Search matches');
+  });
+});
+
+describe('ProofGalley with matches', () => {
+  it('frames the matched part of a line and keeps the leader on the first note', async () => {
+    const { default: ProofGalley } = await import('./ProofGalley.vue');
+    const raw = utf8('GET /a?q=union HTTP/1.1\r\nHost: a\r\n\r\n');
+    const w = mount(ProofGalley, {
+      props: {
+        raw,
+        lines: [
+          { start: 0, end: 23, terminator: 'crlf' as const, notes: [{ kind: 'attack' as const, title: 'SQL.', text: 't', range: [9, 14] as [number, number] }] },
+          { start: 25, end: 32, terminator: 'crlf' as const, notes: [] },
+        ],
+        matches: [[7, 12]] as [number, number][],
+      },
+    });
+    expect(w.findAll('mark.byte-match').map((m) => m.text())).toEqual(['q=', 'uni']);
+    expect(w.findAll('.galley__hit--leader')).toHaveLength(1);
+    expect(w.find('.galley__hit--leader').text()).toBe('uni');
+  });
 });
 
 function detailOfRaw(raw: Uint8Array, over: Partial<RequestDetail> = {}): RequestDetail {
@@ -335,6 +385,9 @@ function detailOfRaw(raw: Uint8Array, over: Partial<RequestDetail> = {}): Reques
     body: new Uint8Array(),
     bodyMarks: [],
     rawMarks: [],
+    search: null,
+    rawMatches: [],
+    bodyMatches: [],
     malformed: false,
     notes: [],
     trailing: new Uint8Array(),

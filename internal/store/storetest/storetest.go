@@ -199,6 +199,11 @@ func Run(t *testing.T, f Factory) {
 		{"ListRequests", testListRequests},
 		{"ListBoundsValues", testListBoundsValues},
 		{"ConcurrentBatches", testConcurrentBatches},
+		{"IndexBacklog", testIndexBacklog},
+		{"WriteIndex", testWriteIndex},
+		{"Search", testSearch},
+		{"ListFilters", testListFilters},
+		{"IndexFollowsDelete", testIndexFollowsDelete},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) { tc.fn(open(t, f)) })

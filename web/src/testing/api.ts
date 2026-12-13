@@ -83,8 +83,8 @@ export function apiGroup(over: Record<string, unknown> = {}) {
   };
 }
 
-export function apiStatus(drops: unknown[] = []) {
-  return { storage: { stored: 2048, pending: 0, limit: 1024 ** 3 }, drops };
+export function apiStatus(drops: unknown[] = [], index: { pending: number } | null = { pending: 0 }) {
+  return { storage: { stored: 2048, pending: 0, limit: 1024 ** 3 }, drops, index };
 }
 
 const encoder = new TextEncoder();
@@ -120,6 +120,9 @@ export function apiSummary(over: Record<string, unknown> = {}) {
     trailing_size: 0,
     parse_error: '',
     response_status: 200,
+    analyzed: true,
+    findings: [],
+    anomalies: [],
     ...over,
   };
 }

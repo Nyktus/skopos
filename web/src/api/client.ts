@@ -55,6 +55,9 @@ export interface Drop {
 export interface Status {
   storage: { stored: number; pending: number | null; limit: number };
   drops: Drop[];
+  // Requests that wait for the analysis the search and the filters use;
+  // null when the server does not run it.
+  index: { pending: number } | null;
 }
 
 // A captured request in a list. Values from the request are bytes; null
@@ -79,6 +82,11 @@ export interface RequestSummary {
   trailingSize: number;
   parseError: string;
   responseStatus: number;
+  // The analysis has run: findings and anomalies hold its codes, and the
+  // search and the filters by code can find the request.
+  analyzed: boolean;
+  findings: string[];
+  anomalies: string[];
 }
 
 export interface RequestPage {
@@ -384,6 +392,9 @@ function readSummary(v: unknown): RequestSummary {
     trailingSize: int(o.trailing_size),
     parseError: str(o.parse_error),
     responseStatus: int(o.response_status),
+    analyzed: bool(o.analyzed),
+    findings: list(o.findings, str),
+    anomalies: list(o.anomalies, str),
   };
 }
 
@@ -519,6 +530,7 @@ function readStatus(v: unknown): Status {
       const x = obj(d);
       return { reason: str(x.reason), groupId: nullable(x.group_id, int), count: int(x.count), lastAt: str(x.last_at) };
     }),
+    index: nullable(o.index, (v) => ({ pending: int(obj(v).pending) })),
   };
 }
 
@@ -598,8 +610,24 @@ function requestID(id: number): number {
   return id;
 }
 
-export interface RequestQuery {
+// The conditions a list of requests can be filtered by, as the API takes
+// them. The server checks every value; the search runs there, never here.
+export interface RequestFilter {
   group?: number | null;
+  // A search term: text that the head or the first 64 KiB of the body
+  // contains, A to Z in either case.
+  q?: string;
+  method?: string;
+  // Times in RFC 3339; since is included, until is not.
+  since?: string;
+  until?: string;
+  bodyMin?: number | null;
+  bodyMax?: number | null;
+  finding?: string;
+  anomaly?: string;
+}
+
+export interface RequestQuery extends RequestFilter {
   before?: number | null;
   after?: number | null;
   limit?: number;
@@ -611,9 +639,47 @@ export async function listRequests(q: RequestQuery = {}, signal?: AbortSignal): 
   if (q.before != null) params.set('before', String(requestID(q.before)));
   if (q.after != null) params.set('after', String(requestID(q.after)));
   if (q.limit != null) params.set('limit', String(requestID(q.limit)));
+  for (const [name, value] of [
+    ['q', q.q],
+    ['method', q.method],
+    ['since', q.since],
+    ['until', q.until],
+    ['finding', q.finding],
+    ['anomaly', q.anomaly],
+  ] as const) {
+    if (value) params.set(name, value);
+  }
+  if (q.bodyMin != null) params.set('body_min', String(q.bodyMin));
+  if (q.bodyMax != null) params.set('body_max', String(q.bodyMax));
   const query = params.toString();
   const o = obj(await call('GET', `/api/requests${query ? `?${query}` : ''}`, signal));
   return { requests: list(o.requests, readSummary), nextBefore: nullable(o.next_before, int) };
+}
+
+export interface Match {
+  in: 'head' | 'body' | 'body_decoded';
+  range: Span;
+}
+
+export interface Matches {
+  // At most 200 places; count says how many there are.
+  matches: Match[];
+  count: number;
+}
+
+// getMatches asks the server where a search term occurs in a request, so
+// that the views mark it without searching captured bytes themselves.
+export async function getMatches(id: number, q: string, signal?: AbortSignal): Promise<Matches> {
+  const o = obj(await call('GET', `/api/requests/${requestID(id)}/matches?${new URLSearchParams({ q }).toString()}`, signal));
+  return {
+    matches: list(o.matches, (m) => {
+      const x = obj(m);
+      const part = str(x.in);
+      if (part !== 'head' && part !== 'body' && part !== 'body_decoded') shape();
+      return { in: part, range: span(x.range) };
+    }),
+    count: int(o.count),
+  };
 }
 
 export async function getRequest(id: number, signal?: AbortSignal): Promise<CapturedRequest> {

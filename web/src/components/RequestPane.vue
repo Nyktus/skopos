@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
-import { ApiError, getBody, getRequest, isAborted, type BodyPart, type CapturedRequest } from '../api/client';
+import { ApiError, getBody, getMatches, getRequest, isAborted, type BodyPart, type CapturedRequest, type Matches } from '../api/client';
 import { useAborts } from '../lib/live';
 import { detailOf, previewBytes } from '../lib/requests';
 import RequestDetailView from './RequestDetailView.vue';
@@ -104,11 +104,35 @@ async function setMode(want: boolean) {
 
 watch(() => props.id, load, { immediate: true });
 
+// The search term of the list, from the address. The server says where it
+// occurs; the page never searches captured bytes itself. A failure only
+// leaves the matches unframed, the request is still shown.
+const term = computed(() => (typeof route.query.q === 'string' ? route.query.q : ''));
+const found = shallowRef<{ term: string; matches: Matches } | null>(null);
+let matchCtrl: AbortController | null = null;
+watch(
+  [() => props.id, term],
+  async ([id, q]) => {
+    matchCtrl?.abort();
+    found.value = null;
+    if (!q) return;
+    const ctrl = new AbortController();
+    matchCtrl = ctrl;
+    try {
+      const matches = await getMatches(Number(id), q, AbortSignal.any([ctrl.signal, viewSignal]));
+      if (matchCtrl === ctrl) found.value = { term: q, matches };
+    } catch {
+      // The list shows the error of a term the server refuses.
+    }
+  },
+  { immediate: true },
+);
+
 const detail = computed(() => {
   const c = captured.value;
   if (!c) return null;
   const shown = decoded.value ? (decodedPart.value ?? { bytes: new Uint8Array(), total: c.body.decodedSize ?? 0 }) : received.value;
-  return detailOf(c, props.groupName(c.request.groupId), received.value, { part: shown, decoded: decoded.value });
+  return detailOf(c, props.groupName(c.request.groupId), received.value, { part: shown, decoded: decoded.value }, found.value);
 });
 </script>
 

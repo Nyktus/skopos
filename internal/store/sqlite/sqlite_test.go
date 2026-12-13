@@ -359,6 +359,13 @@ func TestSchemaConstraints(t *testing.T) {
 		"malformed with group":    {"INSERT INTO drop_counters VALUES ('malformed', ?, 1, 1)", []any{g.ID}},
 		"incomplete with group":   {"INSERT INTO drop_counters VALUES ('incomplete', ?, 1, 1)", []any{g.ID}},
 		"store error no group":    {"INSERT INTO drop_counters VALUES ('store_error', NULL, 1, 1)", nil},
+		"index version 0":         {"INSERT INTO request_index VALUES (?, 0)", []any{rid}},
+		"index of no request":     {"INSERT INTO request_index VALUES (?, 1)", []any{rid + 100}},
+		"code without index":      {"INSERT INTO request_codes VALUES (?, 'finding', 'xss')", []any{rid + 100}},
+		"code of unknown kind":    {"INSERT INTO request_codes VALUES (?, 'other', 'xss')", []any{rid}},
+		"code with upper case":    {"INSERT INTO request_codes VALUES (?, 'finding', 'XSS')", []any{rid}},
+		"code with a quote":       {"INSERT INTO request_codes VALUES (?, 'finding', 'a''b')", []any{rid}},
+		"empty code":              {"INSERT INTO request_codes VALUES (?, 'finding', '')", []any{rid}},
 	} {
 		if _, err := s.w.ExecContext(ctx, tc.stmt, tc.args...); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -369,6 +376,53 @@ func TestSchemaConstraints(t *testing.T) {
 	}
 	if _, err := s.w.ExecContext(ctx, "INSERT INTO drop_counters VALUES ('no_group', NULL, 1, 1)"); err == nil {
 		t.Error("second count for the same reason without group: accepted")
+	}
+}
+
+// TestTextFollowsRequest checks the trigger that removes the search text of
+// a request with it: the text table keeps no content of its own, so a stale
+// entry would match without the request.
+func TestTextFollowsRequest(t *testing.T) {
+	s := openDir(t, t.TempDir())
+	defer s.Close() //nolint:errcheck // test cleanup
+	ctx := t.Context()
+	g, err := s.CreateGroup(ctx, storetest.Spec("/a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := s.StartGroup(ctx, g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := s.WriteBatch(ctx, store.Batch{Requests: []store.Request{storetest.Req(w, time.Now(), 1), storetest.Req(w, time.Now(), 2)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WriteIndex(ctx, 1, []store.IndexEntry{{RequestID: ids[0], HeadText: "needle"}, {RequestID: ids[1], BodyText: "needle"}}); err != nil {
+		t.Fatal(err)
+	}
+	matches := func() int {
+		var n int
+		if err := s.r.QueryRowContext(ctx, `SELECT count(*) FROM request_text WHERE request_text MATCH '"needle"'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := matches(); n != 2 {
+		t.Fatalf("text entries = %d, want 2", n)
+	}
+	// Writing the entry again replaces it instead of adding one.
+	if err := s.WriteIndex(ctx, 2, []store.IndexEntry{{RequestID: ids[0], HeadText: "needle"}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := matches(); n != 2 {
+		t.Errorf("text entries after a new version = %d, want 2", n)
+	}
+	if _, err := s.DeleteGroup(ctx, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := matches(); n != 0 {
+		t.Errorf("text entries after deleting the group = %d, want 0", n)
 	}
 }
 

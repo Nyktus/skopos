@@ -417,11 +417,41 @@ func TestRunAPIChangesCapture(t *testing.T) {
 		t.Errorf("status %+v", status)
 	}
 
+	// The analysis after writing makes a request findable by its text and
+	// its findings, without a restart and without a reload.
+	if status, _ := get(t, capture+"/hook/../../etc/passwd", "", ""); status != http.StatusOK {
+		t.Errorf("started group answered %d", status)
+	}
+	var found struct {
+		Requests []struct {
+			ID       int64    `json:"id"`
+			Analyzed bool     `json:"analyzed"`
+			Findings []string `json:"findings"`
+		} `json:"requests"`
+	}
+	var index struct {
+		Index *struct {
+			Pending int64 `json:"pending"`
+		} `json:"index"`
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		apiCall(t, http.MethodGet, ui+"/api/requests?q=etc%2Fpasswd&finding=path_traversal", "", &found)
+		apiCall(t, http.MethodGet, ui+"/api/status", "", &index)
+		if len(found.Requests) == 1 && index.Index != nil && index.Index.Pending == 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(found.Requests) != 1 || !found.Requests[0].Analyzed || index.Index == nil || index.Index.Pending != 0 {
+		t.Errorf("search after capture: %+v, index %+v", found, index.Index)
+	}
+
 	var deleted struct {
 		DeletedRequests int64 `json:"deleted_requests"`
 	}
 	apiCall(t, http.MethodDelete, ui+"/api/groups/"+strconv.FormatInt(created.Group.ID, 10), "", &deleted)
-	if deleted.DeletedRequests != 1 {
+	if deleted.DeletedRequests != 2 {
 		t.Errorf("deleted %+v", deleted)
 	}
 	if status, _ := get(t, capture+"/hook/x", "", ""); status != http.StatusNotFound {

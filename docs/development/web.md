@@ -56,6 +56,14 @@ The header loads `/api/status` on every page but the requests and groups pages, 
 - Findings of the analysis stand where anomalies stand: those in the head in the margin beside their line, those in the body above the views with the byte they start at. The words for each code are fixed sentences in `web/src/lib/requests.ts`; a variant only picks one, and an unknown code or variant gets a sentence that names no captured byte. A recognized pattern (an encoding, a hash, a token) has a mark of its own in turquoise ink; the marker of an attack or a scanner has another, in proof red. Findings of one kind on one line, or in the body, share one note that says how often, and every part they are about is underlined. Decoded bytes stand under their note as captured bytes, and a finding in them follows indented. The body view underlines what findings mark in the part it shows, as received or decoded; the hex view gives those bytes a wash.
 - Of the body, only the first 64 KiB are loaded, with a `Range` request, and the client stops reading there even when a server ignores the range. The view says how much more there is and links the download, whose file name the server gives. A chunked body can be shown decoded, marked as derived; the bytes as received are the default. Copying the body copies it as the view shows it, as received or decoded, at most what the page holds, and the button and the message say which.
 
+## Search and filters
+
+- The form above the list collects a search term and the filters, and applying it writes them into the address under the names of the API, so that a link opens the same list. The group stays a tile of the band. The list, the count of new requests and loading older ones all carry the filter.
+- The UI never searches captured bytes: the term goes to the server as typed, and the list shows what the server returned. The detail asks the server where the term occurs (`/matches`) and frames those places in the galley, the hex view and the body view, on a turquoise wash, apart from the underline of notes. A term the server refuses comes back as the error of the list, in the server's words.
+- The bar above the list says what the filter keeps. A term or method from a link is shown through the byte text component, so that a link cannot hide characters in it.
+- While a search or a filter by code is active and requests wait for the analysis after writing, the UI says how many, because the server skips them until then.
+- A slip carries the marks of the codes the analysis stored, one per kind, the marker of an attack first. Slips that wait for the analysis are read again with the next change, so that their marks appear without moving the list.
+
 ## Group settings
 
 - The form checks while typing, after the rules in [groups.md](groups.md), and shows hints. It never blocks saving: the server checks again, and when it refuses, its message is shown.

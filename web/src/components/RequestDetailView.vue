@@ -100,6 +100,18 @@ const bodyCopyLabel = computed(() => {
 const canCopyBody = computed(() => (props.request.bodyView.decoded ? props.request.body.length > 0 : bodyShown.value > 0));
 
 const head = computed(() => props.request.raw.subarray(0, props.request.headEnd));
+
+const encoder = new TextEncoder();
+// What the search of the list found in this request. The server counts
+// every place in the head and the first 64 KiB of the body, as received and
+// decoded; the views frame those they show.
+const searchLine = computed(() => {
+  const s = props.request.search;
+  if (!s) return '';
+  if (s.count === 0) return 'not found in the head or the first 64 KiB of the body.';
+  const places = `${s.count} ${s.count === 1 ? 'place' : 'places'}`;
+  return s.count > s.listed ? `${places}, the first ${s.listed} framed.` : `${places}, framed.`;
+});
 const rawLines = computed(() => {
   // The raw view breaks the head where it has line feeds and nowhere else.
   const out: { bytes: Uint8Array; end: 'crlf' | 'lf' | 'none' }[] = [];
@@ -179,6 +191,14 @@ function onTabKey(event: KeyboardEvent, i: number) {
         </div>
         <div>
           <dt>Size</dt><dd>{{ sizeLine }}</dd>
+        </div>
+        <div v-if="request.search">
+          <dt>Search</dt><dd>
+            <span class="byte-match"><ByteText
+              :bytes="encoder.encode(request.search.term)"
+              :max-chars="80"
+            /></span> {{ searchLine }}
+          </dd>
         </div>
       </dl>
       <ul
@@ -266,6 +286,7 @@ function onTabKey(event: KeyboardEvent, i: number) {
           v-else
           :raw="request.raw"
           :lines="request.lines"
+          :matches="request.rawMatches"
           :max-chars="240"
           @pin="pinned = $event"
           @copy="copy"
@@ -308,6 +329,7 @@ function onTabKey(event: KeyboardEvent, i: number) {
         :total="request.headEnd + request.sizes.bodyStored"
         :range="pinned?.range ?? null"
         :marks="request.rawMarks"
+        :matches="request.rawMatches"
         :label="pinned ? `Line ${pinned.line} of the head, bytes ${pinned.range[0]} to ${pinned.range[1] - 1}` : ''"
       />
       <div v-else>
@@ -389,6 +411,7 @@ function onTabKey(event: KeyboardEvent, i: number) {
             v-else
             :bytes="request.body"
             :marks="request.bodyMarks"
+            :matches="request.bodyMatches"
             :max-chars="65536"
           />
         </div>

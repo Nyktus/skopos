@@ -94,6 +94,12 @@ export interface RequestDetail {
   // the raw bytes for the hex view.
   bodyMarks: ByteMark[];
   rawMarks: ByteMark[];
+  // The search term of the list and where the server found it: how many
+  // places, how many it listed, and those in the raw bytes and in the body as
+  // the body view shows it. null without a search.
+  search: { term: string; count: number; listed: number } | null;
+  rawMatches: [number, number][];
+  bodyMatches: [number, number][];
   malformed: boolean;
   // Notes about the request as a whole, its body, or what was cut, which
   // belong to no line of the head.

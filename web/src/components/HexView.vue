@@ -22,6 +22,8 @@ const props = defineProps<{
   // The size of everything the bytes are the start of, when the view holds
   // only a part of it.
   total?: number;
+  // Places [start, end) where a search term matched; framed.
+  matches?: [number, number][];
 }>();
 
 const limit = computed(() => Math.min(props.bytes.length, props.maxBytes ?? 8192));
@@ -60,9 +62,18 @@ const found = computed(() => {
 });
 const hasFound = computed(() => found.value.some((f) => f > 0));
 
+// matched holds 1 for each byte shown that a search term matched.
+const matched = computed(() => {
+  const out = new Uint8Array(limit.value);
+  for (const m of props.matches ?? []) out.fill(1, Math.max(0, m[0]), Math.min(m[1], out.length));
+  return out;
+});
+const hasMatch = computed(() => matched.value.some((m) => m > 0));
+
 function foundClass(at: number, prefix: string) {
   const f = found.value[at] ?? 0;
-  return f === 2 ? `${prefix}--attack` : f === 1 ? `${prefix}--found` : '';
+  const match = matched.value[at] ? ' byte-match' : '';
+  return (f === 2 ? `${prefix}--attack` : f === 1 ? `${prefix}--found` : '') + match;
 }
 </script>
 
@@ -87,6 +98,12 @@ function foundClass(at: number, prefix: string) {
           class="hex__swatch hex__swatch--attack"
           aria-hidden="true"
         />Attack markers
+      </template>
+      <template v-if="hasMatch">
+        <span
+          class="hex__swatch byte-match"
+          aria-hidden="true"
+        />Search matches
       </template>
     </p>
     <table class="hex__table">

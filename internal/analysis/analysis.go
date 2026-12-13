@@ -21,6 +21,11 @@ import (
 	"github.com/Koebes26/skopos/internal/rawhttp"
 )
 
+// Version changes whenever a change of a detector can change the codes it
+// reports for a stored request. The codes are stored for the filters of the
+// list; a new version makes Skopos analyze stored requests again.
+const Version = 1
+
 // Limits of one analysis. They bound the work and the size of the result,
 // so that a hostile request cannot make reading it slow or its detail large.
 const (

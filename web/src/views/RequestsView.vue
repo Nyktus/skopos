@@ -5,13 +5,16 @@ SPDX-License-Identifier: Apache-2.0
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { ApiError, captureStaleNote, getStatus, isAborted, listGroups, listRequests, startGroup, stopGroup, type Group, type RequestSummary } from '../api/client';
+import { ApiError, captureStaleNote, getStatus, isAborted, listGroups, listRequests, startGroup, stopGroup, type Group, type RequestFilter, type RequestSummary } from '../api/client';
+import ByteText from '../components/ByteText';
 import GroupBand from '../components/GroupBand.vue';
+import RequestFilters from '../components/RequestFilters.vue';
 import RequestPane from '../components/RequestPane.vue';
 import RequestSlips from '../components/RequestSlips.vue';
+import { describe, filtered, filterOf, queryOf, usesAnalysis } from '../lib/filters';
 import { groupName, groupView } from '../lib/groups';
 import { useAborts, useLive, type LiveKind } from '../lib/live';
-import { maxHeldCheck, pageSize, slipOf } from '../lib/requests';
+import { anomalyChoices, anomalyTitle, findingChoices, findingTitle, maxHeldCheck, pageSize, slipOf } from '../lib/requests';
 import { clock } from '../lib/time';
 import { status } from '../stores/status';
 
@@ -49,13 +52,15 @@ const announcement = ref('');
 // no longer exists.
 let generation = 0;
 
-// The group filter from the address, in the canonical form of an ID.
-const filter = computed<number | null>(() => {
-  const g = route.query.group;
-  if (typeof g !== 'string' || !/^[1-9]\d{0,15}$/.test(g)) return null;
-  const n = Number(g);
-  return Number.isSafeInteger(n) ? n : null;
-});
+// The filter from the address: the group, the search and the other
+// conditions. A change of anything else in the address, such as the picked
+// request, keeps the list.
+// The filter is read back from its key, so that it changes only when its
+// key does: a computed value tells its readers only about a change of value.
+const filterKey = computed(() => JSON.stringify(filterOf(route.query)));
+const filter = computed<RequestFilter>(() => JSON.parse(filterKey.value) as RequestFilter);
+const group = computed(() => filter.value.group ?? null);
+const narrowed = computed(() => filtered(filter.value));
 
 const names = computed(() => new Map(groups.value.map((g) => [g.id, groupName(g)])));
 function nameOf(id: number): string {
@@ -66,7 +71,12 @@ const drops = computed(() => status.value?.drops ?? []);
 const views = computed(() => groups.value.map((g) => groupView(g, drops.value)));
 const ungrouped = computed(() => drops.value.filter((d) => d.groupId === null).reduce((n, d) => n + d.count, 0));
 const slips = computed(() => summaries.value.map((r) => slipOf(r, nameOf(r.groupId))));
-const filterName = computed(() => (filter.value === null ? '' : nameOf(filter.value)));
+const filterName = computed(() => (group.value === null ? '' : nameOf(group.value)));
+const filterParts = computed(() => describe(filter.value, { group: nameOf, finding: findingTitle, anomaly: anomalyTitle }));
+const encoder = new TextEncoder();
+// Requests the analysis after writing has not reached; the search and the
+// filters by code skip them until it does.
+const unanalyzed = computed(() => (usesAnalysis(filter.value) ? (status.value?.index?.pending ?? 0) : 0));
 
 // The band: groups and counts together, so that the counts belong to the
 // groups. It waits while a group is started or stopped from it, so that an
@@ -98,10 +108,10 @@ function merge(signal1: AbortSignal) {
 const { refresh } = useLive(
   async (s, changed: LiveKind[]) => {
     const gen = generation;
-    const group = filter.value;
+    const f = filter.value;
     const sig = merge(s);
     if (!listed.value || summaries.value.length === 0) {
-      const page = await listRequests({ group, limit: pageSize }, sig);
+      const page = await listRequests({ ...f, limit: pageSize }, sig);
       if (gen !== generation) return;
       // Requests that arrive in an empty list show at once: nothing can
       // move under the reader.
@@ -116,9 +126,13 @@ const { refresh } = useLive(
     }
     const top = summaries.value[0]?.id ?? 0;
     const heldLimit = Math.min(summaries.value.length, maxHeldCheck);
+    // The part the list holds is read again when the groups changed, which
+    // may have deleted requests, and while some of it waits for the
+    // analysis, whose marks the slips show once it ran.
+    const recheck = changed.includes('groups') || summaries.value.slice(0, heldLimit).some((r) => !r.analyzed);
     const [above, held] = await Promise.all([
-      listRequests({ group, after: top, limit: pageSize }, sig),
-      changed.includes('groups') ? listRequests({ group, before: top + 1, limit: heldLimit }, sig) : null,
+      listRequests({ ...f, after: top, limit: pageSize }, sig),
+      recheck ? listRequests({ ...f, before: top + 1, limit: heldLimit }, sig) : null,
     ]);
     if (gen !== generation) {
       // The list changed meanwhile; ask again for the list as it is now.
@@ -129,11 +143,12 @@ const { refresh } = useLive(
     waitingMore.value = above.nextBefore !== null;
     if (held) {
       // The answer covers the list down to its last ID when it is full;
-      // anything older was not checked and stays.
-      const keep = new Set(held.requests.map((r) => r.id));
+      // anything older was not checked and stays. What it has replaces
+      // what the list held, so that the marks of the analysis appear.
+      const again = new Map(held.requests.map((r) => [r.id, r]));
       const last = held.requests.at(-1)?.id;
       const floor = held.requests.length === heldLimit && last !== undefined ? last : 0;
-      summaries.value = summaries.value.filter((r) => keep.has(r.id) || r.id < floor);
+      summaries.value = summaries.value.filter((r) => again.has(r.id) || r.id < floor).map((r) => again.get(r.id) ?? r);
     }
     listError.value = '';
   },
@@ -145,7 +160,7 @@ const { refresh } = useLive(
   },
 );
 
-watch(filter, () => {
+watch(filterKey, () => {
   generation++;
   listed.value = false;
   summaries.value = [];
@@ -162,7 +177,7 @@ function showWaiting() {
     // More arrived than were counted: the list starts again at the top.
     // The old list stays until the new one is there.
     const known = new Set(summaries.value.map((r) => r.id));
-    void listRequests({ group: filter.value, limit: pageSize }, signal)
+    void listRequests({ ...filter.value, limit: pageSize }, signal)
       .then((page) => {
         if (gen !== generation) return;
         fresh.value = page.requests.filter((r) => !known.has(r.id)).map((r) => String(r.id));
@@ -197,7 +212,7 @@ async function loadOlder(selectNext = false) {
   loadingOlder.value = true;
   const gen = ++generation;
   try {
-    const page = await listRequests({ group: filter.value, before: nextBefore.value, limit: pageSize }, signal);
+    const page = await listRequests({ ...filter.value, before: nextBefore.value, limit: pageSize }, signal);
     if (gen !== generation) return;
     const known = new Set(summaries.value.map((r) => r.id));
     summaries.value = [...summaries.value, ...page.requests.filter((r) => !known.has(r.id))];
@@ -249,18 +264,24 @@ async function run(id: number, start: boolean) {
 }
 
 function filterBy(id: number | null) {
-  const query = { ...route.query };
-  if (id === null) delete query.group;
-  else query.group = String(id);
-  void router.push({ path: route.path, query });
+  void router.push({ path: route.path, query: queryOf({ ...filter.value, group: id }, route.query) });
+}
+
+// The form sets everything but the group, which the band sets.
+function applyFilter(f: RequestFilter) {
+  void router.push({ path: route.path, query: queryOf({ ...f, group: group.value }, route.query) });
 }
 
 // An empty list says why it may stay empty and where to change that: no
 // group, or none running, records nothing.
 const emptyText = computed(() => {
   if (!listed.value) return 'Loading requests…';
-  if (filter.value !== null) {
-    const g = groups.value.find((x) => x.id === filter.value);
+  if (narrowed.value) {
+    const wait = unanalyzed.value > 0 ? ' Requests that still wait for the analysis are not searched yet.' : '';
+    return `No requests match the filter.${wait}`;
+  }
+  if (group.value !== null) {
+    const g = groups.value.find((x) => x.id === group.value);
     if (g && !g.running) return `No requests captured in ${filterName.value}. The group is stopped; start it on the Groups page to record.`;
     return `No requests captured in ${filterName.value} yet. They appear here as they arrive.`;
   }
@@ -280,7 +301,7 @@ const emptyText = computed(() => {
     </h1>
     <GroupBand
       :groups="views"
-      :selected="filter"
+      :selected="group"
       :not-recorded="ungrouped"
       :busy="running"
       can-run
@@ -294,18 +315,49 @@ const emptyText = computed(() => {
     >
       {{ runNote }}
     </p>
+    <RequestFilters
+      :filter="filter"
+      :findings="findingChoices"
+      :anomalies="anomalyChoices"
+      @apply="applyFilter"
+    />
     <p
-      v-if="filter !== null"
+      v-if="group !== null || narrowed"
       class="desk__filterbar"
     >
-      Showing {{ filterName }} only.
+      <span>
+        Showing <template
+          v-for="(part, i) in filterParts"
+          :key="i"
+        ><template v-if="i > 0"> · </template>{{ part.text }}<template v-if="part.value !== undefined"> “<ByteText
+          class="mono"
+          :bytes="encoder.encode(part.value)"
+          :max-chars="80"
+        />”</template></template> only.
+      </span>
       <button
+        v-if="group !== null"
         type="button"
         class="desk__clear"
         @click="filterBy(null)"
       >
         Show every group
       </button>
+      <button
+        v-if="narrowed"
+        type="button"
+        class="desk__clear"
+        @click="applyFilter({})"
+      >
+        Clear filters
+      </button>
+    </p>
+    <p
+      v-if="unanalyzed > 0"
+      class="desk__note"
+      role="status"
+    >
+      {{ unanalyzed }} {{ unanalyzed === 1 ? 'request waits' : 'requests wait' }} for the analysis; the search and the filters by finding or anomaly skip {{ unanalyzed === 1 ? 'it' : 'them' }} until then.
     </p>
     <div
       v-if="bandError || listError || runError"

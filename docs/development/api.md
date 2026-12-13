@@ -33,6 +33,12 @@ Package `internal/api` serves the JSON API under `/api/` on the UI listener. The
 - At most 200 findings are listed; `findings_dropped` counts the rest.
 - A finding never carries a sentence or markup. The web UI holds the words for every code.
 
+## Lists, search and filters
+
+- A summary in a list carries the codes of findings and anomalies that the analysis after writing stored (`findings`, `anomalies`, each code once, sorted) and `analyzed`, which says that they come from the analysis of this build. Before the analysis reached a request, both lists are empty and `analyzed` is false.
+- The filters of the list and their rules are in [search.md](search.md). Each parameter may appear once; an unknown one, a term that is not text of 3 to 256 bytes, a time that is not RFC 3339, a size that is not a canonical decimal, and a code of other characters than `a`–`z`, digits and `_` are refused with `400` and a fixed sentence that names the parameter, never its value.
+- `GET /api/requests/{id}/matches?q=` returns the places of a term in the head (`in: "head"`), the first 64 KiB of the body (`body`) and of the decoded data of a chunked body (`body_decoded`): at most 200 ranges, and `count` for all of them. The places do not overlap. The UI frames them, so that it never searches captured bytes itself.
+
 ## Endpoints
 
 | Method | Path | Purpose |
@@ -43,10 +49,11 @@ Package `internal/api` serves the JSON API under `/api/` on the UI listener. The
 | PUT | `/api/groups/order` | New order, `{"ids":[…]}` naming every group once |
 | POST | `/api/groups/{id}/start`, `/stop` | Start or stop one group |
 | POST | `/api/groups/start-all`, `/stop-all` | Start or stop every group |
-| GET | `/api/requests?group=&before=&after=&limit=` | Captured requests, newest first; `after` lists only newer ones, `next_before` continues the list |
+| GET | `/api/requests?group=&before=&after=&limit=` and the filters | Captured requests, newest first; `after` lists only newer ones, `next_before` continues the list. Filters: `q`, `method`, `since`, `until`, `body_min`, `body_max`, `finding`, `anomaly` (see [search.md](search.md)) |
 | GET | `/api/requests/{id}` | One request: summary, head, trailing bytes, structure, anomalies, findings |
 | GET | `/api/requests/{id}/body`, `/body/decoded` | The body as stored, or decoded |
-| GET | `/api/status` | Stored bytes, bytes on their way to the store, the limit, and the counts of requests that were not recorded |
+| GET | `/api/requests/{id}/matches?q=` | Where a search term occurs in the parts the search covers |
+| GET | `/api/status` | Stored bytes, bytes on their way to the store, the limit, the counts of requests that were not recorded, and the requests that wait for the analysis after writing (`index`, `null` without it in the process) |
 | GET | `/api/events` | A stream of Server-Sent Events that says which kinds of data changed |
 
 ## Live updates
