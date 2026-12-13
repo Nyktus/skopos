@@ -427,7 +427,7 @@ func testReorderGroups(e *env) {
 func testStartStop(e *env) {
 	t := e.t
 	g := e.createLimit("/a", 5)
-	if got := e.groups()[0].LastStop; got != "" {
+	if got := e.groups()[0].LastStop(); got != "" {
 		t.Errorf("LastStop of a new group = %q", got)
 	}
 	w := e.start(g.ID)
@@ -451,8 +451,13 @@ func testStartStop(e *env) {
 	if got.Open() || got.StopReason != store.StopManual || !got.StoppedAt.Equal(stopAt) {
 		t.Errorf("stopped window = %+v", got)
 	}
-	if gs := e.groups(); gs[0].Running() || gs[0].LastStop != store.StopManual {
-		t.Errorf("stopped group: running %v, LastStop %q", gs[0].Running(), gs[0].LastStop)
+	if gs := e.groups(); gs[0].Running() || gs[0].LastStop() != store.StopManual {
+		t.Errorf("stopped group: running %v, LastStop %q", gs[0].Running(), gs[0].LastStop())
+	}
+	// The stopped group keeps its last window, so that it still shows
+	// what it captured.
+	if lw := e.groups()[0].LastWindow; lw == nil || lw.ID != w.ID || lw.Limit != 5 || !lw.StoppedAt.Equal(stopAt) || lw.StopReason != store.StopManual {
+		t.Errorf("last window of a stopped group = %+v", lw)
 	}
 	if err := e.s.StopGroup(e.ctx(), g.ID); err != nil {
 		t.Errorf("stopping a stopped group: %v", err)
@@ -466,8 +471,11 @@ func testStartStop(e *env) {
 	if next.ID == w.ID || next.Captured != 0 || !next.Open() {
 		t.Errorf("restart = %+v", next)
 	}
-	if got := e.groups()[0].LastStop; got != "" {
+	if got := e.groups()[0].LastStop(); got != "" {
 		t.Errorf("LastStop of a running group = %q", got)
+	}
+	if lw := e.groups()[0].LastWindow; lw != nil {
+		t.Errorf("last window of a running group = %+v", lw)
 	}
 }
 
@@ -626,15 +634,18 @@ func testLimit(e *env) {
 	if got.Captured != 3 || got.StopReason != store.StopLimit || !got.StoppedAt.Equal(reqs[2].ReceivedAt) {
 		t.Fatalf("full window = %+v", got)
 	}
-	if gs := e.groups(); gs[0].Running() || gs[0].LastStop != store.StopLimit {
-		t.Errorf("group after its limit: running %v, LastStop %q", gs[0].Running(), gs[0].LastStop)
+	if gs := e.groups(); gs[0].Running() || gs[0].LastStop() != store.StopLimit {
+		t.Errorf("group after its limit: running %v, LastStop %q", gs[0].Running(), gs[0].LastStop())
+	}
+	if lw := e.groups()[0].LastWindow; lw == nil || lw.Captured != 3 || lw.Limit != 3 {
+		t.Errorf("last window of a group at its limit = %+v", lw)
 	}
 	// The newest window counts, not the first one.
 	e.start(g.ID)
 	if err := e.s.StopGroup(e.ctx(), g.ID); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.groups()[0].LastStop; got != store.StopManual {
+	if got := e.groups()[0].LastStop(); got != store.StopManual {
 		t.Errorf("LastStop after a manual stop that followed the limit = %q", got)
 	}
 

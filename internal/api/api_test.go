@@ -149,6 +149,9 @@ func TestGroupLifecycle(t *testing.T) {
 	if started.Group.Running || started.Group.LastStop == nil || *started.Group.LastStop != "manual" {
 		t.Errorf("stopped %+v", started.Group)
 	}
+	if lw := started.Group.LastWindow; lw == nil || lw.Limit != 3 || lw.StopReason == nil || *lw.StopReason != "manual" || lw.StoppedAt == nil {
+		t.Errorf("last window of the stopped group %+v", lw)
+	}
 
 	var ch changed
 	e.want(http.StatusOK, http.MethodPost, "/api/groups/start-all", "", &ch)

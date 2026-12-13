@@ -77,6 +77,7 @@ export function apiGroup(over: Record<string, unknown> = {}) {
     running: true,
     window: { id: 7, started_at: '2026-12-12T13:58:02.114207Z', stopped_at: null, stop_reason: null, limit: 25, captured: 3 },
     last_stop: null,
+    last_window: null,
     requests: 3,
     ...over,
   };

@@ -42,7 +42,7 @@ func grp(id int64, prefix, host string, w *store.Window) store.Group {
 // limited is a group whose last window ended at its limit.
 func limited(id int64, prefix string) store.Group {
 	g := grp(id, prefix, "", nil)
-	g.LastStop = store.StopLimit
+	g.LastWindow = &store.Window{StopReason: store.StopLimit}
 	return g
 }
 

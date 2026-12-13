@@ -171,6 +171,60 @@ describe('RequestsView', () => {
     expect(w.find('.slips__waiting').text()).toBe('1 new request');
   });
 
+  it('starts and stops a group from its tile in the band, and says so', async () => {
+    const { calls } = server({
+      requests: [],
+      special: (c) =>
+        c.method === 'POST' && c.url === '/api/groups/1/stop'
+          ? json(200, { group: apiGroup({ id: 1, path_prefix: '/hooks', running: false, window: null, last_stop: 'manual', last_window: { id: 7, started_at: '2026-12-12T13:58:02.114207Z', stopped_at: '2026-12-12T14:00:00.000000Z', stop_reason: 'manual', limit: 25, captured: 3 } }), capture_updated: false })
+          : c.method === 'POST' && c.url === '/api/groups/2/start'
+            ? json(404, { error: { code: 'not_found', message: 'not found' } })
+            : undefined,
+    });
+    const w = await open('/');
+    const buttons = w.findAll('.band__run');
+    expect(buttons.map((b) => b.attributes('aria-label'))).toEqual(['Stop /hooks', 'Start /']);
+    await buttons[0]?.trigger('click');
+    await flushPromises();
+    expect(calls.some((c) => c.method === 'POST' && c.url === '/api/groups/1/stop' && c.headers['content-type'] === 'application/json')).toBe(true);
+    expect(w.findAll('.band .tile')[0]?.text()).toContain('3/25');
+    expect(w.findAll('.band .tile')[0]?.text()).toContain('Stopped');
+    expect(w.find('.desk__note').text()).toContain('capturing did not take the change over');
+    expect(w.findAll('[role="status"]').map((s) => s.text()).join(' ')).toContain('/hooks stopped.');
+    // The filter stays as it was.
+    expect(router.currentRoute.value.fullPath).toBe('/');
+    await w.findAll('.band__run')[1]?.trigger('click');
+    await flushPromises();
+    expect(w.find('.desk__error').text()).toBe('The group no longer exists.');
+  });
+
+  it('shows the limit reached on a tile with the count of its last window', async () => {
+    server({
+      requests: [],
+      special: (c) =>
+        c.url === '/api/groups'
+          ? json(200, { groups: [apiGroup({ id: 1, running: false, window: null, last_stop: 'limit', last_window: { id: 7, started_at: '2026-12-12T13:58:02.114207Z', stopped_at: '2026-12-12T14:00:00.000000Z', stop_reason: 'limit', limit: 25, captured: 25 } })] })
+          : undefined,
+    });
+    const w = await open('/');
+    const tile = w.find('.band .tile');
+    expect(tile.text()).toContain('25/25');
+    expect(tile.text()).toContain('Limit reached');
+    expect(tile.attributes('aria-label')).toContain('25 of 25 captured in the last window');
+  });
+
+  it('puts the first step with J from the bare list into the history', async () => {
+    server({ requests: summaries(2), details: { 2: apiDetail('GET / HTTP/1.1\r\n\r\n') } });
+    await open('/');
+    const push = vi.spyOn(router, 'push');
+    key('j');
+    await flushPromises();
+    expect(push).toHaveBeenCalledTimes(1);
+    router.back();
+    await flushPromises();
+    expect(router.currentRoute.value.fullPath).toBe('/');
+  });
+
   it('puts a clicked request into the history and replaces it when stepping with J and K', async () => {
     server({ requests: summaries(3), details: { 1: apiDetail('GET /hooks/1 HTTP/1.1\r\n\r\n'), 2: apiDetail('GET /hooks/2 HTTP/1.1\r\n\r\n'), 3: apiDetail('GET /hooks/3 HTTP/1.1\r\n\r\n') } });
     const w = await open('/');
@@ -324,6 +378,25 @@ describe('RequestsView detail', () => {
     for (const el of w.findAll('*')) {
       for (const attr of ['href', 'src', 'style']) expect(el.attributes(attr) ?? '').not.toContain('javascript');
     }
+  });
+
+  it('shows the decoded path when escapes hide what it holds, and notes it beside the request line', async () => {
+    const head = 'GET /hook/%E2%80%AEgpj.exe?a=1 HTTP/1.1\r\nHost: a\r\n\r\n';
+    const path = new Uint8Array([...enc.encode('/hook/'), 0xe2, 0x80, 0xae, ...enc.encode('gpj.exe')]);
+    server({ requests: summaries(1), details: { 1: apiDetail(head, { request: { path: b64(path) } }) } });
+    const w = await open('/requests/1');
+    const meta = w.find('.detail__meta').text();
+    expect(meta).toContain('Path, decoded');
+    expect(meta).toContain('RLO');
+    expect(meta).not.toContain(cp(0x202e));
+    expect(w.find('.galley__note').text()).toContain('Hidden in the escapes.');
+    expect(w.find('.galley__hit').text()).toBe('/hook/%E2%80%AEgpj.exe?a=1');
+  });
+
+  it('leaves the decoded path out when it is the path of the target', async () => {
+    server({ requests: summaries(1), details: { 1: apiDetail('GET /x?a=%41 HTTP/1.1\r\n\r\n') } });
+    const w = await open('/requests/1');
+    expect(w.find('.detail__meta').text()).not.toContain('Path, decoded');
   });
 
   it('copies the head with escapes when it holds invisible characters', async () => {

@@ -107,7 +107,7 @@ func (r *Router) Reload(ctx context.Context) error {
 		}
 		e := entry{
 			id: g.ID, prefix: g.PathPrefix, host: g.Host, responder: resp,
-			full: g.LastStop == store.StopLimit,
+			full: g.LastStop() == store.StopLimit,
 		}
 		if w := g.Window; w != nil {
 			s := old[w.ID]

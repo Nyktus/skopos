@@ -164,6 +164,14 @@ function onTabKey(event: KeyboardEvent, i: number) {
             {{ request.peer }}
           </dd>
         </div>
+        <div v-if="request.decodedPath">
+          <dt>Path, decoded</dt><dd class="mono">
+            <ByteText
+              :bytes="request.decodedPath"
+              :max-chars="160"
+            />
+          </dd>
+        </div>
         <div>
           <dt>Group</dt>
           <dd>{{ request.group }}</dd>

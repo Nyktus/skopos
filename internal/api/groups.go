@@ -31,7 +31,9 @@ type groupJSON struct {
 	Running    bool         `json:"running"`
 	Window     *windowJSON  `json:"window"`
 	LastStop   *string      `json:"last_stop"`
-	Requests   int64        `json:"requests"`
+	// LastWindow is the newest capture window while the group is stopped.
+	LastWindow *windowJSON `json:"last_window"`
+	Requests   int64       `json:"requests"`
 }
 
 type responseJSON struct {
@@ -66,7 +68,7 @@ func groupOf(g store.Group, requests int64) groupJSON {
 		},
 		CreatedAt: timeOf(g.CreatedAt),
 		Running:   g.Running(),
-		LastStop:  optString(string(g.LastStop)),
+		LastStop:  optString(string(g.LastStop())),
 		Requests:  requests,
 	}
 	if out.Response.Body == nil {
@@ -78,6 +80,10 @@ func groupOf(g store.Group, requests int64) groupJSON {
 	if g.Window != nil {
 		w := windowOf(*g.Window)
 		out.Window = &w
+	}
+	if g.LastWindow != nil {
+		w := windowOf(*g.LastWindow)
+		out.LastWindow = &w
 	}
 	return out
 }

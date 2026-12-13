@@ -94,16 +94,26 @@ type Group struct {
 	CreatedAt time.Time
 	// Window is the open capture window, or nil when the group is stopped.
 	Window *Window
-	// LastStop says why the last capture window ended. It is empty while
-	// the group runs and for a group that never ran. The capture role
-	// uses it to count requests to a group that stopped at its limit as
-	// such, also after a restart.
-	LastStop StopReason
+	// LastWindow is the newest capture window while the group is stopped,
+	// so that a stopped group still shows what it captured; nil while the
+	// group runs and for a group that never ran.
+	LastWindow *Window
 }
 
 // Running reports whether the group records requests.
 func (g *Group) Running() bool {
 	return g.Window != nil
+}
+
+// LastStop says why the last capture window ended. It is empty while the
+// group runs and for a group that never ran. The capture role uses it to
+// count requests to a group that stopped at its limit as such, also after a
+// restart.
+func (g *Group) LastStop() StopReason {
+	if g.LastWindow == nil {
+		return ""
+	}
+	return g.LastWindow.StopReason
 }
 
 // StopReason says why a capture window ended.

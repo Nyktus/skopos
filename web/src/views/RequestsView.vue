@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { ApiError, getStatus, listGroups, listRequests, type Group, type RequestSummary } from '../api/client';
+import { ApiError, captureStaleNote, getStatus, isAborted, listGroups, listRequests, startGroup, stopGroup, type Group, type RequestSummary } from '../api/client';
 import GroupBand from '../components/GroupBand.vue';
 import RequestPane from '../components/RequestPane.vue';
 import RequestSlips from '../components/RequestSlips.vue';
@@ -36,6 +36,10 @@ const waiting = ref<RequestSummary[]>([]);
 const waitingMore = ref(false);
 const fresh = ref<string[]>([]);
 const loadingOlder = ref(false);
+// The group being started or stopped from the band, and what came of it.
+const running = ref<number | null>(null);
+const runNote = ref('');
+const runError = ref('');
 // What a screen reader hears: a step with the keys and new arrivals. It
 // names the request by its ID, time and group, never by captured bytes.
 const announcement = ref('');
@@ -191,15 +195,40 @@ async function loadOlder(selectNext = false) {
 }
 
 // A click goes into the history, so that the back button returns to the
-// request before; stepping with the keys replaces the entry, so that it
-// does not take fifty steps back to leave.
+// request before; stepping with the keys from one request to the next
+// replaces the entry, so that it does not take fifty steps back to leave.
 function select(id: string, how: 'click' | 'key') {
   const to = { name: 'request', params: { id }, query: route.query };
   if (how === 'key') {
     const r = summaries.value.find((x) => String(x.id) === id);
     if (r) announcement.value = `Request ${id}, ${clock(r.receivedAt)} UTC, ${nameOf(r.groupId)}.`;
   }
-  void (how === 'click' ? router.push(to) : router.replace(to));
+  // The first step from the bare list goes into the history as well, so
+  // that the back button returns to the list.
+  void (how === 'click' || !props.id ? router.push(to) : router.replace(to));
+}
+
+// Starting and stopping from the band works as on the groups page: one at a
+// time, the answer replaces the group, and a change that capturing did not
+// take over is a success with a note.
+async function run(id: number, start: boolean) {
+  if (running.value !== null) return;
+  const g = groups.value.find((x) => x.id === id);
+  running.value = id;
+  runNote.value = '';
+  runError.value = '';
+  try {
+    const r = await (start ? startGroup(id, signal) : stopGroup(id, signal));
+    groups.value = groups.value.map((x) => (x.id === id ? r.value : x));
+    const name = g ? groupName(g) : `Group ${id}`;
+    announcement.value = `${name} ${start ? 'started' : 'stopped'}.`;
+    if (!r.captureUpdated) runNote.value = captureStaleNote;
+  } catch (err) {
+    if (isAborted(err)) return;
+    runError.value = err instanceof ApiError && err.status === 404 ? 'The group no longer exists.' : err instanceof ApiError ? err.message : 'The group could not be changed.';
+  } finally {
+    running.value = null;
+  }
 }
 
 function filterBy(id: number | null) {
@@ -236,8 +265,18 @@ const emptyText = computed(() => {
       :groups="views"
       :selected="filter"
       :not-recorded="ungrouped"
+      :busy="running"
+      can-run
       @select="filterBy"
+      @run="run"
     />
+    <p
+      v-if="runNote"
+      class="desk__note"
+      role="status"
+    >
+      {{ runNote }}
+    </p>
     <p
       v-if="filter !== null"
       class="desk__filterbar"
@@ -252,10 +291,13 @@ const emptyText = computed(() => {
       </button>
     </p>
     <div
-      v-if="bandError || listError"
+      v-if="bandError || listError || runError"
       class="desk__error"
       role="alert"
     >
+      <p v-if="runError">
+        {{ runError }}
+      </p>
       <p v-if="listError">
         {{ listError }}
       </p>
@@ -338,6 +380,14 @@ const emptyText = computed(() => {
   gap: var(--space-2);
   padding: var(--space-6);
   color: var(--ink-2);
+}
+
+.desk__note {
+  padding: var(--space-2) var(--space-5);
+  border-bottom: 1px solid var(--rule);
+  font-size: var(--size-small);
+  font-weight: 600;
+  color: var(--turquoise-ink);
 }
 
 .desk__filterbar {

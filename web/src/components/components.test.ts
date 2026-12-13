@@ -268,6 +268,7 @@ describe('RequestDetailView', () => {
           method: utf8('GET'),
           target: utf8('/'),
           version: utf8('HTTP/1.1'),
+          decodedPath: null,
           raw,
           headEnd: raw.length,
           lines: [

@@ -29,13 +29,14 @@ type querier interface {
 const groupColumns = `g.id, g.position, g.path_prefix, g.host, g.capture_limit,
 	g.responder, g.response_status, g.response_headers, g.response_body, g.created_at,
 	w.id, w.started_at, w.capture_limit, w.captured,
-	(SELECT l.stop_reason FROM capture_windows l WHERE l.group_id = g.id ORDER BY l.id DESC LIMIT 1)`
+	l.id, l.started_at, l.stopped_at, l.stop_reason, l.capture_limit, l.captured`
 
-// groupFrom joins each group with its open window. The last column of
-// groupColumns is the stop reason of the newest window, which is NULL while
-// that window is open.
+// groupFrom joins each group with its open window, w, and with its newest
+// window if that one is closed, l. Both are NULL for a group that never ran.
 const groupFrom = ` FROM groups g
-	LEFT JOIN capture_windows w ON w.group_id = g.id AND w.stopped_at IS NULL`
+	LEFT JOIN capture_windows w ON w.group_id = g.id AND w.stopped_at IS NULL
+	LEFT JOIN capture_windows l ON l.id = (SELECT max(m.id) FROM capture_windows m WHERE m.group_id = g.id)
+		AND l.stopped_at IS NOT NULL`
 
 // CreateGroup adds a stopped group above the first group on "/".
 func (s *Store) CreateGroup(ctx context.Context, spec store.GroupSpec) (store.Group, error) {
@@ -337,18 +338,29 @@ func scanGroup(sc scanner) (store.Group, error) {
 		wStarted  sql.NullInt64
 		wLimit    sql.NullInt64
 		wCaptured sql.NullInt64
-		lastStop  sql.NullString
+		lID       sql.NullInt64
+		lStarted  sql.NullInt64
+		lStopped  sql.NullInt64
+		lReason   sql.NullString
+		lLimit    sql.NullInt64
+		lCaptured sql.NullInt64
 	)
-	// The window columns come from a LEFT JOIN and are NULL for a stopped
-	// group.
+	// The window columns come from LEFT JOINs: the open window is NULL for
+	// a stopped group, the last window for a running one.
 	if err := sc.Scan(&g.ID, &g.Position, &g.PathPrefix, &g.Host, &g.Limit,
 		&responder, &g.Response.Status, &headers, &g.Response.Body, &created,
-		&wID, &wStarted, &wLimit, &wCaptured, &lastStop); err != nil {
+		&wID, &wStarted, &wLimit, &wCaptured,
+		&lID, &lStarted, &lStopped, &lReason, &lLimit, &lCaptured); err != nil {
 		return g, err
 	}
 	g.Response.Responder = store.Responder(responder)
 	g.CreatedAt = fromMicros(created)
-	g.LastStop = store.StopReason(lastStop.String)
+	if lID.Valid {
+		g.LastWindow = &store.Window{
+			ID: lID.Int64, GroupID: g.ID, StartedAt: fromMicros(lStarted.Int64), StoppedAt: fromMicros(lStopped.Int64),
+			StopReason: store.StopReason(lReason.String), Limit: int(lLimit.Int64), Captured: int(lCaptured.Int64),
+		}
+	}
 	var err error
 	if g.Response.Headers, err = decodeHeaders(headers); err != nil {
 		return g, fmt.Errorf("group %d: %w", g.ID, err)

@@ -16,7 +16,13 @@ describe('groups for display', () => {
     expect(groupView(readGroup(apiGroup({ ...stopped, last_stop: 'limit' })), []).state).toBe('limit');
   });
 
-  it('counts the open window and nothing when there is none', () => {
+  it('counts the last window of a stopped group, so that a group at its limit reads 25/25', () => {
+    const lastWindow = { id: 7, started_at: '2026-12-12T13:58:02.114207Z', stopped_at: '2026-12-12T14:00:00.000000Z', stop_reason: 'limit', limit: 25, captured: 25 };
+    const full = groupView(readGroup(apiGroup({ ...stopped, last_stop: 'limit', last_window: lastWindow, limit: 40 })), []);
+    expect([full.state, full.captured, full.limit, full.windowStarted]).toEqual(['limit', 25, 25, null]);
+  });
+
+  it('counts the open window and nothing for a group that never ran', () => {
     const run = groupView(readGroup(apiGroup()), []);
     expect([run.captured, run.limit, run.windowStarted]).toEqual([3, 25, '2026-12-12T13:58:02.114207Z']);
     const stop = groupView(readGroup(apiGroup({ ...stopped, limit: 40 })), []);

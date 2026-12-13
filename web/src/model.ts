@@ -12,8 +12,8 @@ export interface GroupView {
   // Empty means every host.
   host: string;
   state: GroupState;
-  // Captured in the capture window; null while the group is stopped, when
-  // there is no window to count.
+  // Captured in the open capture window, or in the last one while the group
+  // is stopped; null for a group that never ran.
   captured: number | null;
   limit: number;
   // When the open capture window started, RFC 3339; null while stopped.
@@ -62,6 +62,9 @@ export interface RequestDetail {
   method: Uint8Array | null;
   target: Uint8Array | null;
   version: Uint8Array | null;
+  // The percent-decoded path the request was matched by, when it differs
+  // from the path in the target; derived, not as received.
+  decodedPath: Uint8Array | null;
   // The head and as much of the body as is shown, as received.
   raw: Uint8Array;
   headEnd: number;

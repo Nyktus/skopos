@@ -27,7 +27,7 @@ Package `internal/api` serves the JSON API under `/api/` on the UI listener. The
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/groups` | All groups in their order, with their number of stored requests |
+| GET | `/api/groups` | All groups in their order, with their number of stored requests, the open capture window (`window`) and, while stopped, the last one (`last_window`) |
 | POST | `/api/groups` | Create a group; only `path_prefix` is required |
 | GET, PUT, DELETE | `/api/groups/{id}` | Read, replace (every setting required), delete |
 | PUT | `/api/groups/order` | New order, `{"ids":[…]}` naming every group once |

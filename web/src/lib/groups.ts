@@ -4,7 +4,7 @@
 import type { Drop, Group } from '../api/client';
 import type { GroupState, GroupView } from '../model';
 
-// A group that stopped at its limit stays "at limit" until it is started
+// A group that stopped at its limit stays "limit reached" until it is started
 // again, as the capture role counts its requests as limit_reached.
 export function groupState(g: Group): GroupState {
   if (g.running) return 'running';
@@ -17,8 +17,10 @@ export function groupView(g: Group, drops: Drop[]): GroupView {
     pathPrefix: g.pathPrefix,
     host: g.host,
     state: groupState(g),
-    captured: g.window ? g.window.captured : null,
-    limit: g.window ? g.window.limit : g.limit,
+    // A stopped group shows its last window, so that a group that reached
+    // its limit reads 25/25 rather than nothing.
+    captured: (g.window ?? g.lastWindow)?.captured ?? null,
+    limit: (g.window ?? g.lastWindow)?.limit ?? g.limit,
     windowStarted: g.window ? g.window.startedAt : null,
     stored: g.requests,
     notRecorded: drops.filter((d) => d.groupId === g.id).map((d) => ({ reason: d.reason, count: d.count })),

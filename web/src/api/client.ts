@@ -37,6 +37,9 @@ export interface Group {
   running: boolean;
   // The open capture window, or null while the group is stopped.
   window: CaptureWindow | null;
+  // The newest capture window while the group is stopped, so that it still
+  // shows what it captured; null while it runs or if it never ran.
+  lastWindow: CaptureWindow | null;
   // Why the last window ended: 'manual', 'limit', or null.
   lastStop: string | null;
   requests: number;
@@ -466,6 +469,7 @@ export function readGroup(v: unknown): Group {
     createdAt: str(o.created_at),
     running: bool(o.running),
     window: nullable(o.window, readWindow),
+    lastWindow: o.last_window === undefined ? null : nullable(o.last_window, readWindow),
     lastStop: nullable(o.last_stop, str),
     requests: int(o.requests),
   };

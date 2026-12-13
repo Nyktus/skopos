@@ -19,7 +19,7 @@ const sample = computed(() => route.meta.sample === true);
 const active = computed(() => !sample.value);
 const paused = computed(() => route.meta.ownStatus === true);
 const statusError = ref('');
-const liveText = computed(() => ({ connecting: 'Connecting…', live: 'Live', polling: 'Not live · polling every 5 s' })[liveMode.value]);
+
 
 useLive(
   async (signal) => {
@@ -61,7 +61,15 @@ useLive(
       :class="`shell__live--${liveMode}`"
       role="status"
     >
-      {{ liveText }}
+      <template v-if="liveMode === 'connecting'">
+        Connecting…
+      </template>
+      <template v-else-if="liveMode === 'live'">
+        Live
+      </template>
+      <template v-else>
+        Not live<span class="shell__live-detail"> · polling every 5 s</span>
+      </template>
     </p>
     <CaptureStatus
       v-if="captureStatus"
@@ -170,7 +178,19 @@ useLive(
 }
 
 .shell__live + .shell__status {
-  margin-left: 0;
+  margin-left: var(--space-3);
+}
+
+/* In a narrow window the fallback keeps its point and drops the detail, so
+   that the header does not overflow. */
+@media (max-width: 56rem) {
+  .shell__live-detail {
+    display: none;
+  }
+
+  .shell__status {
+    min-width: 11rem;
+  }
 }
 
 /* Figures that could not be refreshed stay, dimmed, beside the reason. */

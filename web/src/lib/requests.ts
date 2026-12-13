@@ -130,6 +130,24 @@ export function detailOf(c: CapturedRequest, group: string, body: BodyPart, show
     }
     notes.push({ kind: w.kind, title: w.title, text: text + (a.in === 'body' ? at(a.ranges, a.count) : '') });
   }
+  // The path as the request was matched: percent escapes decoded. It can
+  // hide what the escapes spell, such as a right-to-left override, so it is
+  // shown when it differs from the target and noted when it holds anything
+  // a reader cannot see.
+  const target = c.parsed.target ? c.head.subarray(c.parsed.target[0], c.parsed.target[1]) : null;
+  const q = target ? target.indexOf(0x3f) : -1;
+  const targetPath = target && q >= 0 ? target.subarray(0, q) : target;
+  const decodedPath = r.path && targetPath && !sameBytes(r.path, targetPath) ? r.path : null;
+  if (decodedPath && hidden(decodedPath) && c.parsed.target) {
+    const t = c.parsed.target;
+    const line = lines.find((l) => t[0] >= l.start && t[0] <= l.end);
+    line?.notes.push({
+      kind: 'invisible',
+      title: 'Hidden in the escapes.',
+      text: 'Percent-decoded, the path holds characters a reader cannot see; the facts above show it decoded.',
+      range: [t[0], Math.min(t[1], line.end)],
+    });
+  }
   const raw = new Uint8Array(headEnd + body.bytes.length);
   raw.set(c.head);
   raw.set(body.bytes, headEnd);
@@ -142,6 +160,7 @@ export function detailOf(c: CapturedRequest, group: string, body: BodyPart, show
     method: span(c.parsed.method),
     target: span(c.parsed.target),
     version: span(c.parsed.proto),
+    decodedPath,
     raw,
     headEnd,
     lines,
@@ -159,6 +178,10 @@ export function detailOf(c: CapturedRequest, group: string, body: BodyPart, show
   };
 }
 
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
 // hidden tells whether bytes hold anything a reader could not see, which
 // the slip marks.
 function hidden(b: Uint8Array | null): boolean {
@@ -168,7 +191,7 @@ function hidden(b: Uint8Array | null): boolean {
 export function slipOf(r: RequestSummary, group: string): RequestSlip {
   const marks: MarkKind[] = [];
   if (r.parseError) marks.push('conflict');
-  if (hidden(r.method) || hidden(r.target)) marks.push('invisible');
+  if (hidden(r.method) || hidden(r.target) || hidden(r.path)) marks.push('invisible');
   if (r.shortened || r.bodyStored < r.bodySize || !r.bodySizeExact) marks.push('cut');
   return {
     id: String(r.id),
