@@ -21,7 +21,17 @@ Package `internal/api` serves the JSON API under `/api/` on the UI listener. The
 - Structure derived from the raw bytes (request line, header fields, query parameters, cookies, chunks) is sent as offsets `[start, end)` into the raw bytes. Only values that are not a piece of the raw bytes are sent as Base64 of their own: a folded header value joined, a percent-decoded query parameter, a cookie of a folded `Cookie` field.
 - The body is not part of the detail of a request, because it can be large. `GET /api/requests/{id}/body` serves the stored bytes and `…/body/decoded` the decoded data of a chunked body, both as `application/octet-stream` with `Content-Disposition: attachment` and support for ranges.
 - A body is framed as `net/http` framed it: `Transfer-Encoding` means chunked and overrides `Content-Length`, except before HTTP/1.1, where `net/http` ignores it.
-- Anomalies are structural oddities that the parser and the chunk decoder see on the way, such as bare line feeds in the head or in the framing of a chunked body, folded lines, duplicate `Host` or `Content-Length` fields, `Content-Length` together with `Transfer-Encoding`, and `Transfer-Encoding` in a request before HTTP/1.1. Each has a code, the part it points into, at most 100 ranges and a count. Findings of the analysis are a different, later concept.
+- Anomalies are structural oddities that the parser and the chunk decoder see on the way, such as bare line feeds in the head or in the framing of a chunked body, folded lines, duplicate `Host` or `Content-Length` fields, `Content-Length` together with `Transfer-Encoding`, and `Transfer-Encoding` in a request before HTTP/1.1. Each has a code, the part it points into, at most 100 ranges and a count. Findings of the analysis are a separate list, described below.
+
+## Findings
+
+`findings` in the detail of a request lists the patterns that the analysis in `internal/analysis` recognized (see [analysis.md](analysis.md)). They are computed whenever the detail is read, like the structure, so they always fit the stored bytes.
+
+- Each finding has a `code`, an optional `variant` from a fixed list, the part it points into (`in`: `head`, `body`, `body_decoded` for the decoded data of a chunked body, `decoded` for the decoded bytes of another finding, or none), and a `range` `[start, end)` in that part, `null` without a part.
+- `parent` is the index of the finding whose decoded bytes a finding with `in: "decoded"` was found in, and `null` otherwise. Findings are ordered by part and offset, and the findings in decoded bytes follow their parent.
+- `decoded` is Base64 of what the bytes decode to, at most 4 KiB per finding and 64 KiB per request; `decoded_size` is the size of everything decoded, and `truncated` says that `decoded` holds less, or nothing once the budget of the request is spent. It is `null` when nothing was decoded. A marker of an attack that only shows in the percent-decoded form of a value covers the raw value and carries that form.
+- At most 200 findings are listed; `findings_dropped` counts the rest.
+- A finding never carries a sentence or markup. The web UI holds the words for every code.
 
 ## Endpoints
 
@@ -34,7 +44,7 @@ Package `internal/api` serves the JSON API under `/api/` on the UI listener. The
 | POST | `/api/groups/{id}/start`, `/stop` | Start or stop one group |
 | POST | `/api/groups/start-all`, `/stop-all` | Start or stop every group |
 | GET | `/api/requests?group=&before=&after=&limit=` | Captured requests, newest first; `after` lists only newer ones, `next_before` continues the list |
-| GET | `/api/requests/{id}` | One request: summary, head, trailing bytes, structure, anomalies |
+| GET | `/api/requests/{id}` | One request: summary, head, trailing bytes, structure, anomalies, findings |
 | GET | `/api/requests/{id}/body`, `/body/decoded` | The body as stored, or decoded |
 | GET | `/api/status` | Stored bytes, bytes on their way to the store, the limit, and the counts of requests that were not recorded |
 | GET | `/api/events` | A stream of Server-Sent Events that says which kinds of data changed |

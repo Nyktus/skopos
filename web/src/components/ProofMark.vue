@@ -5,11 +5,14 @@ SPDX-License-Identifier: Apache-2.0
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { MarkKind } from '../model';
+import { alarmKinds } from '../model';
 
 // A proofreader's mark. The shape carries the kind, so that the mark reads
 // without colour: a square for what differs, a circle for a conflict, two
 // squares for a duplicate, a dashed square for something invisible, a
-// dashed diamond for data that is not believed, a broken frame for a cut.
+// dashed diamond for data that is not believed, a broken frame for a cut, a
+// square with two brackets for a pattern Skopos recognized, and a triangle
+// for the marker of an attack.
 const props = defineProps<{ kind: MarkKind }>();
 
 const names: Record<MarkKind, string> = {
@@ -19,10 +22,12 @@ const names: Record<MarkKind, string> = {
   invisible: 'Invisible characters',
   untrusted: 'Not trusted',
   cut: 'Cut short',
+  recognized: 'Recognized',
+  attack: 'Attack marker',
 };
 
 const name = computed(() => names[props.kind]);
-const alarm = computed(() => props.kind === 'differs' || props.kind === 'conflict' || props.kind === 'duplicate');
+const alarm = computed(() => alarmKinds.includes(props.kind));
 </script>
 
 <template>
@@ -102,6 +107,30 @@ const alarm = computed(() => props.kind === 'differs' || props.kind === 'conflic
       <path
         d="M9 1.5 16.5 9 9 16.5 1.5 9z"
         stroke-dasharray="3 2.2"
+      />
+    </g>
+    <g v-else-if="kind === 'recognized'">
+      <rect
+        x="1.5"
+        y="1.5"
+        width="15"
+        height="15"
+      />
+      <path
+        d="M7.5 5H5.5v8h2M10.5 5h2v8h-2"
+        stroke-width="1.6"
+      />
+    </g>
+    <g v-else-if="kind === 'attack'">
+      <path d="M9 1.8 16.8 15.8H1.2z" />
+      <path d="M9 6.5v4.5" />
+      <rect
+        x="8"
+        y="12.2"
+        width="2"
+        height="2"
+        fill="currentColor"
+        stroke="none"
       />
     </g>
     <g v-else>

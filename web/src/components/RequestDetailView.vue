@@ -7,9 +7,11 @@ import { computed, ref, watch } from 'vue';
 import { clipboardText, size } from '../lib/bytes';
 import { stamp } from '../lib/time';
 import type { RequestDetail } from '../model';
+import { alarmKinds } from '../model';
 import AppIcon from './AppIcon.vue';
 import ByteText from './ByteText';
 import HexView from './HexView.vue';
+import MarkedBytes from './MarkedBytes';
 import ProofGalley from './ProofGalley.vue';
 import ProofMark from './ProofMark.vue';
 
@@ -79,7 +81,6 @@ watch(
   },
 );
 
-const alarmKinds = ['differs', 'conflict', 'duplicate'];
 const bodyShown = computed(() => props.request.raw.length - props.request.headEnd);
 // The stored body is longer than what the page holds of it.
 const bodyCut = computed(() => bodyShown.value < props.request.sizes.bodyStored);
@@ -189,10 +190,16 @@ function onTabKey(event: KeyboardEvent, i: number) {
           v-for="(note, n) in request.notes"
           :key="n"
           class="detail__notice"
-          :class="{ 'detail__notice--alarm': alarmKinds.includes(note.kind) }"
+          :class="{ 'detail__notice--alarm': alarmKinds.includes(note.kind), 'detail__notice--inner': note.inner }"
         >
           <ProofMark :kind="note.kind" />
-          <span><strong>{{ note.title }}</strong> {{ note.text }}</span>
+          <span><strong>{{ note.title }}</strong> {{ note.text }}<span
+            v-if="note.decoded"
+            class="note-decoded"
+          ><ByteText
+            :bytes="note.decoded"
+            :max-chars="600"
+          /></span></span>
         </li>
       </ul>
       <div class="detail__actions">
@@ -300,6 +307,7 @@ function onTabKey(event: KeyboardEvent, i: number) {
         :bytes="request.raw"
         :total="request.headEnd + request.sizes.bodyStored"
         :range="pinned?.range ?? null"
+        :marks="request.rawMarks"
         :label="pinned ? `Line ${pinned.line} of the head, bytes ${pinned.range[0]} to ${pinned.range[1] - 1}` : ''"
       />
       <div v-else>
@@ -377,9 +385,10 @@ function onTabKey(event: KeyboardEvent, i: number) {
           >
             The decoded body is empty.
           </p>
-          <ByteText
+          <MarkedBytes
             v-else
             :bytes="request.body"
+            :marks="request.bodyMarks"
             :max-chars="65536"
           />
         </div>
@@ -537,6 +546,10 @@ function onTabKey(event: KeyboardEvent, i: number) {
   display: flex;
   align-items: flex-start;
   gap: var(--space-2);
+}
+
+.detail__notice--inner {
+  margin-left: var(--space-5);
 }
 
 .detail__notice strong {

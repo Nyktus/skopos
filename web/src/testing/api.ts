@@ -127,7 +127,7 @@ export function apiSummary(over: Record<string, unknown> = {}) {
 // The detail of a captured request with the given head, as the API writes
 // it. The request line is found the way the server finds it; fields are
 // left out, because the views take lines from the head itself.
-export function apiDetail(head: string | Uint8Array, over: { request?: Record<string, unknown>; anomalies?: unknown[]; body?: Record<string, unknown>; trailing?: Uint8Array } = {}) {
+export function apiDetail(head: string | Uint8Array, over: { request?: Record<string, unknown>; anomalies?: unknown[]; findings?: unknown[]; findingsDropped?: number; body?: Record<string, unknown>; trailing?: Uint8Array } = {}) {
   const h = bytesOf(head);
   let lineEnd = h.indexOf(0x0a);
   if (lineEnd < 0) lineEnd = h.length;
@@ -161,6 +161,8 @@ export function apiDetail(head: string | Uint8Array, over: { request?: Record<st
     },
     body: { framing: 'none', chunks: null, chunks_dropped: 0, decoded_size: null, decode: null, error_at: null, trailer_fields: null, trailers_dropped: 0, ...over.body },
     anomalies: over.anomalies ?? [],
+    findings: over.findings ?? [],
+    findings_dropped: over.findingsDropped ?? 0,
   };
 }
 

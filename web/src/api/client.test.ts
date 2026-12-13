@@ -207,6 +207,30 @@ describe('Base64', () => {
     expect((await failure(getRequest(2 ** 53))).kind).toBe('invalid');
   });
 
+  it('reads findings with their decoded bytes, and refuses a finding of another shape', async () => {
+    const detail = apiDetail('GET / HTTP/1.1\r\n\r\n', {
+      findings: [
+        { code: 'base64', variant: 'text', in: 'head', range: [4, 5], parent: null, decoded: btoa('<b>'), decoded_size: 3, truncated: false },
+        { code: 'xss', in: 'decoded', range: [0, 3], parent: 0, decoded: null, decoded_size: 0, truncated: false },
+        { code: 'analysis_failed', range: null, parent: null, decoded: null, decoded_size: 0, truncated: false },
+      ],
+      findingsDropped: 2,
+    });
+    fakeApi(() => json(200, detail));
+    const c = await getRequest(4);
+    expect(c.findingsDropped).toBe(2);
+    expect(c.findings[0]).toMatchObject({ code: 'base64', variant: 'text', in: 'head', range: [4, 5], parent: null, decodedSize: 3 });
+    expect(new TextDecoder().decode(c.findings[0]?.decoded ?? new Uint8Array())).toBe('<b>');
+    expect(c.findings[1]).toMatchObject({ variant: '', in: 'decoded', parent: 0, decoded: null });
+    expect(c.findings[2]).toMatchObject({ in: '', range: null });
+    fakeApi(() => json(200, apiDetail('GET / HTTP/1.1\r\n\r\n', { findings: [{ code: 'xss', in: 'head', range: [0, 1], parent: '0', decoded: null, decoded_size: 0, truncated: false }] })));
+    expect((await failure(getRequest(4))).kind).toBe('invalid');
+    const without: Record<string, unknown> = apiDetail('GET / HTTP/1.1\r\n\r\n');
+    delete without.findings;
+    fakeApi(() => json(200, without));
+    expect((await failure(getRequest(4))).kind).toBe('invalid');
+  });
+
   it('asks for the first part of a body with a range and reads its size from the answer', async () => {
     const { calls } = fakeApi(() => bytesAnswer(206, new Uint8Array([1, 2, 3, 4]), { 'Content-Range': 'bytes 0-3/1000' }));
     const part = await getBody(5, false, 4);

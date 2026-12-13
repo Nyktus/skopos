@@ -503,6 +503,32 @@ describe('RequestsView detail', () => {
     }
   });
 
+  it('shows findings beside their lines with decoded bytes as text, never as markup or a link', async () => {
+    const head = 'GET / HTTP/1.1\r\nX-Data: PHNjcmlwdD4=\r\nUser-Agent: sqlmap\r\n\r\n';
+    const decoded = enc.encode(`${markup} http://evil.example/`);
+    server({
+      requests: summaries(1),
+      details: {
+        1: apiDetail(head, {
+          findings: [
+            { code: 'base64', variant: 'text', in: 'head', range: [24, 36], parent: null, decoded: b64(decoded), decoded_size: decoded.length, truncated: false },
+            { code: 'xss', in: 'decoded', range: [0, 4], parent: 0, decoded: null, decoded_size: 0, truncated: false },
+            { code: 'scanner_user_agent', variant: 'sqlmap', in: 'head', range: [50, 56], parent: null, decoded: null, decoded_size: 0, truncated: false },
+          ],
+        }),
+      },
+    });
+    const w = await open('/requests/1');
+    const rows = w.findAll('.galley__row');
+    expect(rows[1]?.find('.galley__hit').text()).toBe('PHNjcmlwdD4=');
+    expect(rows[1]?.find('.note-decoded').text()).toBe(`${markup} http://evil.example/`);
+    expect(rows[1]?.findAll('.galley__note')[1]?.classes()).toContain('galley__note--inner');
+    expect(rows[2]?.find('.galley__hit--alarm').text()).toBe('sqlmap');
+    expect(rows[2]?.find('.galley__note').text()).toContain('The User-Agent names sqlmap.');
+    expect(w.find('img').exists()).toBe(false);
+    expect(w.findAll('a').every((a) => !(a.attributes('href') ?? '').includes('evil'))).toBe(true);
+  });
+
   it('shows the decoded path when escapes hide what it holds, and notes it beside the request line', async () => {
     const head = 'GET /hook/%E2%80%AEgpj.exe?a=1 HTTP/1.1\r\nHost: a\r\n\r\n';
     const path = new Uint8Array([...enc.encode('/hook/'), 0xe2, 0x80, 0xae, ...enc.encode('gpj.exe')]);

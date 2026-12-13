@@ -38,6 +38,12 @@ func Query(target []byte) (params []Param, dropped int) {
 	return split(query, q+1, '&', false)
 }
 
+// Form splits a body of the type application/x-www-form-urlencoded into its
+// parameters, like Query; the offsets count from the start of the body.
+func Form(body []byte) (params []Param, dropped int) {
+	return split(body, 0, '&', false)
+}
+
 // Cookies splits the values of every Cookie field of h into cookies, in
 // order and with duplicates. White space around each pair is removed, as
 // browsers send "a=1; b=2".

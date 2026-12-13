@@ -5,13 +5,16 @@ SPDX-License-Identifier: Apache-2.0
 <script setup lang="ts">
 import { computed } from 'vue';
 import { size } from '../lib/bytes';
+import type { ByteMark } from '../model';
 
 // Sixteen bytes a row: the offset, the bytes in hexadecimal in two groups of
 // eight, and printable ASCII with a dot for everything else. A range from the
-// galley is marked in both columns.
+// galley is marked in both columns; the bytes that findings are about get a
+// wash, red for the marker of an attack.
 const props = defineProps<{
   bytes: Uint8Array;
   range?: [number, number] | null;
+  marks?: ByteMark[];
   // Rows beyond this many bytes are not drawn; the view says so.
   maxBytes?: number;
   // What the marked range is, in words.
@@ -43,6 +46,24 @@ const rows = computed(() => {
 function marked(at: number) {
   return props.range != null && at >= props.range[0] && at < props.range[1];
 }
+
+// found holds for each byte shown 1 when a finding is about it, 2 when the
+// marker of an attack is.
+const found = computed(() => {
+  const out = new Uint8Array(limit.value);
+  for (const m of props.marks ?? []) {
+    for (let at = Math.max(0, m.range[0]); at < Math.min(m.range[1], out.length); at++) {
+      out[at] = Math.max(out[at] ?? 0, m.alarm ? 2 : 1);
+    }
+  }
+  return out;
+});
+const hasFound = computed(() => found.value.some((f) => f > 0));
+
+function foundClass(at: number, prefix: string) {
+  const f = found.value[at] ?? 0;
+  return f === 2 ? `${prefix}--attack` : f === 1 ? `${prefix}--found` : '';
+}
 </script>
 
 <template>
@@ -56,6 +77,16 @@ function marked(at: number) {
       </template>
       <template v-else>
         Click or focus a line in Structured to mark its bytes here.
+      </template>
+      <template v-if="hasFound">
+        <span
+          class="hex__swatch hex__swatch--found"
+          aria-hidden="true"
+        />Findings
+        <span
+          class="hex__swatch hex__swatch--attack"
+          aria-hidden="true"
+        />Attack markers
       </template>
     </p>
     <table class="hex__table">
@@ -89,14 +120,14 @@ function marked(at: number) {
               v-for="c in row.cells"
               :key="c.at"
               class="hex__byte"
-              :class="{ 'hex__byte--marked': marked(c.at), 'hex__byte--gap': c.at % 16 === 7 }"
+              :class="[{ 'hex__byte--marked': marked(c.at), 'hex__byte--gap': c.at % 16 === 7 }, foundClass(c.at, 'hex__byte')]"
             >{{ c.hex }}</span>
           </td>
           <td class="hex__ascii">
             <span
               v-for="c in row.cells"
               :key="c.at"
-              :class="{ 'hex__char--marked': marked(c.at), 'hex__char--dot': c.ascii === '·' }"
+              :class="[{ 'hex__char--marked': marked(c.at), 'hex__char--dot': c.ascii === '·' }, foundClass(c.at, 'hex__char')]"
             >{{ c.ascii }}</span>
           </td>
         </tr>
@@ -168,6 +199,31 @@ function marked(at: number) {
 
 .hex__byte--gap {
   margin-right: 1.2ch;
+}
+
+.hex__swatch--found {
+  margin-left: var(--space-3);
+  border-bottom: 2px solid var(--turquoise-ink);
+  background: var(--marker-ground);
+}
+
+.hex__swatch--attack {
+  border-bottom: 2px solid var(--proof);
+  background: var(--proof-wash);
+}
+
+.hex__byte--found,
+.hex__char--found {
+  text-decoration: underline 2px var(--turquoise-ink);
+  text-underline-offset: 0.25em;
+  background: var(--marker-ground);
+}
+
+.hex__byte--attack,
+.hex__char--attack {
+  text-decoration: underline 2px var(--proof);
+  text-underline-offset: 0.25em;
+  background: var(--proof-wash);
 }
 
 .hex__byte--marked,

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"net/http"
 
+	"github.com/Koebes26/skopos/internal/analysis"
 	"github.com/Koebes26/skopos/internal/rawhttp"
 	"github.com/Koebes26/skopos/internal/store"
 )
@@ -31,6 +32,9 @@ type detailJSON struct {
 	Parsed    parsedJSON    `json:"parsed"`
 	Body      bodyJSON      `json:"body"`
 	Anomalies []anomalyJSON `json:"anomalies"`
+	Findings  []findingJSON `json:"findings"`
+	// FindingsDropped counts the findings beyond the limit of the analysis.
+	FindingsDropped int `json:"findings_dropped"`
 }
 
 // parsedJSON describes the head. Offsets count from the start of the head.
@@ -125,6 +129,22 @@ type anomalyJSON struct {
 	Count  int    `json:"count"`
 }
 
+// findingJSON is a pattern the analysis recognized. Range counts in the
+// part named by In; it is null for a finding without a place. Parent is the
+// index of the finding whose decoded bytes this one was found in (In is
+// "decoded"). Decoded holds what the bytes decode to, cut to a limit;
+// decoded_size says how much there was.
+type findingJSON struct {
+	Code        string `json:"code"`
+	Variant     string `json:"variant,omitempty"`
+	In          string `json:"in,omitempty"`
+	Range       *span  `json:"range"`
+	Parent      *int   `json:"parent"`
+	Decoded     []byte `json:"decoded"`
+	DecodedSize int    `json:"decoded_size"`
+	Truncated   bool   `json:"truncated"`
+}
+
 func detailOf(req store.Request) detailJSON {
 	h := rawhttp.ParseHead(req.Head)
 	d := detailJSON{
@@ -136,7 +156,38 @@ func detailOf(req store.Request) detailJSON {
 	var chunked *rawhttp.Chunked
 	d.Body, chunked = bodyOf(req.Body, &h)
 	d.Anomalies = anomaliesOf(req, &h, chunked)
+	d.Findings, d.FindingsDropped = findingsOf(req, &h, chunked)
 	return d
+}
+
+// findingsOf analyzes the head and the body; a chunked body is analyzed in
+// its decoded form, which is what the receiver reads.
+func findingsOf(req store.Request, h *rawhttp.Head, c *rawhttp.Chunked) ([]findingJSON, int) {
+	in := analysis.Input{Head: req.Head, Parsed: h, Body: req.Body, BodyIn: analysis.InBody}
+	if c != nil {
+		in.Body, in.BodyIn = c.Data, analysis.InBodyDecoded
+	}
+	res := analysis.Analyze(in)
+	out := make([]findingJSON, 0, len(res.Findings))
+	for _, f := range res.Findings {
+		out = append(out, findingOf(f))
+	}
+	return out, res.Dropped
+}
+
+func findingOf(f analysis.Finding) findingJSON {
+	fj := findingJSON{
+		Code: f.Code, Variant: f.Variant, In: string(f.In),
+		Decoded: f.Decoded, DecodedSize: f.DecodedSize, Truncated: f.Truncated,
+	}
+	if f.In != analysis.InNone {
+		fj.Range = &span{f.Start, f.End}
+	}
+	if f.Parent >= 0 {
+		parent := f.Parent
+		fj.Parent = &parent
+	}
+	return fj
 }
 
 func nonNil(b []byte) []byte {

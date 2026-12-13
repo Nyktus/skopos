@@ -7,11 +7,13 @@ import { nextTick } from 'vue';
 import { createMemoryHistory } from 'vue-router';
 import { createAppRouter } from '../router';
 import { utf8 } from '../lib/bytes';
-import type { GroupView, RequestSlip } from '../model';
+import type { GroupView, RequestDetail, RequestSlip } from '../model';
 import ByteText from './ByteText';
 import GroupBoard from './GroupBoard.vue';
 import GroupTile from './GroupTile.vue';
+import MarkedBytes from './MarkedBytes';
 import ProofGalley from './ProofGalley.vue';
+import ProofMark from './ProofMark.vue';
 import RequestSlips from './RequestSlips.vue';
 
 const cp = (...xs: number[]) => String.fromCodePoint(...xs);
@@ -248,6 +250,32 @@ describe('ProofGalley', () => {
     expect(w.find('.galley__bytes').text()).toBe('Content-Length: 61');
   });
 
+  it('marks every part a merged note is about, and shows decoded bytes and inner notes as text', () => {
+    const raw = utf8('X: ../a/../b');
+    const w = mount(ProofGalley, {
+      props: {
+        raw,
+        lines: [
+          {
+            start: 0,
+            end: raw.length,
+            terminator: 'crlf',
+            notes: [
+              { kind: 'attack', title: 'Path traversal.', text: 'Found 2 times on this line.', range: [3, 6], more: [[8, 11]] },
+              { kind: 'recognized', title: 'Base64.', text: '', decoded: utf8(markup) },
+              { kind: 'attack', title: 'Script injection marker.', text: '', inner: true },
+            ],
+          },
+        ],
+      },
+    });
+    expect(w.findAll('.galley__hit--alarm').map((h) => h.text())).toEqual(['../', '../']);
+    expect(w.findAll('.galley__hit--leader')).toHaveLength(1);
+    expect(w.find('.note-decoded').text()).toBe(markup);
+    expect(w.find('img').exists()).toBe(false);
+    expect(w.findAll('.galley__note')[2]?.classes()).toContain('galley__note--inner');
+  });
+
   it('copies a line by its offsets', async () => {
     const raw = utf8('Host: a');
     const w = mount(ProofGalley, { props: { raw, lines: [{ start: 0, end: 7, terminator: 'none', notes: [] }] } });
@@ -256,39 +284,110 @@ describe('ProofGalley', () => {
   });
 });
 
+describe('ProofMark', () => {
+  it('draws a shape of its own for a recognized pattern and for an attack marker, red only for the attack', () => {
+    const recognized = mount(ProofMark, { props: { kind: 'recognized' } });
+    const attack = mount(ProofMark, { props: { kind: 'attack' } });
+    expect(recognized.attributes('aria-label')).toBe('Recognized');
+    expect(recognized.classes()).toContain('proof-mark--note');
+    expect(attack.attributes('aria-label')).toBe('Attack marker');
+    expect(attack.classes()).toContain('proof-mark--alarm');
+    expect(recognized.html()).not.toBe(attack.html());
+  });
+});
+
+describe('MarkedBytes', () => {
+  it('underlines the marked parts, joins overlapping marks and keeps every byte text', () => {
+    const bytes = utf8(`a=${markup}&b=\u200bx`);
+    const w = mount(MarkedBytes, {
+      props: {
+        bytes,
+        marks: [
+          { range: [2, 10], alarm: false },
+          { range: [6, 15], alarm: true },
+          { range: [200, 300], alarm: true },
+        ],
+      },
+    });
+    expect(w.findAll('.byte-hit').map((h) => h.text())).toEqual([markup.slice(0, 13)]);
+    expect(w.find('.byte-hit').classes()).toContain('byte-hit--alarm');
+    expect(w.text()).toContain(markup);
+    expect(w.find('img').exists()).toBe(false);
+  });
+});
+
+function detailOfRaw(raw: Uint8Array, over: Partial<RequestDetail> = {}): RequestDetail {
+  return {
+    id: '1',
+    received: '2026-12-12T14:06:58.208311Z',
+    peer: '192.0.2.1:1',
+    group: '/',
+    method: utf8('GET'),
+    target: utf8('/'),
+    version: utf8('HTTP/1.1'),
+    decodedPath: null,
+    raw,
+    headEnd: raw.length,
+    lines: [
+      { start: 0, end: 14, terminator: 'crlf', notes: [] },
+      { start: 16, end: 23, terminator: 'crlf', notes: [] },
+    ],
+    body: new Uint8Array(),
+    bodyMarks: [],
+    rawMarks: [],
+    malformed: false,
+    notes: [],
+    trailing: new Uint8Array(),
+    sizes: { head: raw.length, body: 0, bodyExact: true, bodyStored: 0, trailing: 0 },
+    bodyView: { decoded: false, chunked: false, total: 0, download: null },
+    ...over,
+  };
+}
+
 describe('RequestDetailView', () => {
   it('marks the bytes of the pinned galley line in the hex view', async () => {
     const { default: RequestDetailView } = await import('./RequestDetailView.vue');
     const raw = utf8('GET / HTTP/1.1\r\nHost: a\r\n\r\n');
-    const w = mount(RequestDetailView, {
-      props: {
-        request: {
-          id: '1',
-          received: '2026-12-12T14:06:58.208311Z',
-          peer: '192.0.2.1:1',
-          group: '/',
-          method: utf8('GET'),
-          target: utf8('/'),
-          version: utf8('HTTP/1.1'),
-          decodedPath: null,
-          raw,
-          headEnd: raw.length,
-          lines: [
-            { start: 0, end: 14, terminator: 'crlf', notes: [] },
-            { start: 16, end: 23, terminator: 'crlf', notes: [] },
-          ],
-          body: new Uint8Array(),
-          malformed: false,
-          notes: [],
-          trailing: new Uint8Array(),
-          sizes: { head: raw.length, body: 0, bodyExact: true, bodyStored: 0, trailing: 0 },
-          bodyView: { decoded: false, chunked: false, total: 0, download: null },
-        },
-      },
-    });
+    const w = mount(RequestDetailView, { props: { request: detailOfRaw(raw) } });
     await w.findAll('.galley__row')[1]?.trigger('click');
     await w.findAll('[role="tab"]')[2]?.trigger('click');
     expect(w.find('.hex__label').text()).toBe('Marked: Line 2 of the head, bytes 16 to 22');
     expect(w.findAll('.hex__byte--marked').map((b) => b.text())).toEqual(['48', '6f', '73', '74', '3a', '20', '61']);
+    expect(w.find('.hex__swatch--found').exists()).toBe(false);
+  });
+
+  it('shows findings: decoded bytes as text under their note, marks in the body and in the hex view', async () => {
+    const { default: RequestDetailView } = await import('./RequestDetailView.vue');
+    const raw = utf8('GET / HTTP/1.1\r\nHost: a\r\n\r\n');
+    const body = utf8(`q=${markup}`);
+    const w = mount(RequestDetailView, {
+      props: {
+        request: detailOfRaw(raw, {
+          body,
+          bodyMarks: [{ range: [2, body.length], alarm: true }],
+          rawMarks: [
+            { range: [16, 20], alarm: false },
+            { range: [21, 22], alarm: true },
+          ],
+          notes: [
+            { kind: 'recognized', title: 'Base64.', text: 'Decodes to readable text.', decoded: utf8(markup) },
+            { kind: 'attack', title: 'Script injection marker.', text: 'At byte 0 of the decoded bytes above.', inner: true },
+          ],
+          sizes: { head: raw.length, body: body.length, bodyExact: true, bodyStored: body.length, trailing: 0 },
+          bodyView: { decoded: false, chunked: false, total: body.length, download: null },
+        }),
+      },
+    });
+    const notes = w.findAll('.detail__notice');
+    expect(notes[0]?.find('.note-decoded').text()).toBe(markup);
+    expect(notes[1]?.classes()).toContain('detail__notice--inner');
+    expect(notes[1]?.classes()).toContain('detail__notice--alarm');
+    expect(w.find('img').exists()).toBe(false);
+    await w.findAll('[role="tab"]')[3]?.trigger('click');
+    expect(w.find('.byte-hit--alarm').text()).toBe(markup);
+    await w.findAll('[role="tab"]')[2]?.trigger('click');
+    expect(w.findAll('.hex__byte--found').map((b) => b.text())).toEqual(['48', '6f', '73', '74']);
+    expect(w.findAll('.hex__byte--attack').map((b) => b.text())).toEqual(['20']);
+    expect(w.find('.hex__label').text()).toContain('Attack markers');
   });
 });

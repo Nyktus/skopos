@@ -127,6 +127,23 @@ export interface Anomaly {
   count: number;
 }
 
+// A pattern the analysis recognized. range counts in the part named by in:
+// 'head', 'body' (as stored), 'body_decoded' (decoded from the chunked
+// framing), 'decoded' (the decoded bytes of the finding at parent), or ''
+// with range null for a finding without a place. decoded holds what the
+// bytes decode to, at most a limit; null when nothing was decoded or the
+// server kept no more for this request.
+export interface Finding {
+  code: string;
+  variant: string;
+  in: string;
+  range: Span | null;
+  parent: number | null;
+  decoded: Uint8Array | null;
+  decodedSize: number;
+  truncated: boolean;
+}
+
 export interface CapturedRequest {
   request: RequestSummary;
   head: Uint8Array;
@@ -157,6 +174,8 @@ export interface CapturedRequest {
     trailersDropped: number;
   };
   anomalies: Anomaly[];
+  findings: Finding[];
+  findingsDropped: number;
 }
 
 // The first bytes of a body and how many there are in all.
@@ -436,6 +455,22 @@ function readCaptured(v: unknown): CapturedRequest {
       const x = obj(a);
       return { code: str(x.code), in: x.in === undefined ? '' : str(x.in), ranges: list(x.ranges, span), count: int(x.count) };
     }),
+    findings: list(o.findings, readFinding),
+    findingsDropped: int(o.findings_dropped),
+  };
+}
+
+function readFinding(v: unknown): Finding {
+  const x = obj(v);
+  return {
+    code: str(x.code),
+    variant: x.variant === undefined ? '' : str(x.variant),
+    in: x.in === undefined ? '' : str(x.in),
+    range: nullable(x.range, span),
+    parent: nullable(x.parent, int),
+    decoded: nullable(x.decoded, bytesOf),
+    decodedSize: int(x.decoded_size),
+    truncated: bool(x.truncated),
   };
 }
 

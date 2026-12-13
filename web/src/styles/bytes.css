@@ -58,3 +58,30 @@ SPDX-License-Identifier: Apache-2.0
   font-style: italic;
   color: var(--ink-3);
 }
+
+/* Bytes that Skopos decoded, under the note that names them: set like
+   captured bytes, on the sheet, because they are data and not Skopos's
+   words; the rule on the left ties them to the note. */
+.note-decoded {
+  display: block;
+  margin-top: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border-left: 2px solid var(--rule);
+  font-family: var(--font-mono);
+  font-size: var(--size-small);
+  font-weight: 400;
+  color: var(--ink);
+  background: var(--sheet);
+}
+
+/* A part of the bytes that a finding is about, in the body view: as in the
+   galley, underlined in the note's ink, with the proof wash for an attack
+   marker. */
+.byte-hit {
+  border-bottom: 2px solid var(--turquoise-ink);
+}
+
+.byte-hit--alarm {
+  border-bottom-color: var(--proof);
+  background: var(--proof-wash);
+}

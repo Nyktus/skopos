@@ -1,0 +1,56 @@
+# Analysis
+
+Package `internal/analysis` recognizes patterns in a captured request and reports them as findings: a code, a part, offsets and, for an encoding, the decoded bytes. The API sends them with the detail of a request (see [api.md](api.md)); the web UI writes the words for each code.
+
+## When it runs
+
+The analysis runs whenever the detail of a request is read, like the parsing of its structure. Its offsets therefore always fit the stored bytes, and better detectors apply to requests captured earlier. The capture role and the writer of the store never run it, so it cannot slow down capturing. A filter by finding will need the codes of every request; they will be stored by a separate pass after writing, never by the writer.
+
+## Limits
+
+Every limit is a count of bytes or findings, never a clock, so that the result does not depend on the load of the server.
+
+| Limit | Value |
+|---|---|
+| Body analyzed | the first 1 MiB; the finding `analysis_partial` says when there was more |
+| Findings reported | 200; the rest is counted |
+| Decoded bytes kept | 4 KiB per finding, 64 KiB per request |
+| Decoding | two levels: bytes decoded from the request are searched again, and what that finds is decoded but not searched |
+| One Log4j lookup | 512 bytes and 32 nested lookups resolved |
+
+Patterns are Go's `regexp` (RE2) and run in linear time. A pattern must not put a bounded repeat in front of what it looks for, such as `[a-z.]{0,200}\.example`: RE2 then follows that repeat from every byte, which is linear in theory and 200 times slower in practice. Such cases are found by their fixed part with `bytes.Index` and widened from there. `TestWorstCase` analyzes a body of the full size (a sixteenth of it under the race detector) made of what each detector matches most often and fails when one takes longer than ten seconds.
+
+A detector must never panic. `Analyze` recovers anyway and reports the finding `analysis_failed` instead of any others, so that the request stays readable; the fuzz test fails on that finding.
+
+## Where detectors look
+
+- **Head:** the raw bytes for tokens and attack markers; the `User-Agent` field for scanners; the path of the target alone for probe paths and a path that ends in `..`; and the path, every query parameter, every header value and every cookie in percent-decoded form (twice decoded when it was encoded twice), for attack markers that only show decoded. Folded values are not a piece of the head and are searched only in their raw lines.
+- **Body:** the stored bytes, or the decoded data of a chunked body, which is what the receiver reads. The parameters of a body of the type `application/x-www-form-urlencoded` are percent-decoded like a query.
+- **Decoded bytes:** what a Base64, hex or JWT finding decoded is searched for tokens and attack markers. A value that was percent-decoded to find a marker is not searched again.
+
+A marker that the raw bytes show already is not reported again for the decoded form of the same value.
+
+## Detectors
+
+| Code | Mark | What it finds |
+|---|---|---|
+| `jwt`, `jwt_header`, `jwt_payload` | recognized | A JSON Web Token; header and payload decoded from Base64url. The signature is never checked. `alg: none` is the variant `alg_none`, shown as an attack marker |
+| `hash` | recognized | Hex of the length of MD5/NTLM, SHA-1, SHA-224, SHA-256, SHA-384 or SHA-512 (one case, digits and letters), and crypt hashes (`$1$`, `$2a$`/`$2b$`/`$2x$`/`$2y$`, `$5$`, `$6$`, `$argon2…$`) |
+| `hex` | recognized | Other hex blocks of 16 bytes or more, decoded |
+| `base64` | recognized | Base64 or Base64url of 16 characters or more that decodes strictly (one alphabet, fitting padding, zero unused bits) to at least 12 bytes that are mostly printable UTF-8 or start like gzip, ZIP, ELF, PNG or a Windows executable. A slash also splits a token, because it is both a Base64 character and a path separator. Basic credentials are always decoded (variant `basic_auth`) |
+| `high_entropy` | recognized | A token of 32 characters or more with at least 4.5 bits per character that no detector above took (variant `token`); a body of 256 bytes or more with at least 7.5 bits per byte (variant `body`) |
+| `percent_encoding` | recognized | A value whose escapes hide something: an escaped percent sign that starts another escape (`double`), escaped control characters (`control`), or escaped letters, digits and `-._~`, which never need an escape (`unreserved`). Escapes of reserved characters, such as a space, are ordinary and not reported |
+| `scanner_user_agent` | attack | A scanner that names itself in `User-Agent`, from a fixed list |
+| `oast_domain` | attack | A host name under a domain of an out-of-band testing service, such as Burp Collaborator or Interactsh. Skopos never resolves it |
+| `path_traversal`, `sql_injection`, `xss`, `template_injection`, `shell_injection`, `crlf_injection`, `probe_path` | attack | Markers of these attacks, from a short list of our own (CRLF only in the head) |
+| `log4shell` | attack | A Log4j lookup: `jndi` when nested lookups that only rewrite text (`lower`, `upper`, `date`, defaults such as `${::-j}`) spell a JNDI lookup, `lookup` for any other lookup at the start |
+
+The tokens of the first five rows are reported by the most precise detector only: a JWT or a crypt hash takes its range first; then a token is hex, Base64 or high entropy, in that order. A template marker inside a Log4j lookup is left out.
+
+The list of attack markers is small on purpose. Each marks the bytes it found, so that an analyst sees why; none decides anything. Rule sets built for firewalls, such as the OWASP Core Rule Set, score requests after chains of transformations and do not give offsets in the raw bytes.
+
+## Adding a detector
+
+- Return offsets in the bytes it was given, a code, and a variant from a fixed list in the code. Never a sentence, never captured bytes outside `Decoded`.
+- Add the words for the code to `web/src/lib/requests.ts` and say which mark it gets.
+- Test it with hostile input (NUL, invalid UTF-8, very long runs) and with the near misses that must not match, add its worst input to `TestWorstCase`, and keep `FuzzAnalyze` passing.

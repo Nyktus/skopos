@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: The Skopos Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import type { Anomaly, BodyPart, CapturedRequest, RequestSummary, Span } from '../api/client';
+import type { Anomaly, BodyPart, CapturedRequest, Finding, RequestSummary, Span } from '../api/client';
 import { bodyPath } from '../api/client';
-import type { GalleyLine, MarginNote, MarkKind, RequestDetail, RequestSlip } from '../model';
+import type { ByteMark, GalleyLine, MarginNote, MarkKind, RequestDetail, RequestSlip } from '../model';
+import { alarmKinds } from '../model';
 import { segments, size } from './bytes';
 
 // Turning answers of the API into what the request views show. Captured
@@ -48,6 +49,230 @@ const anomalyWords: Record<string, { kind: MarkKind; title: string; text: (a: An
   body_truncated: { kind: 'cut', title: 'Body cut.', text: () => 'Only part of the body was stored.' },
   trailing_bytes: { kind: 'differs', title: 'Bytes after the request.', text: () => 'More bytes arrived after the request; Raw shows them.' },
 };
+
+// The words for each finding of the analysis. Every sentence is fixed; the
+// variant only picks one, and an unknown code or variant gets a sentence
+// that names no captured byte.
+const scannerNames: Record<string, string> = {
+  sqlmap: 'sqlmap',
+  nikto: 'Nikto',
+  nmap: 'Nmap',
+  masscan: 'masscan',
+  zgrab: 'ZGrab',
+  nuclei: 'Nuclei',
+  gobuster: 'Gobuster',
+  dirbuster: 'DirBuster',
+  ffuf: 'ffuf',
+  wpscan: 'WPScan',
+  acunetix: 'Acunetix',
+  nessus: 'Nessus',
+  openvas: 'OpenVAS',
+  hydra: 'Hydra',
+};
+
+const oastNames: Record<string, string> = {
+  burp_collaborator: 'Burp Collaborator',
+  interactsh: 'Interactsh',
+  dnslog: 'DNSLog',
+  canarytokens: 'Canarytokens',
+};
+
+const hashWords: Record<string, string> = {
+  md5: '32 hex digits, the length of an MD5 or NTLM hash.',
+  sha1: '40 hex digits, the length of a SHA-1 hash.',
+  sha224: '56 hex digits, the length of a SHA-224 hash.',
+  sha256: '64 hex digits, the length of a SHA-256 hash.',
+  sha384: '96 hex digits, the length of a SHA-384 hash.',
+  sha512: '128 hex digits, the length of a SHA-512 hash.',
+  md5_crypt: 'An MD5-crypt password hash.',
+  bcrypt: 'A bcrypt password hash.',
+  sha256_crypt: 'A SHA-256-crypt password hash.',
+  sha512_crypt: 'A SHA-512-crypt password hash.',
+  argon2: 'An Argon2 password hash.',
+};
+
+const base64Words: Record<string, { title: string; text: string }> = {
+  text: { title: 'Base64.', text: 'Decodes to readable text.' },
+  basic_auth: { title: 'Basic credentials.', text: 'Decoded, the user name and the password, separated by a colon.' },
+  gzip: { title: 'Base64.', text: 'Decodes to gzip data.' },
+  zip: { title: 'Base64.', text: 'Decodes to a ZIP archive.' },
+  elf: { title: 'Base64.', text: 'Decodes to an ELF executable.' },
+  png: { title: 'Base64.', text: 'Decodes to a PNG image; it is shown as bytes only.' },
+  pe: { title: 'Base64.', text: 'Decodes to data that starts like a Windows executable (MZ).' },
+};
+
+const percentWords: Record<string, string> = {
+  double: 'Encoded twice: an escaped percent sign starts another escape. A server that decodes twice reads the value below.',
+  control: 'Escaped control characters, such as NUL or a line break.',
+  unreserved: 'Escaped letters, digits or punctuation that never need an escape, a common way past filters.',
+};
+
+const attackWords: Record<string, { title: string; text: string }> = {
+  path_traversal: { title: 'Path traversal.', text: 'Dot-dot segments that climb out of a directory.' },
+  sql_injection: { title: 'SQL injection marker.', text: 'Quotes, comments or keywords that break out of an SQL statement.' },
+  xss: { title: 'Script injection marker.', text: 'Markup or script that a page would run if it showed the value unescaped.' },
+  template_injection: { title: 'Template expression.', text: 'Syntax that a template engine evaluates, such as two pairs of braces.' },
+  crlf_injection: { title: 'Line break injection.', text: 'An encoded CR or LF, which ends a header line early where the value is copied into a response or a log.' },
+  shell_injection: { title: 'Shell command marker.', text: 'Separators, substitutions or a shell path that run a command where the value reaches a shell.' },
+  probe_path: { title: 'Probe path.', text: 'A path that scanners request to find exposed files and admin pages.' },
+};
+
+// findingWords gives the mark, the title and the text of a finding.
+export function findingWords(f: Finding): { kind: MarkKind; title: string; text: string } {
+  const attack = attackWords[f.code];
+  if (attack) return { kind: 'attack', ...attack };
+  switch (f.code) {
+    case 'base64': {
+      const w = base64Words[f.variant] ?? { title: 'Base64.', text: 'Decodes to bytes worth a look.' };
+      return { kind: 'recognized', ...w };
+    }
+    case 'percent_encoding':
+      return { kind: 'recognized', title: 'Percent-encoding.', text: percentWords[f.variant] ?? 'Escapes that hide what the value says.' };
+    case 'hex':
+      return { kind: 'recognized', title: 'Hex block.', text: 'Hex digits that decode to bytes.' };
+    case 'hash':
+      return { kind: 'recognized', title: 'Hash.', text: hashWords[f.variant] ?? 'The form of a hash.' };
+    case 'jwt':
+      return f.variant === 'alg_none'
+        ? { kind: 'attack', title: 'Unsigned JSON Web Token.', text: 'The header names the algorithm none: a server that accepts it accepts any payload. Skopos never checks a signature.' }
+        : { kind: 'recognized', title: 'JSON Web Token.', text: 'Header and payload follow, decoded. Skopos never checks the signature.' };
+    case 'jwt_header':
+      return { kind: 'recognized', title: 'Token header.', text: 'Decoded from Base64url.' };
+    case 'jwt_payload':
+      return { kind: 'recognized', title: 'Token payload.', text: 'Decoded from Base64url.' };
+    case 'high_entropy':
+      return f.variant === 'body'
+        ? { kind: 'recognized', title: 'Compressed or encrypted.', text: 'The bytes of the body look random, as compressed or encrypted data does.' }
+        : { kind: 'recognized', title: 'High entropy.', text: 'Looks random: a key, a secret or encrypted data.' };
+    case 'scanner_user_agent': {
+      const name = scannerNames[f.variant];
+      return { kind: 'attack', title: 'Scanner.', text: name ? `The User-Agent names ${name}.` : 'The User-Agent names a known scanner.' };
+    }
+    case 'oast_domain': {
+      const name = oastNames[f.variant];
+      return {
+        kind: 'attack',
+        title: 'Callback domain.',
+        text: `A domain of ${name ?? 'an out-of-band testing service'}: a server that resolves it proves that the payload ran. Skopos never resolves it.`,
+      };
+    }
+    case 'log4shell':
+      return f.variant === 'jndi'
+        ? { kind: 'attack', title: 'Log4Shell.', text: 'A Log4j JNDI lookup, which makes a vulnerable logger load code from the address it names.' }
+        : { kind: 'attack', title: 'Log4j lookup.', text: 'A Log4j lookup that reads data from the server or hides a JNDI lookup.' };
+    case 'analysis_partial':
+      return { kind: 'cut', title: 'Analyzed in part.', text: 'Only the first 1 MiB of the body was searched for findings.' };
+    case 'analysis_failed':
+      return { kind: 'conflict', title: 'Analysis failed.', text: 'A detector failed on this request, so it shows no findings. The bytes are all there.' };
+    default:
+      return { kind: 'recognized', title: 'Pattern.', text: `Reported as ${f.code}.` };
+  }
+}
+
+// Codes whose decoded bytes are the value they were found in once it is
+// percent-decoded, rather than an encoding of their own.
+const decodedForm = new Set([...Object.keys(attackWords), 'log4shell', 'oast_domain', 'scanner_user_agent']);
+
+// findingNote writes the note of one finding; where says where it is, for
+// a note without a line.
+function findingNote(f: Finding, where: string): MarginNote {
+  const w = findingWords(f);
+  let text = w.text;
+  if (f.decoded !== null && decodedForm.has(f.code)) text += ' It shows once the value is percent-decoded.';
+  text += where;
+  if (f.decoded !== null && f.truncated) text += ` Showing the first ${size(f.decoded.length)} of ${size(f.decodedSize)} decoded.`;
+  if (f.decoded === null && f.truncated) text += ` ${size(f.decodedSize)} decoded, not shown: the request holds too many decoded bytes.`;
+  const note: MarginNote = { kind: w.kind, title: w.title, text };
+  if (f.decoded !== null) note.decoded = f.decoded;
+  if (f.in === 'decoded') note.inner = true;
+  return note;
+}
+
+// A note that stands for several findings of one kind on one line or in
+// the body: how many, and where the first one is.
+interface Merged {
+  note: MarginNote;
+  count: number;
+  base: string;
+  first: number;
+}
+
+// placeFindings puts the notes of findings about the head beside their
+// lines and returns the notes about the body and the rest. A finding in
+// decoded bytes follows the note of the finding it was found in; findings
+// of one kind on one line, or in the body, share one note.
+export function placeFindings(lines: GalleyLine[], findings: Finding[], dropped: number): MarginNote[] {
+  const rest: MarginNote[] = [];
+  // Where the note of each finding went: the notes of a line, or rest.
+  const home: (MarginNote[] | undefined)[] = [];
+  const merged = new Map<string, Merged>();
+  const lineOf = (offset: number) => lines.findIndex((l) => offset >= l.start && offset <= l.end + (l.terminator === 'crlf' ? 1 : 0));
+  findings.forEach((f, i) => {
+    if (f.in === 'decoded' && f.parent !== null) {
+      const list = home[f.parent] ?? rest;
+      list.push(findingNote(f, f.range ? ` At byte ${f.range[0]} of the decoded bytes above.` : ''));
+      home[i] = list;
+      return;
+    }
+    // A finding with nothing of its own to show can share a note.
+    const lone = f.decoded === null && !f.truncated && !findings.some((g) => g.parent === i);
+    const line = f.in === 'head' && f.range ? lines[lineOf(f.range[0])] : undefined;
+    if (line && f.range) {
+      const from = Math.max(f.range[0], line.start);
+      const to = Math.min(f.range[1], line.end);
+      const part = from < to && (from > line.start || to < line.end);
+      const key = `line ${line.start} ${f.code} ${f.variant}`;
+      const same = lone ? merged.get(key) : undefined;
+      if (same) {
+        same.count++;
+        if (part) (same.note.more ??= []).push([from, to]);
+        same.note.text = `${same.base} Found ${same.count} times on this line.`;
+      } else {
+        const note = findingNote(f, '');
+        if (part) note.range = [from, to];
+        line.notes.push(note);
+        if (lone) merged.set(key, { note, count: 1, base: note.text, first: from });
+      }
+      home[i] = line.notes;
+      return;
+    }
+    const body = f.in === 'body' ? 'body' : f.in === 'body_decoded' ? 'decoded body' : '';
+    if (body && f.range && f.code !== 'analysis_partial' && !(f.code === 'high_entropy' && f.variant === 'body')) {
+      const key = `${f.in} ${f.code} ${f.variant}`;
+      const same = lone ? merged.get(key) : undefined;
+      if (same) {
+        same.count++;
+        same.note.text = `${same.base} Found ${same.count} times in the ${body}, first at byte ${same.first}.`;
+      } else {
+        const note = findingNote(f, ` At byte ${f.range[0]} of the ${body}.`);
+        rest.push(note);
+        if (lone) merged.set(key, { note, count: 1, base: findingNote(f, '').text, first: f.range[0] });
+      }
+      home[i] = rest;
+      return;
+    }
+    rest.push(findingNote(f, ''));
+    home[i] = rest;
+  });
+  if (dropped > 0) {
+    rest.push({ kind: 'cut', title: 'More findings.', text: `${dropped} more ${dropped === 1 ? 'finding is' : 'findings are'} not shown; the analysis reports at most 200 for a request.` });
+  }
+  return rest;
+}
+
+// findingMarks lists the ranges of findings in one part, shifted by base
+// and cut to the length of what a view shows. A finding about a whole body
+// marks nothing, because it would mark every byte.
+export function findingMarks(findings: Finding[], part: string, base: number, length: number): ByteMark[] {
+  const marks: ByteMark[] = [];
+  for (const f of findings) {
+    if (f.in !== part || !f.range || f.code === 'analysis_partial' || (f.code === 'high_entropy' && f.variant === 'body')) continue;
+    const from = base + f.range[0];
+    const to = Math.min(base + f.range[1], length);
+    if (from < to) marks.push({ range: [from, to], alarm: alarmKinds.includes(findingWords(f).kind) });
+  }
+  return marks;
+}
 
 // What the codes of a recorded request mean that Skopos could not read whole.
 const parseErrorWords: Record<string, string> = {
@@ -152,6 +377,7 @@ export function detailOf(c: CapturedRequest, group: string, body: BodyPart, show
       range: [t[0], Math.min(t[1], line.end)],
     });
   }
+  notes.push(...placeFindings(lines, c.findings, c.findingsDropped));
   const raw = new Uint8Array(headEnd + body.bytes.length);
   raw.set(c.head);
   raw.set(body.bytes, headEnd);
@@ -169,6 +395,8 @@ export function detailOf(c: CapturedRequest, group: string, body: BodyPart, show
     headEnd,
     lines,
     body: shown.part.bytes,
+    bodyMarks: findingMarks(c.findings, shown.decoded ? 'body_decoded' : 'body', 0, shown.part.bytes.length),
+    rawMarks: [...findingMarks(c.findings, 'head', 0, headEnd), ...findingMarks(c.findings, 'body', headEnd, raw.length)],
     malformed: c.parsed.method === null,
     notes,
     trailing: c.trailing,

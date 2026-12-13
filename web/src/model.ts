@@ -24,7 +24,12 @@ export interface GroupView {
 
 // Kinds of notes in the margin of the galley. Each has a mark of its own
 // shape, so that it reads without colour.
-export type MarkKind = 'differs' | 'conflict' | 'duplicate' | 'invisible' | 'untrusted' | 'cut';
+// 'recognized' is a pattern the analysis knows, such as an encoding or a
+// hash; 'attack' is the marker of a known attack or a scanner.
+export type MarkKind = 'differs' | 'conflict' | 'duplicate' | 'invisible' | 'untrusted' | 'cut' | 'recognized' | 'attack';
+
+// The kinds that mean something differs or is hostile: proof red.
+export const alarmKinds: readonly MarkKind[] = ['differs', 'conflict', 'duplicate', 'attack'];
 
 export interface MarginNote {
   kind: MarkKind;
@@ -33,6 +38,19 @@ export interface MarginNote {
   // Offsets [start, end) in the raw bytes of what the note is about, when it
   // is a part of the line; the galley marks exactly that part.
   range?: [number, number];
+  // More parts of the same line that the note is about, marked without a
+  // leader of their own.
+  more?: [number, number][];
+  // Bytes that Skopos decoded, shown as captured bytes under the note.
+  decoded?: Uint8Array;
+  // The note is about the decoded bytes of the note before it.
+  inner?: boolean;
+}
+
+// A part of the bytes of a view that a note is about.
+export interface ByteMark {
+  range: [number, number];
+  alarm: boolean;
 }
 
 export interface GalleyLine {
@@ -72,6 +90,10 @@ export interface RequestDetail {
   // The body as the body view shows it: as received, or decoded from its
   // chunked framing; at most the preview.
   body: Uint8Array;
+  // What the findings mark in the body as the body view shows it, and in
+  // the raw bytes for the hex view.
+  bodyMarks: ByteMark[];
+  rawMarks: ByteMark[];
   malformed: boolean;
   // Notes about the request as a whole, its body, or what was cut, which
   // belong to no line of the head.

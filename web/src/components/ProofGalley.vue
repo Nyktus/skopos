@@ -4,7 +4,8 @@ SPDX-License-Identifier: Apache-2.0
 -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import type { GalleyLine, MarkKind } from '../model';
+import type { GalleyLine } from '../model';
+import { alarmKinds } from '../model';
 import AppIcon from './AppIcon.vue';
 import ByteText from './ByteText';
 import ProofMark from './ProofMark.vue';
@@ -41,14 +42,11 @@ watch(
   },
 );
 
-const alarmKinds: MarkKind[] = ['differs', 'conflict', 'duplicate'];
-
 // pieces splits a line where notes mark a part of it.
 const prepared = computed(() =>
   props.lines.map((l) => {
     const hits = l.notes
-      .filter((n) => n.range)
-      .map((n) => ({ range: n.range as [number, number], alarm: alarmKinds.includes(n.kind) }))
+      .flatMap((n) => (n.range ? [n.range, ...(n.more ?? [])] : (n.more ?? [])).map((range) => ({ range, alarm: alarmKinds.includes(n.kind) })))
       .map((h) => ({ ...h, range: [Math.max(l.start, h.range[0]), Math.min(l.end, h.range[1])] as [number, number] }))
       .filter((h) => h.range[0] < h.range[1])
       .sort((a, b) => a.range[0] - b.range[0]);
@@ -165,10 +163,16 @@ function copyLine(i: number) {
           v-for="(note, n) in line.notes"
           :key="n"
           class="galley__note"
-          :class="{ 'galley__note--alarm': alarmKinds.includes(note.kind) }"
+          :class="{ 'galley__note--alarm': alarmKinds.includes(note.kind), 'galley__note--inner': note.inner }"
         >
           <ProofMark :kind="note.kind" />
-          <span><strong>{{ note.title }}</strong> {{ note.text }}</span>
+          <span><strong>{{ note.title }}</strong> {{ note.text }}<span
+            v-if="note.decoded"
+            class="note-decoded"
+          ><ByteText
+            :bytes="note.decoded"
+            :max-chars="600"
+          /></span></span>
         </span>
       </span>
     </div>
@@ -353,6 +357,15 @@ function copyLine(i: number) {
 
 .galley__note--alarm::before {
   border-color: var(--proof);
+}
+
+.galley__note--inner {
+  margin-left: var(--space-4);
+}
+
+.galley__note--inner::before {
+  left: calc(-2 * var(--space-4) - 2px);
+  width: calc(2 * var(--space-4) + 2px);
 }
 
 .galley__note strong {

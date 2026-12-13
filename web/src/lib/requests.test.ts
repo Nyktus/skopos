@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
-import type { CapturedRequest, RequestSummary } from '../api/client';
+import type { CapturedRequest, Finding, RequestSummary } from '../api/client';
 import { utf8 } from './bytes';
-import { detailOf, galleyLines, slipOf } from './requests';
+import { detailOf, findingMarks, findingWords, galleyLines, placeFindings, slipOf } from './requests';
 
 const markup = '<img src=x onerror=alert(1)>';
 
@@ -54,6 +54,8 @@ function captured(head: Uint8Array, over: Partial<CapturedRequest> = {}, sum: Pa
     },
     body: { framing: 'none', chunks: null, chunksDropped: 0, decodedSize: null, decode: null, errorAt: null, trailerFields: null, trailersDropped: 0 },
     anomalies: [],
+    findings: [],
+    findingsDropped: 0,
     ...over,
   };
 }
@@ -172,6 +174,132 @@ describe('detailOf', () => {
     const d = detailOf(c, 'g', { bytes: utf8('3\r\nabc\r\n0\r\n'), total: 10 }, { part: { bytes: utf8('abc'), total: 3 }, decoded: true });
     expect(d.bodyView).toEqual({ decoded: true, chunked: true, total: 3, download: '/api/requests/5/body/decoded' });
     expect(new TextDecoder().decode(d.body)).toBe('abc');
+  });
+});
+
+function finding(over: Partial<Finding>): Finding {
+  return { code: 'xss', variant: '', in: 'head', range: null, parent: null, decoded: null, decodedSize: 0, truncated: false, ...over };
+}
+
+describe('findingWords', () => {
+  it('has fixed words for every code the server sends, red marks only for attacks', () => {
+    const recognized = ['base64', 'percent_encoding', 'hex', 'hash', 'jwt', 'jwt_header', 'jwt_payload', 'high_entropy'];
+    const attacks = ['scanner_user_agent', 'oast_domain', 'path_traversal', 'sql_injection', 'xss', 'template_injection', 'log4shell', 'crlf_injection', 'shell_injection', 'probe_path'];
+    for (const code of recognized) expect(findingWords(finding({ code })).kind, code).toBe('recognized');
+    for (const code of attacks) expect(findingWords(finding({ code })).kind, code).toBe('attack');
+    expect(findingWords(finding({ code: 'analysis_partial' })).kind).toBe('cut');
+    expect(findingWords(finding({ code: 'analysis_failed' })).kind).toBe('conflict');
+    expect(findingWords(finding({ code: 'jwt', variant: 'alg_none' }))).toMatchObject({ kind: 'attack', title: 'Unsigned JSON Web Token.' });
+    expect(findingWords(finding({ code: 'hash', variant: 'sha256' })).text).toBe('64 hex digits, the length of a SHA-256 hash.');
+    expect(findingWords(finding({ code: 'scanner_user_agent', variant: 'nmap' })).text).toBe('The User-Agent names Nmap.');
+  });
+
+  it('never writes an unknown variant or code into a sentence as more than the code of the server', () => {
+    expect(findingWords(finding({ code: 'scanner_user_agent', variant: markup })).text).toBe('The User-Agent names a known scanner.');
+    expect(findingWords(finding({ code: 'hash', variant: markup })).text).toBe('The form of a hash.');
+    expect(findingWords(finding({ code: 'oast_domain', variant: markup })).text).not.toContain(markup);
+    expect(findingWords(finding({ code: 'new_code' }))).toMatchObject({ kind: 'recognized', title: 'Pattern.', text: 'Reported as new_code.' });
+  });
+});
+
+describe('placeFindings', () => {
+  const head = utf8('GET /a/../../b HTTP/1.1\r\nX-Data: aGVsbG8=\r\n\r\n');
+  const lines = () => galleyLines(head, head.length, []).lines;
+
+  it('puts a finding beside its line, joins one kind on a line, and puts the findings in decoded bytes after their parent', () => {
+    const ls = lines();
+    const rest = placeFindings(
+      ls,
+      [
+        finding({ code: 'path_traversal', range: [6, 9] }),
+        finding({ code: 'path_traversal', range: [9, 12] }),
+        finding({ code: 'base64', variant: 'text', range: [33, 41], decoded: utf8(markup), decodedSize: 60, truncated: true }),
+        finding({ code: 'xss', in: 'decoded', range: [0, 5], parent: 2 }),
+      ],
+      0,
+    );
+    expect(rest).toEqual([]);
+    const first = ls[0]?.notes[0];
+    expect(first).toMatchObject({ kind: 'attack', title: 'Path traversal.', range: [6, 9], more: [[9, 12]] });
+    expect(first?.text).toContain('Found 2 times on this line.');
+    const [b64, inner] = ls[1]?.notes ?? [];
+    expect(b64).toMatchObject({ kind: 'recognized', range: [33, 41] });
+    expect(new TextDecoder().decode(b64?.decoded)).toBe(markup);
+    expect(b64?.text).toContain(`Showing the first ${markup.length} B of 60 B decoded.`);
+    expect(inner).toMatchObject({ kind: 'attack', inner: true });
+    expect(inner?.text).toContain('At byte 0 of the decoded bytes above.');
+  });
+
+  it('writes notes about the body with where they are, joins one kind, and says what was dropped', () => {
+    const rest = placeFindings(
+      lines(),
+      [
+        finding({ code: 'path_traversal', in: 'body', range: [4, 7] }),
+        finding({ code: 'path_traversal', in: 'body', range: [7, 10] }),
+        finding({ code: 'path_traversal', in: 'body', range: [10, 13] }),
+        finding({ code: 'xss', in: 'body_decoded', range: [9, 20], decoded: utf8('<script>') }),
+        finding({ code: 'high_entropy', variant: 'body', in: 'body', range: [0, 300] }),
+        finding({ code: 'analysis_partial', in: 'body', range: [1048576, 2000000] }),
+        finding({ code: 'base64', in: 'body', range: [0, 20], decoded: null, decodedSize: 15, truncated: true }),
+        finding({ code: 'analysis_failed', in: '' }),
+      ],
+      3,
+    );
+    expect(rest.map((n) => n.title)).toEqual([
+      'Path traversal.',
+      'Script injection marker.',
+      'Compressed or encrypted.',
+      'Analyzed in part.',
+      'Base64.',
+      'Analysis failed.',
+      'More findings.',
+    ]);
+    expect(rest[0]?.text).toContain('Found 3 times in the body, first at byte 4.');
+    expect(rest[1]?.text).toContain('It shows once the value is percent-decoded. At byte 9 of the decoded body.');
+    expect(rest[4]?.text).toContain('15 B decoded, not shown: the request holds too many decoded bytes.');
+    expect(rest[6]?.text).toBe('3 more findings are not shown; the analysis reports at most 200 for a request.');
+  });
+
+  it('keeps a note of its own for each finding that shows decoded bytes', () => {
+    const rest = placeFindings(
+      lines(),
+      [
+        finding({ code: 'xss', in: 'body', range: [0, 9], decoded: utf8('<script>') }),
+        finding({ code: 'xss', in: 'body', range: [20, 29], decoded: utf8('<svg>') }),
+      ],
+      0,
+    );
+    expect(rest.map((n) => new TextDecoder().decode(n.decoded))).toEqual(['<script>', '<svg>']);
+  });
+});
+
+describe('findingMarks', () => {
+  it('shifts and cuts the ranges of one part, and marks nothing for a finding about a whole body', () => {
+    const fs = [
+      finding({ code: 'xss', in: 'body', range: [2, 8] }),
+      finding({ code: 'base64', in: 'body', range: [9, 400] }),
+      finding({ code: 'hash', in: 'head', range: [0, 4] }),
+      finding({ code: 'high_entropy', variant: 'body', in: 'body', range: [0, 400] }),
+      finding({ code: 'xss', in: 'body', range: [500, 510] }),
+    ];
+    expect(findingMarks(fs, 'body', 10, 100)).toEqual([
+      { range: [12, 18], alarm: true },
+      { range: [19, 100], alarm: false },
+    ]);
+  });
+
+  it('marks the body view by the part it shows', () => {
+    const head = utf8('POST / HTTP/1.1\r\n\r\n');
+    const c = captured(head, {
+      body: { framing: 'chunked', chunks: [], chunksDropped: 0, decodedSize: 3, decode: 'complete', errorAt: null, trailerFields: [], trailersDropped: 0 },
+      findings: [finding({ code: 'xss', in: 'body_decoded', range: [0, 3] }), finding({ code: 'hex', in: 'body', range: [3, 5] })],
+    });
+    const asReceived = { bytes: utf8('3\r\nabc\r\n0\r\n'), total: 10 };
+    const decoded = detailOf(c, 'g', asReceived, { part: { bytes: utf8('abc'), total: 3 }, decoded: true });
+    expect(decoded.bodyMarks).toEqual([{ range: [0, 3], alarm: true }]);
+    const raw = detailOf(c, 'g', asReceived, { part: asReceived, decoded: false });
+    expect(raw.bodyMarks).toEqual([{ range: [3, 5], alarm: false }]);
+    expect(raw.rawMarks).toEqual([{ range: [head.length + 3, head.length + 5], alarm: false }]);
   });
 });
 

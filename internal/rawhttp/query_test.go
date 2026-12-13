@@ -46,6 +46,21 @@ func TestQuery(t *testing.T) {
 	}
 }
 
+func TestForm(t *testing.T) {
+	in := []byte("a=1&&b=%3C+x&c&a=\x00")
+	ps, dropped := Form(in)
+	if got, want := params(ps), `"a"="1" "b"="%3C+x" "c" "a"="\x00"`; got != want || dropped != 0 {
+		t.Errorf("Form = %s (dropped %d), want %s", got, dropped, want)
+	}
+	// Offsets count from the start of the body, not after a "?".
+	if b := ps[1]; b.Start != 5 || b.ValueStart != 7 || string(in[b.ValueStart:b.ValueStart+len(b.Value)]) != "%3C+x" {
+		t.Errorf("offsets %+v", b)
+	}
+	if ps, _ := Form([]byte("?a=1")); params(ps) != `"?a"="1"` {
+		t.Errorf("a question mark is part of the name: %s", params(ps))
+	}
+}
+
 func TestQueryMaxParams(t *testing.T) {
 	ps, dropped := Query([]byte("/?" + strings.Repeat("a&", MaxParams+5)))
 	if len(ps) != MaxParams || dropped != 5 {
