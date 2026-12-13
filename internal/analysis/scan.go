@@ -21,14 +21,16 @@ const (
 	scopeDecoded
 )
 
-// scan runs the detectors of a scope over b and adds what they find.
+// scan runs the detectors of a scope over b and adds what they find. The
+// markers of attacks come first, so that the limit of collected findings
+// cannot crowd them out with tokens.
 func scan(c *collector, list *[]*node, b []byte, in Part, sc scope, cl claims) {
-	scanTokens(c, list, b, in, cl)
 	dets := commonDetectors
 	if sc == scopeHead {
 		dets = headDetectors
 	}
 	scanPatterns(c, list, b, 0, in, dets)
+	scanTokens(c, list, b, in, cl)
 }
 
 // scanPatterns runs detectors over b, whose offsets start at base in the
@@ -215,7 +217,9 @@ func decodedValues(c *collector, list *[]*node, b []byte, in Part, values []valu
 		if v.path {
 			vdets = append(append([]detector{}, dets...), probePath)
 		}
-		lookup := false
+		// A lookup in the raw bytes covers the value already; a template
+		// marker inside it is left out, as in the raw bytes.
+		lookup := raw[CodeLog4Shell].overlaps(v.start, v.end)
 		for _, d := range vdets {
 			if raw[d.code].overlaps(v.start, v.end) || d.code == CodeTemplate && lookup {
 				continue

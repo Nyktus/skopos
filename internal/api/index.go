@@ -39,11 +39,10 @@ func IndexEntryOf(req store.Request) store.IndexEntry {
 	if chunked != nil {
 		in.Body, in.BodyIn = chunked.Data, analysis.InBodyDecoded
 	}
-	res := analysis.Analyze(in)
-	for _, f := range res.Findings {
-		e.Findings = append(e.Findings, f.Code)
-	}
-	e.Findings, e.Anomalies = codesOf(e.Findings), codesOf(e.Anomalies)
+	// The codes of every finding, also of those beyond the limit of the
+	// report, so that no filter misses a marker a sender buried.
+	e.Findings = codesOf(append(e.Findings, analysis.Analyze(in).Codes...))
+	e.Anomalies = codesOf(e.Anomalies)
 
 	e.HeadText = search.Text(req.Head)
 	e.BodyText = search.Text(searchedPart(req.Body))

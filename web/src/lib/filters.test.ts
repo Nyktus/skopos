@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe as suite, expect, it } from 'vitest';
-import { describe, filtered, filterOf, queryOf, timeInput, timeOfInput, usesAnalysis } from './filters';
+import { describe, filtered, filterOf, queryOf, timeInput, timeOfInput, usesAnalysis, utc } from './filters';
 
 suite('filters', () => {
   it('reads the filter from the address and leaves out values not of their form', () => {
@@ -41,6 +41,15 @@ suite('filters', () => {
     expect(filtered({ method: 'GET' })).toBe(true);
     expect(usesAnalysis({ method: 'GET', bodyMin: 1 })).toBe(false);
     for (const f of [{ q: 'abc' }, { finding: 'xss' }, { anomaly: 'bare_lf' }]) expect(usesAnalysis(f)).toBe(true);
+  });
+
+  it('reads a time of a link with an offset as UTC and keeps its fraction', () => {
+    expect(utc('2026-01-01T10:00:00+02:00')).toBe('2026-01-01T08:00:00Z');
+    expect(utc('2026-01-01T00:30:00.123456-01:30')).toBe('2026-01-01T02:00:00.123456Z');
+    expect(utc('2026-01-01T10:00:00.5z')).toBe('2026-01-01T10:00:00.5Z');
+    for (const bad of ['2026-01-01', '2026-01-01T10:00Z', 'yesterday', '2026-01-01T10:00:00+2', '']) expect(utc(bad)).toBe('');
+    expect(filterOf({ since: '2026-01-01T10:00:00+02:00', until: 'soon' })).toMatchObject({ since: '2026-01-01T08:00:00Z', until: '' });
+    expect(describe({ since: '2026-01-01T08:00:00.5Z' }, { group: String, finding: String, anomaly: String })).toEqual([{ text: 'from 2026-01-01 08:00:00.5 UTC' }]);
   });
 
   it('turns times between the field and RFC 3339 in UTC', () => {

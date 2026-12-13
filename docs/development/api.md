@@ -30,7 +30,7 @@ Package `internal/api` serves the JSON API under `/api/` on the UI listener. The
 - Each finding has a `code`, an optional `variant` from a fixed list, the part it points into (`in`: `head`, `body`, `body_decoded` for the decoded data of a chunked body, `decoded` for the decoded bytes of another finding, or none), and a `range` `[start, end)` in that part, `null` without a part.
 - `parent` is the index of the finding whose decoded bytes a finding with `in: "decoded"` was found in, and `null` otherwise. Findings are ordered by part and offset, and the findings in decoded bytes follow their parent.
 - `decoded` is Base64 of what the bytes decode to, at most 4 KiB per finding and 64 KiB per request; `decoded_size` is the size of everything decoded, and `truncated` says that `decoded` holds less, or nothing once the budget of the request is spent. It is `null` when nothing was decoded. A marker of an attack that only shows in the percent-decoded form of a value covers the raw value and carries that form.
-- At most 200 findings are listed; `findings_dropped` counts the rest.
+- At most 200 findings are listed, markers of attacks first when there are more; `findings_dropped` counts the rest.
 - A finding never carries a sentence or markup. The web UI holds the words for every code.
 
 ## Lists, search and filters

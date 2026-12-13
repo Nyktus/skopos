@@ -279,3 +279,31 @@ func TestPendingBeforeStart(t *testing.T) {
 	x.Wake()
 	x.Wake() // never blocks
 }
+
+// A request that makes the analysis panic is recorded as failed; the
+// others are indexed and the indexer goes on.
+func TestRecordsAFailedAnalysis(t *testing.T) {
+	f := newFixture(t)
+	ids := f.write(3)
+	panicky := func(r store.Request) store.IndexEntry {
+		if r.ID == ids[1] {
+			panic("parser bug")
+		}
+		return derive(r)
+	}
+	x, _ := f.start(1, panicky, nil)
+	waitPending(t, x)
+	list, err := f.st.Requests(t.Context(), store.RequestFilter{Limit: 10, Finding: "analysis_failed"})
+	if err != nil || len(list) != 1 || list[0].ID != ids[1] {
+		t.Fatalf("failed = %+v, %v", list, err)
+	}
+	if v := f.versions(); v[ids[0]] != 1 || v[ids[2]] != 1 {
+		t.Errorf("versions = %v", v)
+	}
+	later := f.write(1)
+	x.Wake()
+	waitPending(t, x)
+	if v := f.versions()[later[0]]; v != 1 {
+		t.Errorf("request after the failure has version %d", v)
+	}
+}

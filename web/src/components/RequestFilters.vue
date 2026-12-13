@@ -60,14 +60,27 @@ const maxSize = computed(() => sizeOf(bodyMax.value));
 // The index holds sequences of three characters; a shorter term would find
 // nothing, so the form says so before the server does.
 const shortTerm = computed(() => q.value !== '' && [...q.value].length < 3);
+// The server counts the bytes of the term; a character can take up to four.
+const longTerm = computed(() => new TextEncoder().encode(q.value).length > 256);
+const termHint = computed(() => {
+  if (shortTerm.value) return 'Type at least 3 characters.';
+  if (longTerm.value) return 'The term is longer than 256 bytes.';
+  return 'Text in the head or the first 64 KiB of the body, also decoded from chunks. A to Z match in either case.';
+});
+
+// A time the field shows unchanged keeps its value from the address, with
+// the fraction of a second that the field cannot show.
+function timeOf(field: string, kept: string | undefined): string {
+  return kept && field === timeInput(kept) ? kept : timeOfInput(field);
+}
 
 function apply() {
-  if (minSize.value === 'bad' || maxSize.value === 'bad' || shortTerm.value) return;
+  if (minSize.value === 'bad' || maxSize.value === 'bad' || shortTerm.value || longTerm.value) return;
   emit('apply', {
     q: q.value,
     method: method.value,
-    since: timeOfInput(since.value),
-    until: timeOfInput(until.value),
+    since: timeOf(since.value, props.filter.since),
+    until: timeOf(until.value, props.filter.until),
     bodyMin: minSize.value,
     bodyMax: maxSize.value,
     finding: finding.value,
@@ -95,10 +108,9 @@ function clear() {
           class="input mono"
           type="search"
           name="q"
-          maxlength="256"
           autocomplete="off"
           spellcheck="false"
-          :aria-invalid="shortTerm ? 'true' : undefined"
+          :aria-invalid="shortTerm || longTerm ? 'true' : undefined"
           aria-describedby="filters-search-hint"
         >
       </label>
@@ -128,9 +140,9 @@ function clear() {
     <p
       id="filters-search-hint"
       class="field__hint"
-      :class="{ 'field__hint--error': shortTerm }"
+      :class="{ 'field__hint--error': shortTerm || longTerm }"
     >
-      {{ shortTerm ? 'Type at least 3 characters.' : 'Text in the head or the first 64 KiB of the body, also decoded from chunks. A to Z match in either case.' }}
+      {{ termHint }}
     </p>
     <div
       v-show="open"

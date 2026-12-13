@@ -133,7 +133,8 @@ export function findingWords(f: Finding): { kind: MarkKind; title: string; text:
     case 'hash':
       return { kind: 'recognized', title: 'Hash.', text: hashWords[f.variant] ?? 'The form of a hash.' };
     case 'jwt':
-      return f.variant === 'alg_none'
+    case 'jwt_alg_none':
+      return f.variant === 'alg_none' || f.code === 'jwt_alg_none'
         ? { kind: 'attack', title: 'Unsigned JSON Web Token.', text: 'The header names the algorithm none: a server that accepts it accepts any payload. Skopos never checks a signature.' }
         : { kind: 'recognized', title: 'JSON Web Token.', text: 'Header and payload follow, decoded. Skopos never checks the signature.' };
     case 'jwt_header':
@@ -174,7 +175,7 @@ export function findingWords(f: Finding): { kind: MarkKind; title: string; text:
 // filtered by the finding they belong to.
 const findingCodes = [
   'path_traversal', 'sql_injection', 'xss', 'template_injection', 'shell_injection', 'crlf_injection', 'log4shell',
-  'probe_path', 'scanner_user_agent', 'oast_domain', 'jwt', 'base64', 'percent_encoding', 'hex', 'hash', 'high_entropy',
+  'probe_path', 'scanner_user_agent', 'oast_domain', 'jwt_alg_none', 'jwt', 'base64', 'percent_encoding', 'hex', 'hash', 'high_entropy',
   'analysis_partial', 'analysis_failed',
 ];
 

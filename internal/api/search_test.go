@@ -99,6 +99,22 @@ func TestIndexEntryOf(t *testing.T) {
 	if entry.DecodedText != "union" || strings.Contains(entry.BodyText, "union") {
 		t.Errorf("chunked text = %q, %q", entry.BodyText, entry.DecodedText)
 	}
+	// A marker behind more harmless findings than the detail reports is
+	// still a code of the request.
+	hashes := strings.Repeat("X-H: 0123456789abcdef0123456789abcdef\r\n", 210)
+	buried := e.writeBodies(w, [2]string{"GET / HTTP/1.1\r\n" + hashes + "\r\n", "' OR 1=1 --"})
+	r, _ = e.st.Request(t.Context(), buried[0])
+	if entry = IndexEntryOf(r); !slices.Contains(entry.Findings, "sql_injection") {
+		t.Errorf("buried marker lost: %v", entry.Findings)
+	}
+
+	// So is a marker behind more attack markers than the detail reports.
+	crowded := e.writeBodies(w, [2]string{"POST / HTTP/1.1\r\n\r\n", strings.Repeat("../", 250) + "<script>alert(1)</script>"})
+	r, _ = e.st.Request(t.Context(), crowded[0])
+	if entry = IndexEntryOf(r); !slices.Contains(entry.Findings, "xss") {
+		t.Errorf("crowded marker lost: %v", entry.Findings)
+	}
+
 	// Only the first part of a body is indexed.
 	r, _ = e.st.Request(t.Context(), ids[2])
 	entry = IndexEntryOf(r)

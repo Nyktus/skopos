@@ -15,14 +15,16 @@ Every limit is a count of bytes or findings, never a clock, so that the result d
 | Limit | Value |
 |---|---|
 | Body analyzed | the first 1 MiB; the finding `analysis_partial` says when there was more |
-| Findings reported | 200; the rest is counted |
+| Findings reported | 200; the rest is counted. When there are more, markers of attacks (the rows marked attack below) take their places first, and the report keeps its order by part and offset, so that a sender cannot push a marker out with harmless tokens |
 | Decoded bytes kept | 4 KiB per finding, 64 KiB per request |
 | Decoding | two levels: bytes decoded from the request are searched again, and what that finds is decoded but not searched |
 | One Log4j lookup | 512 bytes and 32 nested lookups resolved |
 
 Patterns are Go's `regexp` (RE2) and run in linear time. A pattern must not put a bounded repeat in front of what it looks for, such as `[a-z.]{0,200}\.example`: RE2 then follows that repeat from every byte, which is linear in theory and 200 times slower in practice. Such cases are found by their fixed part with `bytes.Index` and widened from there. `TestWorstCase` analyzes a body of the full size (a sixteenth of it under the race detector) made of what each detector matches most often and fails when one takes longer than ten seconds.
 
-A detector must never panic. `Analyze` recovers anyway and reports the finding `analysis_failed` instead of any others, so that the request stays readable; the fuzz test fails on that finding.
+A detector must never panic. `Analyze` recovers anyway and reports the finding `analysis_failed` instead of any others, so that the request stays readable; the fuzz test fails on that finding. The pass after writing recovers around the whole analysis of a request, the parsing of its head and body included, and stores `analysis_failed` without text for it, so that one request can neither stop the process nor block the requests after it.
+
+`Result.Codes` names every code the analysis recognized, also those of findings beyond the limits: the markers of attacks are searched before tokens in every part, and a code is counted even when its finding is not kept. The filters of the list use these codes. A JWT of the variant `alg_none` adds the code `jwt_alg_none` there, so that a list can mark and filter it as an attack.
 
 ## Where detectors look
 

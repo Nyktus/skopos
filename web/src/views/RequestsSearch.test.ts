@@ -137,6 +137,28 @@ describe('search and filters', () => {
     expect(w.find('[role="alert"]').text()).toContain('whole bytes');
   });
 
+  it('refuses a term longer than 256 bytes before asking the server', async () => {
+    const { lists } = server({ requests: [] });
+    const w = await open('/');
+    const before = lists.length;
+    await w.find('input[name="q"]').setValue('é'.repeat(129));
+    await w.find('form.filters').trigger('submit');
+    await flushPromises();
+    expect(lists.length).toBe(before);
+    expect(w.find('#filters-search-hint').text()).toBe('The term is longer than 256 bytes.');
+  });
+
+  it('reads a time with an offset from a link as UTC and keeps it when the search changes', async () => {
+    const { lists } = server({ requests: [] });
+    const w = await open('/?since=2026-01-01T10:00:00.250%2B02:00&q=foo');
+    expect(w.find('.desk__filterbar').text()).toContain('from 2026-01-01 08:00:00.250 UTC');
+    expect(lists.at(-1)?.get('since')).toBe('2026-01-01T08:00:00.250Z');
+    await w.find('input[name="q"]').setValue('bar');
+    await w.find('form.filters').trigger('submit');
+    await flushPromises();
+    expect(router.currentRoute.value.query).toMatchObject({ q: 'bar', since: '2026-01-01T08:00:00.250Z' });
+  });
+
   it('shows the refusal of the server as the error of the list', async () => {
     server({ requests: [], refuse: true });
     const w = await open('/?q=%E2%80%AEab');

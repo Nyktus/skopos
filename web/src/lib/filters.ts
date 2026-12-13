@@ -23,6 +23,20 @@ function decimal(v: string, min: number): number | null {
   return Number.isSafeInteger(n) && n >= min ? n : null;
 }
 
+// utc writes a time of RFC 3339 in UTC, with the fraction of a second it
+// has, so that the form, the bar and the server read the same time; a link
+// may carry an offset. Anything else is left out.
+export function utc(v: string): string {
+  const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/i.exec(v);
+  if (!m) return '';
+  const [, base = '', fraction = '', zone = ''] = m;
+  if (zone.toUpperCase() === 'Z') return `${base}${fraction}Z`;
+  // An offset is whole minutes, so the fraction stays as it is.
+  const ms = Date.parse(`${base}${zone}`);
+  if (Number.isNaN(ms)) return '';
+  return `${new Date(ms).toISOString().slice(0, 19)}${fraction}Z`;
+}
+
 // filterOf reads the filter from the query of the address. A value that is
 // not of its form is left out, so that a mistyped link still shows a list.
 export function filterOf(query: LocationQuery): RequestFilter {
@@ -30,8 +44,8 @@ export function filterOf(query: LocationQuery): RequestFilter {
     group: decimal(one(query.group), 1),
     q: one(query.q),
     method: one(query.method),
-    since: one(query.since),
-    until: one(query.until),
+    since: utc(one(query.since)),
+    until: utc(one(query.until)),
     bodyMin: decimal(one(query.body_min), 0),
     bodyMax: decimal(one(query.body_max), 0),
     finding: one(query.finding),
@@ -90,7 +104,7 @@ export interface FilterPart {
 // describe says in words what the filter keeps, for the bar above the list.
 export function describe(f: RequestFilter, words: { group: (id: number) => string; finding: (c: string) => string; anomaly: (c: string) => string }): FilterPart[] {
   const parts: FilterPart[] = [];
-  const time = (t: string) => t.replace('T', ' ').replace(/(\.\d+)?Z$/, '');
+  const time = (t: string) => t.replace('T', ' ').replace(/Z$/, '');
   if (f.group != null) parts.push({ text: words.group(f.group) });
   if (f.q) parts.push({ text: 'containing', value: f.q });
   if (f.method) parts.push({ text: 'method', value: f.method });

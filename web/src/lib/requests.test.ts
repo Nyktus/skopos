@@ -320,6 +320,8 @@ describe('slipOf', () => {
   it('marks the kinds of the codes the analysis stored, an attack first, each once', () => {
     expect(slipOf(summary({ findings: ['base64', 'hash', 'xss'], anomalies: ['bare_lf', 'obs_fold'] }), 'g').marks).toEqual(['attack', 'conflict', 'differs', 'recognized']);
     expect(slipOf(summary({ findings: ['jwt_header'] }), 'g').marks).toEqual(['recognized']);
+    expect(slipOf(summary({ findings: ['jwt', 'jwt_alg_none'] }), 'g').marks).toEqual(['attack', 'recognized']);
+    expect(findingTitle('jwt_alg_none')).toBe('Unsigned JSON Web Token');
     expect(slipOf(summary({ findings: ['analysis_partial'], shortened: true }), 'g').marks).toEqual(['cut']);
     expect(slipOf(summary({ anomalies: ['duplicate_host'], parseError: 'head_unparsed' }), 'g').marks).toEqual(['conflict', 'duplicate']);
     // A code the UI does not know marks nothing: its kind is unknown.

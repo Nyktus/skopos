@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Koebes26/skopos/internal/analysis"
 	"github.com/Koebes26/skopos/internal/store"
 )
 
@@ -166,7 +167,7 @@ func (x *Indexer) index(ctx context.Context, ids []int64) error {
 		case err != nil:
 			return err
 		default:
-			e := x.opts.Derive(req)
+			e := x.derive(ctx, req)
 			batch = append(batch, e)
 			text += len(e.HeadText) + len(e.BodyText) + len(e.DecodedText)
 		}
@@ -178,4 +179,19 @@ func (x *Indexer) index(ctx context.Context, ids []int64) error {
 		}
 	}
 	return flush()
+}
+
+// derive analyzes one request. A request that makes the analysis fail is
+// recorded with the code analysis_failed and without text, so that one
+// hostile request neither stops the process nor stays first in the backlog
+// for ever.
+func (x *Indexer) derive(ctx context.Context, req store.Request) (e store.IndexEntry) {
+	defer func() {
+		if recover() != nil {
+			x.opts.Logger.LogAttrs(ctx, slog.LevelError, "analysis of a stored request failed",
+				slog.Int64("request", req.ID))
+			e = store.IndexEntry{RequestID: req.ID, Findings: []string{analysis.CodeFailed}}
+		}
+	}()
+	return x.opts.Derive(req)
 }

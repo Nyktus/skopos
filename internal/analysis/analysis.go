@@ -85,7 +85,23 @@ const (
 	CodeProbePath       = "probe_path"
 	CodePartial         = "analysis_partial"
 	CodeFailed          = "analysis_failed"
+	// CodeJWTAlgNone appears only in Result.Codes, for a JWT of the variant
+	// alg_none, so that a filter and a mark in a list can tell it from a
+	// signed token.
+	CodeJWTAlgNone = "jwt_alg_none"
 )
+
+// attackCodes are the codes of markers of attacks and scanners. When a
+// request holds more findings than are reported, these come first, so that
+// a sender cannot hide an attack behind harmless tokens.
+var attackCodes = map[string]bool{
+	CodeScannerAgent: true, CodeOASTDomain: true, CodePathTraversal: true, CodeSQLInjection: true, CodeXSS: true,
+	CodeTemplate: true, CodeLog4Shell: true, CodeCRLF: true, CodeShell: true, CodeProbePath: true,
+}
+
+func isAttack(f *Finding) bool {
+	return attackCodes[f.Code] || f.Code == CodeJWT && f.Variant == "alg_none"
+}
 
 // Finding is one pattern the analysis recognized.
 type Finding struct {
@@ -115,6 +131,10 @@ type Result struct {
 	Findings []Finding
 	// Dropped counts the findings beyond MaxFindings.
 	Dropped int
+	// Codes holds every code the analysis recognized, each once, sorted:
+	// also those of findings beyond the limits, which the filters of the
+	// list need.
+	Codes []string
 }
 
 // Input is a captured request as the analysis reads it.
@@ -139,14 +159,23 @@ type node struct {
 	noScan bool
 }
 
-// collector gathers the findings of one request within the limits.
+// collector gathers the findings of one request within the limits, and the
+// codes of all of them.
 type collector struct {
 	count   int
 	dropped int
+	codes   map[string]bool
 }
 
 // add makes a node for a finding, or counts it when too many were collected.
 func (c *collector) add(list *[]*node, f Finding, decoded []byte) *node {
+	if c.codes == nil {
+		c.codes = map[string]bool{}
+	}
+	c.codes[f.Code] = true
+	if f.Code == CodeJWT && f.Variant == "alg_none" {
+		c.codes[CodeJWTAlgNone] = true
+	}
 	if c.count >= maxCollected {
 		c.dropped++
 		return nil
@@ -167,7 +196,7 @@ func (c *collector) add(list *[]*node, f Finding, decoded []byte) *node {
 func Analyze(in Input) (res Result) {
 	defer func() {
 		if recover() != nil {
-			res = Result{Findings: []Finding{{Code: CodeFailed, In: InNone, Parent: -1}}}
+			res = Result{Findings: []Finding{{Code: CodeFailed, In: InNone, Parent: -1}}, Codes: []string{CodeFailed}}
 		}
 	}()
 	h := in.Parsed
@@ -195,7 +224,13 @@ func Analyze(in Input) (res Result) {
 			scan(c, &n.kids, n.full, InDecoded, scopeDecoded, nil)
 		}
 	}
-	return flatten(top, c.dropped)
+	res = flatten(top, c.dropped)
+	res.Codes = make([]string, 0, len(c.codes))
+	for code := range c.codes {
+		res.Codes = append(res.Codes, code)
+	}
+	slices.Sort(res.Codes)
+	return res
 }
 
 // flatten orders the findings and gives each child the index of its parent,
@@ -212,6 +247,19 @@ func flatten(top []*node, dropped int) Result {
 	}
 	slices.SortStableFunc(top, order)
 	res := Result{Findings: []Finding{}, Dropped: dropped}
+	// With more findings than are reported, markers of attacks take their
+	// places first; the others fill what is left. The report keeps its
+	// order by part and offset.
+	keep := map[*node]bool{}
+	room := MaxFindings
+	for _, attack := range []bool{true, false} {
+		for _, n := range top {
+			if room > 0 && isAttack(&n.f) == attack {
+				keep[n] = true
+				room -= 1 + count(n.kids)
+			}
+		}
+	}
 	budget := MaxDecodedTotal
 	var emit func(n *node, parent int)
 	emit = func(n *node, parent int) {
@@ -237,6 +285,10 @@ func flatten(top []*node, dropped int) Result {
 		}
 	}
 	for _, n := range top {
+		if !keep[n] {
+			res.Dropped += 1 + count(n.kids)
+			continue
+		}
 		emit(n, -1)
 	}
 	return res
