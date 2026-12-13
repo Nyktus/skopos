@@ -24,7 +24,7 @@ The web UI is a Vue 3 single-page application in TypeScript, built with Vite. It
 
 ## Design
 
-- The tokens in `web/src/styles/tokens.css` are the only source of colours, sizes and spacing. Light and dark are equal themes, chosen by the operating system with `prefers-color-scheme`; there is no switch, because it would have to be stored.
+- The tokens in `web/src/styles/tokens.css` are the only source of colours, sizes and spacing. Light and dark are equal themes: every colour names both values with `light-dark()`, and `color-scheme` picks one. By default the page follows the operating system; a small switch in the header pins light or dark by setting `data-theme` on the root element. The choice is kept in `localStorage` under `skopos.theme`, the only thing the UI stores there: a setting of the browser, never data of Skopos. It is applied before the app mounts, so the page does not first show the other theme.
 - Three type sizes; rank comes from weight, capitals and the reversed plate. The fonts are Atkinson Hyperlegible Next and Atkinson Hyperlegible Mono, drawn to keep easily confused characters apart (0 and O, 1, l and I). Both are under the SIL Open Font License 1.1; the licences lie beside the files.
 - Proof marks carry the kind of a note in their shape, so that they read without colour.
 - In development builds, `/patterns` shows every component with synthetic data, including hostile values; `?section=requests`, `groups`, `link`, `marks`, `states` or `form` shows one section alone. The production build does not contain the page.

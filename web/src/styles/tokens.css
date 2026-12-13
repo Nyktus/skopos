@@ -6,7 +6,9 @@ SPDX-License-Identifier: Apache-2.0
 /* The design tokens. The interface is a proof sheet: plain stock, a white
    sheet for the captured bytes, flat turquoise for the shell and for running
    groups, and proof red only where something differs. Light and dark are
-   equal themes, chosen by the operating system. */
+   equal themes. Every colour names both values with light-dark(), and
+   color-scheme picks one: the operating system's, unless the analyst chose
+   a theme in the header, which sets data-theme on the root. */
 
 :root {
   color-scheme: light dark;
@@ -37,58 +39,38 @@ SPDX-License-Identifier: Apache-2.0
 
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 
-  /* Light */
-  --stock: #f6f7f6;
-  --sheet: #ffffff;
-  --ink: #111416;
-  --ink-2: #485055;
-  --ink-3: #5c6468;
-  --rule: #d3d7d5;
-  --rule-soft: #e5e8e6;
-  --turquoise: #00aba9;
-  --on-turquoise: #111416;
-  --turquoise-ink: #00706e;
-  --turquoise-wash: #d9f2f1;
-  --proof: #c8202a;
-  --on-proof: #ffffff;
-  --proof-wash: #fbeceb;
-  --stopped: #e1e5e3;
-  --on-stopped: #111416;
-  --plate: #111416;
-  --on-plate: #f6f7f6;
-  --plate-accent: #3fd0cd;
-  --proof-on-plate: #ff8a80;
-  --marker-ink: #00706e;
-  --marker-ground: #e3f4f3;
-  --shadow-lift: 0 6px 18px rgb(17 20 22 / 0.16);
+  /* Colours: the light value, then the dark one. Dark is an evening desk:
+     the stock goes to deep ink, the turquoise field stays turquoise but a
+     step darker, so it holds black type without glaring. */
+  --stock: light-dark(#f6f7f6, #0e1214);
+  --sheet: light-dark(#ffffff, #151a1d);
+  --ink: light-dark(#111416, #e6ebe9);
+  --ink-2: light-dark(#485055, #aab3b1);
+  --ink-3: light-dark(#5c6468, #96a09e);
+  --rule: light-dark(#d3d7d5, #2b3337);
+  --rule-soft: light-dark(#e5e8e6, #20272a);
+  --turquoise: light-dark(#00aba9, #12a19f);
+  --on-turquoise: light-dark(#111416, #071010);
+  --turquoise-ink: light-dark(#00706e, #5fd6d3);
+  --turquoise-wash: light-dark(#d9f2f1, #12302f);
+  --proof: light-dark(#c8202a, #ff7a70);
+  --on-proof: light-dark(#ffffff, #1a0606);
+  --proof-wash: light-dark(#fbeceb, #3a1a19);
+  --stopped: light-dark(#e1e5e3, #2d3538);
+  --on-stopped: light-dark(#111416, #e6ebe9);
+  --plate: light-dark(#111416, #e6ebe9);
+  --on-plate: light-dark(#f6f7f6, #0e1214);
+  --plate-accent: light-dark(#3fd0cd, #00706e);
+  --proof-on-plate: light-dark(#ff8a80, #c8202a);
+  --marker-ink: light-dark(#00706e, #6fdcd9);
+  --marker-ground: light-dark(#e3f4f3, #133332);
+  --shadow-lift: 0 6px 18px light-dark(rgb(17 20 22 / 0.16), rgb(0 0 0 / 0.5));
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    /* An evening desk: the stock goes to deep ink, the turquoise field stays
-       turquoise but a step darker, so it holds black type without glaring. */
-    --stock: #0e1214;
-    --sheet: #151a1d;
-    --ink: #e6ebe9;
-    --ink-2: #aab3b1;
-    --ink-3: #96a09e;
-    --rule: #2b3337;
-    --rule-soft: #20272a;
-    --turquoise: #12a19f;
-    --on-turquoise: #071010;
-    --turquoise-ink: #5fd6d3;
-    --turquoise-wash: #12302f;
-    --proof: #ff7a70;
-    --on-proof: #1a0606;
-    --proof-wash: #3a1a19;
-    --stopped: #2d3538;
-    --on-stopped: #e6ebe9;
-    --plate: #e6ebe9;
-    --on-plate: #0e1214;
-    --plate-accent: #00706e;
-    --proof-on-plate: #c8202a;
-    --marker-ink: #6fdcd9;
-    --marker-ground: #133332;
-    --shadow-lift: 0 6px 18px rgb(0 0 0 / 0.5);
-  }
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
 }

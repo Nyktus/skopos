@@ -8,6 +8,7 @@ import { RouterLink, RouterView, useRoute } from 'vue-router';
 import { ApiError, getStatus } from './api/client';
 import CaptureStatus from './components/CaptureStatus.vue';
 import { liveMode, useLive } from './lib/live';
+import { nextTheme, setTheme, theme } from './lib/theme';
 import { captureStatus, status } from './stores/status';
 
 // The header shows the storage figures on every page. The pattern page
@@ -19,6 +20,15 @@ const sample = computed(() => route.meta.sample === true);
 const active = computed(() => !sample.value);
 const paused = computed(() => route.meta.ownStatus === true);
 const statusError = ref('');
+const themeNames = { system: 'Auto', light: 'Light', dark: 'Dark' } as const;
+const themeHint = computed(
+  () =>
+    ({
+      system: 'Colours follow the system. Switch to light.',
+      light: 'Light colours. Switch to dark.',
+      dark: 'Dark colours. Switch back to the system setting.',
+    })[theme.value],
+);
 
 
 useLive(
@@ -84,6 +94,15 @@ useLive(
     >
       {{ statusError }}
     </p>
+    <button
+      type="button"
+      class="shell__theme"
+      :aria-label="`Theme: ${themeNames[theme]}. ${themeHint}`"
+      :title="themeHint"
+      @click="setTheme(nextTheme(theme))"
+    >
+      {{ themeNames[theme] }}
+    </button>
   </header>
   <main class="page">
     <RouterView v-slot="{ Component, route: shown }">
@@ -119,6 +138,8 @@ useLive(
 .shell__nav {
   display: flex;
   gap: var(--space-1);
+  /* Everything after the navigation sits at the right end. */
+  margin-right: auto;
 }
 
 .shell__link {
@@ -149,7 +170,6 @@ useLive(
 }
 
 .shell__live {
-  margin-left: auto;
   padding: 0 var(--space-4);
   font-size: var(--size-small);
   font-weight: 700;
@@ -173,8 +193,32 @@ useLive(
 }
 
 .shell__status {
-  margin-left: auto;
   min-width: 14rem;
+}
+
+/* The theme switch: small, in the colour of the header text, so that it
+   does not compete with the navigation. */
+.shell__theme {
+  flex: none;
+  min-width: 4rem;
+  height: 1.75rem;
+  margin-left: var(--space-3);
+  padding: 0 var(--space-2);
+  border: 1.5px solid currentColor;
+  font-size: var(--size-small);
+  font-weight: 700;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: inherit;
+  background: transparent;
+}
+
+.shell__theme:hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.shell__theme:focus-visible {
+  outline-color: var(--on-turquoise);
 }
 
 .shell__live + .shell__status {
@@ -189,7 +233,7 @@ useLive(
   }
 
   .shell__status {
-    min-width: 11rem;
+    min-width: 9.5rem;
   }
 }
 
@@ -200,7 +244,6 @@ useLive(
 
 .shell__error {
   max-width: 28rem;
-  margin-left: auto;
   overflow: hidden;
   font-size: var(--size-small);
   font-weight: 700;
@@ -226,5 +269,6 @@ useLive(
   .shell__live {
     display: none;
   }
+
 }
 </style>

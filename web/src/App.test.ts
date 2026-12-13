@@ -74,6 +74,22 @@ describe('App', () => {
     expect(w.find('.shell__live').attributes('role')).toBe('status');
   });
 
+  it('switches the colour theme from the header', async () => {
+    const w = await mountAt('/patterns');
+    const button = w.find('.shell__theme');
+    expect(button.text()).toBe('Auto');
+    expect(button.attributes('aria-label')).toBe('Theme: Auto. Colours follow the system. Switch to light.');
+    await button.trigger('click');
+    expect(button.text()).toBe('Light');
+    expect(document.documentElement.dataset.theme).toBe('light');
+    await button.trigger('click');
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    await button.trigger('click');
+    expect(button.text()).toBe('Auto');
+    expect(document.documentElement.dataset.theme).toBeUndefined();
+    localStorage.clear();
+  });
+
   it('opens no stream on the pattern page', async () => {
     const events = fakeEvents();
     await mountAt('/patterns');
