@@ -54,6 +54,114 @@ export interface Status {
   drops: Drop[];
 }
 
+// A captured request in a list. Values from the request are bytes; null
+// means that Skopos could not read the value.
+export interface RequestSummary {
+  id: number;
+  groupId: number;
+  windowId: number;
+  receivedAt: string;
+  peerAddr: string;
+  method: Uint8Array | null;
+  target: Uint8Array | null;
+  proto: Uint8Array | null;
+  path: Uint8Array | null;
+  host: Uint8Array | null;
+  // The list cut one of the values above; the full request has them whole.
+  shortened: boolean;
+  headSize: number;
+  bodySize: number;
+  bodySizeExact: boolean;
+  bodyStored: number;
+  trailingSize: number;
+  parseError: string;
+  responseStatus: number;
+}
+
+export interface RequestPage {
+  requests: RequestSummary[];
+  // The ID to pass as before for the next page, or null at the end.
+  nextBefore: number | null;
+}
+
+// Offsets [start, end) into captured bytes.
+export type Span = [number, number];
+
+export interface Field {
+  line: Span;
+  name: Span;
+  // null when the value is not a piece of the head; joined then holds a
+  // folded value.
+  value: Span | null;
+  noColon: boolean;
+  folded: boolean;
+  joined: Uint8Array | null;
+}
+
+export interface Param {
+  name: Span | null;
+  value: Span | null;
+  hasValue: boolean;
+  rawName: Uint8Array | null;
+  rawValue: Uint8Array | null;
+  decodedName: Uint8Array | null;
+  decodedValue: Uint8Array | null;
+  valid: boolean;
+}
+
+export interface Chunk {
+  sizeLine: Span;
+  data: Span;
+  extension: boolean;
+  short: boolean;
+}
+
+export interface Anomaly {
+  code: string;
+  // 'head', 'body', or '' when the anomaly has no place in the bytes.
+  in: string;
+  ranges: Span[];
+  count: number;
+}
+
+export interface CapturedRequest {
+  request: RequestSummary;
+  head: Uint8Array;
+  trailing: Uint8Array;
+  parsed: {
+    complete: boolean;
+    end: number;
+    leadingEmptyLines: number;
+    bareLF: boolean;
+    fieldsDropped: number;
+    method: Span | null;
+    target: Span | null;
+    proto: Span | null;
+    fields: Field[];
+    query: Param[];
+    queryDropped: number;
+    cookies: Param[];
+    cookiesDropped: number;
+  };
+  body: {
+    framing: string;
+    chunks: Chunk[] | null;
+    chunksDropped: number;
+    decodedSize: number | null;
+    decode: string | null;
+    errorAt: number | null;
+    trailerFields: Field[] | null;
+    trailersDropped: number;
+  };
+  anomalies: Anomaly[];
+}
+
+// The first bytes of a body and how many there are in all.
+export interface BodyPart {
+  bytes: Uint8Array;
+  total: number;
+}
+
 export interface GroupSettings {
   pathPrefix: string;
   host: string;
@@ -221,6 +329,113 @@ export function toBase64(bytes: Uint8Array): string {
   return btoa(bin);
 }
 
+function span(v: unknown): Span {
+  if (!Array.isArray(v) || v.length !== 2) shape();
+  const a = int(v[0]);
+  const b = int(v[1]);
+  if (a < 0 || b < a) shape();
+  return [a, b];
+}
+
+function bytesOf(v: unknown): Uint8Array {
+  return fromBase64(str(v));
+}
+
+function readSummary(v: unknown): RequestSummary {
+  const o = obj(v);
+  return {
+    id: int(o.id),
+    groupId: int(o.group_id),
+    windowId: int(o.window_id),
+    receivedAt: str(o.received_at),
+    peerAddr: str(o.peer_addr),
+    method: nullable(o.method, bytesOf),
+    target: nullable(o.target, bytesOf),
+    proto: nullable(o.proto, bytesOf),
+    path: nullable(o.path, bytesOf),
+    host: nullable(o.host, bytesOf),
+    shortened: bool(o.shortened),
+    headSize: int(o.head_size),
+    bodySize: int(o.body_size),
+    bodySizeExact: bool(o.body_size_exact),
+    bodyStored: int(o.body_stored),
+    trailingSize: int(o.trailing_size),
+    parseError: str(o.parse_error),
+    responseStatus: int(o.response_status),
+  };
+}
+
+function readField(v: unknown): Field {
+  const o = obj(v);
+  return {
+    line: span(o.line),
+    name: span(o.name),
+    value: nullable(o.value, span),
+    noColon: bool(o.no_colon),
+    folded: bool(o.folded),
+    joined: nullable(o.joined, bytesOf),
+  };
+}
+
+function readParam(v: unknown): Param {
+  const o = obj(v);
+  return {
+    name: nullable(o.name, span),
+    value: nullable(o.value, span),
+    hasValue: bool(o.has_value),
+    rawName: nullable(o.raw_name, bytesOf),
+    rawValue: nullable(o.raw_value, bytesOf),
+    decodedName: nullable(o.decoded_name, bytesOf),
+    decodedValue: nullable(o.decoded_value, bytesOf),
+    valid: bool(o.valid),
+  };
+}
+
+function readCaptured(v: unknown): CapturedRequest {
+  const o = obj(v);
+  const p = obj(o.parsed);
+  const b = obj(o.body);
+  return {
+    request: readSummary(o.request),
+    head: bytesOf(o.head),
+    trailing: bytesOf(o.trailing),
+    parsed: {
+      complete: bool(p.complete),
+      end: int(p.end),
+      leadingEmptyLines: int(p.leading_empty_lines),
+      bareLF: bool(p.bare_lf),
+      fieldsDropped: int(p.fields_dropped),
+      method: nullable(p.method, span),
+      target: nullable(p.target, span),
+      proto: nullable(p.proto, span),
+      fields: list(p.fields, readField),
+      query: list(p.query, readParam),
+      queryDropped: int(p.query_dropped),
+      cookies: list(p.cookies, readParam),
+      cookiesDropped: int(p.cookies_dropped),
+    },
+    body: {
+      framing: str(b.framing),
+      chunks: nullable(b.chunks, (x) =>
+        list(x, (c) => {
+          const y = obj(c);
+          return { sizeLine: span(y.size_line), data: span(y.data), extension: bool(y.extension), short: bool(y.short) };
+        }),
+      ),
+      chunksDropped: int(b.chunks_dropped),
+      decodedSize: nullable(b.decoded_size, int),
+      decode: nullable(b.decode, str),
+      errorAt: nullable(b.error_at, int),
+      trailerFields: nullable(b.trailer_fields, (x) => list(x, readField)),
+      trailersDropped: int(b.trailers_dropped),
+    },
+    anomalies: list(o.anomalies, (a) => {
+      const x = obj(a);
+      return { code: str(x.code), in: x.in === undefined ? '' : str(x.in), ranges: list(x.ranges, span), count: int(x.count) };
+    }),
+  };
+}
+
 function readResponse(v: unknown): Response {
   const o = obj(v);
   return {
@@ -336,6 +551,106 @@ export async function startAll(signal?: AbortSignal): Promise<Changed> {
 
 export async function stopAll(signal?: AbortSignal): Promise<Changed> {
   return changed(await call('POST', '/api/groups/stop-all', signal));
+}
+
+// IDs go into paths and queries only as the numbers the API sent.
+function requestID(id: number): number {
+  if (!Number.isSafeInteger(id) || id < 1) throw new ApiError('invalid', 'This is not the ID of a captured request.');
+  return id;
+}
+
+export interface RequestQuery {
+  group?: number | null;
+  before?: number | null;
+  after?: number | null;
+  limit?: number;
+}
+
+export async function listRequests(q: RequestQuery = {}, signal?: AbortSignal): Promise<RequestPage> {
+  const params = new URLSearchParams();
+  if (q.group != null) params.set('group', String(requestID(q.group)));
+  if (q.before != null) params.set('before', String(requestID(q.before)));
+  if (q.after != null) params.set('after', String(requestID(q.after)));
+  if (q.limit != null) params.set('limit', String(requestID(q.limit)));
+  const query = params.toString();
+  const o = obj(await call('GET', `/api/requests${query ? `?${query}` : ''}`, signal));
+  return { requests: list(o.requests, readSummary), nextBefore: nullable(o.next_before, int) };
+}
+
+export async function getRequest(id: number, signal?: AbortSignal): Promise<CapturedRequest> {
+  return readCaptured(await call('GET', `/api/requests/${requestID(id)}`, signal));
+}
+
+// The path of the body as stored, or decoded from its chunked framing. The
+// server sends it as a download with a name of its own.
+export function bodyPath(id: number, decoded: boolean): string {
+  return `/api/requests/${requestID(id)}/body${decoded ? '/decoded' : ''}`;
+}
+
+// getBody reads at most max bytes from the start of a body, with a range, so
+// that a large body is never loaded whole. Reading stops at max bytes even
+// if the server sends more.
+export async function getBody(id: number, decoded: boolean, max: number, signal?: AbortSignal): Promise<BodyPart> {
+  if (!Number.isSafeInteger(max) || max < 1) throw new ApiError('invalid', 'The preview size is not valid.');
+  let res: globalThis.Response;
+  try {
+    res = await fetch(bodyPath(id, decoded), {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/octet-stream', Range: `bytes=0-${max - 1}` },
+      signal,
+    });
+  } catch (err) {
+    if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+      throw new ApiError('aborted', 'The request was cancelled.');
+    }
+    throw new ApiError('network', 'The server cannot be reached. Check the connection.');
+  }
+  if (res.status !== 200 && res.status !== 206) {
+    let data: unknown;
+    if (/^application\/json\b/i.test(res.headers.get('Content-Type') ?? '')) {
+      data = await res.json().catch(() => undefined);
+    }
+    const e = errorOf(data);
+    if (e) throw new ApiError('http', sentenceOf(e.code, e.message), res.status, e.code, e.message);
+    throw new ApiError('http', plainMessage(res.status), res.status);
+  }
+  const bytes = await readAtMost(res, max, signal);
+  let total = bytes.length;
+  if (res.status === 206) {
+    const m = /^bytes \d+-\d+\/(\d+)$/.exec(res.headers.get('Content-Range') ?? '');
+    if (!m?.[1]) throw new ApiError('invalid', 'The server sent a part of the body without its size.');
+    total = Number(m[1]);
+    if (!Number.isSafeInteger(total) || total < bytes.length) shape();
+  } else {
+    const length = Number(res.headers.get('Content-Length') ?? NaN);
+    if (Number.isSafeInteger(length) && length >= bytes.length) total = length;
+  }
+  return { bytes, total };
+}
+
+async function readAtMost(res: globalThis.Response, max: number, signal?: AbortSignal): Promise<Uint8Array> {
+  const out = new Uint8Array(max);
+  let n = 0;
+  try {
+    const reader = res.body?.getReader();
+    if (!reader) {
+      const all = new Uint8Array(await res.arrayBuffer());
+      return all.slice(0, max);
+    }
+    while (n < max) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const take = Math.min(value.length, max - n);
+      out.set(value.subarray(0, take), n);
+      n += take;
+    }
+    if (n >= max) await reader.cancel().catch(() => undefined);
+  } catch {
+    if (signal?.aborted) throw new ApiError('aborted', 'The request was cancelled.');
+    throw new ApiError('network', 'The body could not be read completely.');
+  }
+  return out.slice(0, n);
 }
 
 export async function getStatus(signal?: AbortSignal): Promise<Status> {

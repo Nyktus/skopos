@@ -1,0 +1,177 @@
+<!--
+SPDX-FileCopyrightText: The Skopos Authors
+SPDX-License-Identifier: Apache-2.0
+-->
+<script setup lang="ts">
+import { computed, ref, shallowRef, watch } from 'vue';
+import { ApiError, getBody, getRequest, isAborted, type BodyPart, type CapturedRequest } from '../api/client';
+import { useAborts } from '../lib/live';
+import { detailOf, previewBytes } from '../lib/requests';
+import RequestDetailView from './RequestDetailView.vue';
+
+// The detail of one captured request, loaded from the API: the request with
+// its structure, and the first part of its body. A request does not change
+// once it is stored, so the pane loads it once per ID; the body view loads
+// the decoded data of a chunked body when the analyst asks for it.
+const props = defineProps<{
+  id: string;
+  groupName: (id: number) => string;
+}>();
+
+const captured = shallowRef<CapturedRequest | null>(null);
+const received = shallowRef<BodyPart>({ bytes: new Uint8Array(), total: 0 });
+const decodedPart = shallowRef<BodyPart | null>(null);
+const decoded = ref(false);
+const loading = ref(true);
+const error = ref('');
+const bodyLoading = ref(false);
+const bodyError = ref('');
+const viewSignal = useAborts();
+let current: AbortController | null = null;
+let bodyCtrl: AbortController | null = null;
+
+function errorText(err: unknown): string {
+  if (err instanceof ApiError && err.status === 404) return 'This request no longer exists. Its group may have been deleted.';
+  return err instanceof ApiError ? err.message : 'The request could not be loaded.';
+}
+
+async function load() {
+  current?.abort();
+  bodyCtrl?.abort();
+  const ctrl = new AbortController();
+  current = ctrl;
+  const signal = AbortSignal.any([ctrl.signal, viewSignal]);
+  loading.value = true;
+  error.value = '';
+  bodyError.value = '';
+  decoded.value = false;
+  decodedPart.value = null;
+  try {
+    const c = await getRequest(Number(props.id), signal);
+    let body: BodyPart = { bytes: new Uint8Array(), total: 0 };
+    if (c.request.bodyStored > 0) {
+      try {
+        body = await getBody(c.request.id, false, previewBytes, signal);
+      } catch (err) {
+        if (isAborted(err)) throw err;
+        bodyError.value = `The body could not be loaded. ${errorText(err)}`;
+      }
+    }
+    if (current !== ctrl) return;
+    captured.value = c;
+    received.value = body;
+  } catch (err) {
+    if (isAborted(err) || current !== ctrl) return;
+    captured.value = null;
+    error.value = errorText(err);
+  } finally {
+    if (current === ctrl) loading.value = false;
+  }
+}
+
+async function setMode(want: boolean) {
+  const c = captured.value;
+  if (!c || want === decoded.value) return;
+  decoded.value = want;
+  bodyError.value = '';
+  if (!want || decodedPart.value) return;
+  bodyCtrl?.abort();
+  const ctrl = new AbortController();
+  bodyCtrl = ctrl;
+  bodyLoading.value = true;
+  try {
+    const part = await getBody(c.request.id, true, previewBytes, AbortSignal.any([ctrl.signal, viewSignal]));
+    if (bodyCtrl === ctrl) decodedPart.value = part;
+  } catch (err) {
+    if (isAborted(err) || bodyCtrl !== ctrl) return;
+    bodyError.value = `The decoded body could not be loaded. ${errorText(err)}`;
+  } finally {
+    if (bodyCtrl === ctrl) bodyLoading.value = false;
+  }
+}
+
+watch(() => props.id, load, { immediate: true });
+
+const detail = computed(() => {
+  const c = captured.value;
+  if (!c) return null;
+  const shown = decoded.value ? (decodedPart.value ?? { bytes: new Uint8Array(), total: c.body.decodedSize ?? 0 }) : received.value;
+  return detailOf(c, props.groupName(c.request.groupId), received.value, { part: shown, decoded: decoded.value });
+});
+</script>
+
+<template>
+  <section
+    v-if="error"
+    class="pane__state"
+    aria-live="polite"
+  >
+    <h1 class="pane__title">
+      Request {{ id }}
+    </h1>
+    <p
+      class="pane__error"
+      role="alert"
+    >
+      {{ error }}
+    </p>
+    <button
+      type="button"
+      class="button"
+      @click="load"
+    >
+      Try again
+    </button>
+  </section>
+  <RequestDetailView
+    v-else-if="detail"
+    :class="{ 'pane--loading': loading }"
+    :aria-busy="loading ? 'true' : 'false'"
+    :request="detail"
+    :body-loading="bodyLoading"
+    :body-error="bodyError"
+    @body-mode="setMode"
+  />
+  <section
+    v-else
+    class="pane__state"
+    aria-busy="true"
+  >
+    <p class="pane__wait">
+      Loading request {{ id }}…
+    </p>
+  </section>
+</template>
+
+<style scoped>
+.pane__state {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: var(--space-3);
+  padding: var(--space-5) var(--space-6);
+}
+
+.pane__title {
+  font-size: var(--size-display);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.pane__error {
+  max-width: 65ch;
+  font-weight: 600;
+  color: var(--proof);
+}
+
+.pane__wait {
+  color: var(--ink-2);
+}
+
+/* The request before stays while the next one loads, dimmed, so that
+   stepping with J and K does not flash an empty pane. */
+.pane--loading {
+  opacity: 0.55;
+  transition: opacity 120ms var(--ease-out);
+}
+</style>

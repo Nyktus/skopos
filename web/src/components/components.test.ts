@@ -183,10 +183,10 @@ describe('RequestSlips', () => {
   it('steps with J and K and ignores keys typed into a field', async () => {
     mounted = mount(RequestSlips, { props: { requests, selected: '3', waiting: 0 }, attachTo: document.body });
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'j' }));
-    expect(mounted.emitted('select')?.[0]).toEqual(['2']);
+    expect(mounted.emitted('select')?.[0]).toEqual(['2', 'key']);
     await mounted.setProps({ selected: '2' });
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k' }));
-    expect(mounted.emitted('select')?.[1]).toEqual(['3']);
+    expect(mounted.emitted('select')?.[1]).toEqual(['3', 'key']);
 
     const input = document.createElement('input');
     document.body.append(input);
@@ -265,7 +265,6 @@ describe('RequestDetailView', () => {
           received: '2026-12-12T14:06:58.208311Z',
           peer: '192.0.2.1:1',
           group: '/',
-          window: null,
           method: utf8('GET'),
           target: utf8('/'),
           version: utf8('HTTP/1.1'),
@@ -277,6 +276,10 @@ describe('RequestDetailView', () => {
           ],
           body: new Uint8Array(),
           malformed: false,
+          notes: [],
+          trailing: new Uint8Array(),
+          sizes: { head: raw.length, body: 0, bodyExact: true, bodyStored: 0, trailing: 0 },
+          bodyView: { decoded: false, chunked: false, total: 0, download: null },
         },
       },
     });

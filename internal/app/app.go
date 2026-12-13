@@ -18,6 +18,7 @@ import (
 	"github.com/Koebes26/skopos/internal/auth"
 	"github.com/Koebes26/skopos/internal/capture"
 	"github.com/Koebes26/skopos/internal/config"
+	"github.com/Koebes26/skopos/internal/events"
 	"github.com/Koebes26/skopos/internal/group"
 	"github.com/Koebes26/skopos/internal/httpx"
 	"github.com/Koebes26/skopos/internal/store/sqlite"
@@ -74,6 +75,10 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 	logger.LogAttrs(ctx, slog.LevelInfo, "store opened", slog.String("dir", cfg.DataDir))
 
 	var servers []listener
+	// hub tells the web UI what changed. In this process, the capture
+	// role feeds it after every batch and the group service after every
+	// change.
+	hub := events.NewHub(events.DefaultMaxStreams)
 	// changed tells the capture role of changes to the groups; nil without
 	// the role in this process.
 	var changed func(context.Context) error
@@ -99,7 +104,18 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 		if rerr != nil {
 			return fmt.Errorf("capture: %w", rerr)
 		}
-		capt, cerr := capture.NewServer(ctx, st, router, captureOptions(cfg), logger)
+		copts := captureOptions(cfg)
+		copts.Written = func(stored, counted bool) {
+			var k events.Kind
+			if stored {
+				k |= events.Requests | events.Status
+			}
+			if counted {
+				k |= events.Status
+			}
+			hub.Publish(k)
+		}
+		capt, cerr := capture.NewServer(ctx, st, router, copts, logger)
 		if cerr != nil {
 			return cerr
 		}
@@ -125,9 +141,19 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 		}
 	}
 	if cfg.Has(config.RoleUI) {
+		// Every change of the groups is published, also one that the
+		// capture role failed to take over: the store has it.
+		publish := func(ctx context.Context) error {
+			defer hub.Publish(events.Groups | events.Requests | events.Status)
+			if changed != nil {
+				return changed(ctx)
+			}
+			return nil
+		}
 		opts := ui.Options{Hosts: cfg.UI.Hosts, API: api.Handler(api.Options{
-			Store: st, Groups: group.NewService(st, changed), Usage: usage,
+			Store: st, Groups: group.NewService(st, publish), Usage: usage,
 			StorageLimit: cfg.MaxStorageBytes, Logger: logger,
+			Events: hub.Handler(events.StreamOptions{}),
 		}), Files: web.Dist()}
 		if cfg.SignInRequired() {
 			throttle := auth.NewThrottle(auth.DefaultBurst, auth.DefaultInterval, auth.DefaultMaxEntries, time.Now)
@@ -135,6 +161,9 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 		}
 		s := httpx.NewServer(ui.Handler(opts), uiLimits, logger, string(config.RoleUI))
 		s.Addr = cfg.UI.Addr
+		// Streams never become idle; Shutdown would wait for them until
+		// its deadline.
+		s.RegisterOnShutdown(hub.Close)
 		servers = append(servers, listener{role: config.RoleUI, server: s})
 	}
 	if len(servers) == 0 {

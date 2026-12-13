@@ -872,6 +872,18 @@ func testListRequests(e *env) {
 	if got, want := idsOf(e.list(store.RequestFilter{GroupID: b.ID, BeforeID: ids[5], Limit: 1})), []int64{ids[3]}; !slices.Equal(got, want) {
 		t.Errorf("group b after %d = %v, want %v", ids[5], got, want)
 	}
+	if got, want := idsOf(e.list(store.RequestFilter{AfterID: ids[2], Limit: 100})), []int64{ids[5], ids[4], ids[3]}; !slices.Equal(got, want) {
+		t.Errorf("after %d = %v, want %v", ids[2], got, want)
+	}
+	if got, want := idsOf(e.list(store.RequestFilter{AfterID: ids[1], Limit: 2})), []int64{ids[5], ids[4]}; !slices.Equal(got, want) {
+		t.Errorf("after %d, limit 2 = %v, want the newest two %v", ids[1], got, want)
+	}
+	if got, want := idsOf(e.list(store.RequestFilter{GroupID: a.ID, AfterID: ids[0], BeforeID: ids[4], Limit: 100})), []int64{ids[2]}; !slices.Equal(got, want) {
+		t.Errorf("group a between %d and %d = %v, want %v", ids[0], ids[4], got, want)
+	}
+	if empty := e.list(store.RequestFilter{AfterID: ids[5], Limit: 5}); len(empty) != 0 {
+		t.Errorf("after the newest = %v, want an empty list", idsOf(empty))
+	}
 	for _, r := range all {
 		if r.Shortened {
 			t.Errorf("short request %d marked as shortened", r.ID)
@@ -886,6 +898,7 @@ func testListRequests(e *env) {
 		"limit too big":   {Limit: store.MaxListRequests + 1},
 		"negative group":  {GroupID: -1, Limit: 1},
 		"negative before": {BeforeID: -1, Limit: 1},
+		"negative after":  {AfterID: -1, Limit: 1},
 	} {
 		_, err := e.s.Requests(e.ctx(), f)
 		wantErr(t, err, store.ErrInvalid, name)

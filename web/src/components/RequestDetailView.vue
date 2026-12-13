@@ -11,12 +11,22 @@ import AppIcon from './AppIcon.vue';
 import ByteText from './ByteText';
 import HexView from './HexView.vue';
 import ProofGalley from './ProofGalley.vue';
+import ProofMark from './ProofMark.vue';
 
 // One captured request: its request line as the title, where it came from,
-// and four views of the same bytes. Structured is the galley with the
-// margin; Raw is every byte of the head as it arrived; Hex is the head and
-// body in hexadecimal; Body is the body as text.
-const props = defineProps<{ request: RequestDetail }>();
+// what Skopos noticed about it as a whole, and four views of the same
+// bytes. Structured is the galley with the margin; Raw is every byte of the
+// head as it arrived, and the bytes that followed; Hex is the head and body
+// in hexadecimal; Body is the body as text, as received or decoded. Only the
+// first part of a large body is shown; the rest is a download.
+const props = defineProps<{
+  request: RequestDetail;
+  // The body view waits for its bytes, or could not load them.
+  bodyLoading?: boolean;
+  bodyError?: string;
+}>();
+
+const emit = defineEmits<{ bodyMode: [decoded: boolean] }>();
 
 type Tab = 'structured' | 'raw' | 'hex' | 'body';
 const tabs: { id: Tab; label: string }[] = [
@@ -53,6 +63,19 @@ watch(
     copied.value = '';
   },
 );
+
+const alarmKinds = ['differs', 'conflict', 'duplicate'];
+const bodyShown = computed(() => props.request.raw.length - props.request.headEnd);
+// The stored body is longer than what the page holds of it.
+const bodyCut = computed(() => bodyShown.value < props.request.sizes.bodyStored);
+const sizeLine = computed(() => {
+  const s = props.request.sizes;
+  const body = `${s.bodyExact ? '' : 'at least '}${size(s.body)}`;
+  const stored = s.bodyStored < s.body || !s.bodyExact ? `, ${size(s.bodyStored)} stored` : '';
+  const after = s.trailing > 0 ? ` · ${size(s.trailing)} after` : '';
+  return `head ${size(s.head)} · body ${body}${stored}${after}`;
+});
+const bodyCopyLabel = computed(() => (bodyCut.value ? `Copy first ${size(bodyShown.value)}` : 'Copy body'));
 
 const head = computed(() => props.request.raw.subarray(0, props.request.headEnd));
 const rawLines = computed(() => {
@@ -123,16 +146,12 @@ function onTabKey(event: KeyboardEvent, i: number) {
           <dt class="visually-hidden">
             Group
           </dt>
-          <dd>
-            {{ request.group }}<template v-if="request.window">
-              · {{ request.window.captured }} of {{ request.window.limit }}
-            </template>
-          </dd>
+          <dd>{{ request.group }}</dd>
         </div>
         <div>
           <dt class="visually-hidden">
             Size
-          </dt><dd>head {{ size(request.headEnd) }} · body {{ size(request.body.length) }}</dd>
+          </dt><dd>{{ sizeLine }}</dd>
         </div>
       </dl>
       <div class="detail__actions">
@@ -144,18 +163,33 @@ function onTabKey(event: KeyboardEvent, i: number) {
           <AppIcon name="copy" />Copy head
         </button>
         <button
+          v-if="bodyShown > 0"
           type="button"
           class="button"
-          :disabled="request.body.length === 0"
-          @click="copy([request.headEnd, request.raw.length], 'the body')"
+          @click="copy([request.headEnd, request.raw.length], bodyCut ? `the first ${size(bodyShown)} of the body` : 'the body')"
         >
-          <AppIcon name="copy" />Copy body
+          <AppIcon name="copy" />{{ bodyCopyLabel }}
         </button>
         <span
           class="detail__copied"
           role="status"
         >{{ copied }}</span>
       </div>
+      <ul
+        v-if="request.notes.length"
+        class="detail__notes"
+        aria-label="Notes on the request"
+      >
+        <li
+          v-for="(note, n) in request.notes"
+          :key="n"
+          class="detail__notice"
+          :class="{ 'detail__notice--alarm': alarmKinds.includes(note.kind) }"
+        >
+          <ProofMark :kind="note.kind" />
+          <span><strong>{{ note.title }}</strong> {{ note.text }}</span>
+        </li>
+      </ul>
     </header>
 
     <div
@@ -219,6 +253,20 @@ function onTabKey(event: KeyboardEvent, i: number) {
             line.end === 'crlf' ? 'CRLF' : line.end === 'lf' ? 'LF' : ''
           }}</span>
         </div>
+        <template v-if="request.sizes.trailing > 0">
+          <h2 class="detail__part label">
+            After the request
+          </h2>
+          <p class="detail__note">
+            {{ size(request.sizes.trailing) }} arrived after the request<template v-if="request.trailing.length < request.sizes.trailing">
+              ; the first {{ size(request.trailing.length) }} are kept
+            </template>.
+          </p>
+          <ByteText
+            :bytes="request.trailing"
+            :max-chars="8192"
+          />
+        </template>
       </div>
       <HexView
         v-else-if="tab === 'hex'"
@@ -226,21 +274,87 @@ function onTabKey(event: KeyboardEvent, i: number) {
         :range="pinned?.range ?? null"
         :label="pinned ? `Line ${pinned.line} of the head, bytes ${pinned.range[0]} to ${pinned.range[1] - 1}` : ''"
       />
-      <div
-        v-else
-        class="detail__body"
-      >
+      <div v-else>
+        <div
+          v-if="request.sizes.bodyStored > 0"
+          class="detail__bodybar"
+        >
+          <div
+            v-if="request.bodyView.chunked"
+            class="detail__modes"
+            role="group"
+            aria-label="Body"
+          >
+            <button
+              type="button"
+              class="detail__mode"
+              :aria-pressed="request.bodyView.decoded ? 'false' : 'true'"
+              @click="emit('bodyMode', false)"
+            >
+              As received
+            </button>
+            <button
+              type="button"
+              class="detail__mode"
+              :aria-pressed="request.bodyView.decoded ? 'true' : 'false'"
+              @click="emit('bodyMode', true)"
+            >
+              Decoded
+            </button>
+          </div>
+          <a
+            v-if="request.bodyView.download"
+            class="button detail__download"
+            :href="request.bodyView.download"
+          ><AppIcon name="download" />Download {{ request.bodyView.decoded ? 'decoded body' : 'body' }}</a>
+        </div>
         <p
-          v-if="request.body.length === 0"
+          v-if="request.bodyView.decoded"
           class="detail__note"
         >
-          The request has no body.
+          Decoded from the chunked framing: derived, not the bytes as they arrived.
         </p>
-        <ByteText
-          v-else
-          :bytes="request.body"
-          :max-chars="20000"
-        />
+        <div
+          class="detail__body"
+          :aria-busy="bodyLoading ? 'true' : 'false'"
+        >
+          <p
+            v-if="request.sizes.bodyStored === 0"
+            class="detail__note"
+          >
+            {{ request.sizes.body > 0 ? 'The body was not stored.' : 'The request has no body.' }}
+          </p>
+          <p
+            v-else-if="bodyError"
+            class="detail__note detail__note--error"
+            role="alert"
+          >
+            {{ bodyError }}
+          </p>
+          <p
+            v-else-if="bodyLoading"
+            class="detail__note"
+          >
+            Loading the body…
+          </p>
+          <p
+            v-else-if="request.body.length === 0"
+            class="detail__note"
+          >
+            The decoded body is empty.
+          </p>
+          <ByteText
+            v-else
+            :bytes="request.body"
+            :max-chars="65536"
+          />
+        </div>
+        <p
+          v-if="!bodyLoading && !bodyError && request.body.length < request.bodyView.total"
+          class="detail__note detail__more"
+        >
+          Showing the first {{ size(request.body.length) }} of {{ size(request.bodyView.total) }}. Download the body for the rest.
+        </p>
       </div>
     </section>
   </article>
@@ -357,6 +471,86 @@ function onTabKey(event: KeyboardEvent, i: number) {
 .detail__note {
   max-width: 65ch;
   color: var(--ink-2);
+}
+
+.detail__note--error {
+  font-weight: 600;
+  color: var(--proof);
+}
+
+.detail__more {
+  margin-top: var(--space-2);
+}
+
+.detail__notes {
+  display: grid;
+  gap: var(--space-1);
+  max-width: 80ch;
+  margin-top: var(--space-1);
+  font-size: var(--size-small);
+  color: var(--turquoise-ink);
+}
+
+.detail__notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.detail__notice strong {
+  font-weight: 700;
+}
+
+.detail__part {
+  margin: var(--space-5) 0 var(--space-2);
+  font-family: var(--font-sans);
+  color: var(--ink-2);
+}
+
+.detail__bodybar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.detail__download {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.detail__modes {
+  display: flex;
+}
+
+.detail__mode {
+  min-height: 2.25rem;
+  padding: 0 var(--space-4);
+  border: 1.5px solid var(--ink);
+  font-size: var(--size-small);
+  font-weight: 700;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  background: transparent;
+}
+
+.detail__mode + .detail__mode {
+  border-left: 0;
+}
+
+.detail__mode[aria-pressed='true'] {
+  color: var(--plate-accent);
+  background: var(--plate);
+}
+
+.detail__mode:hover:not([aria-pressed='true']) {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.detail__body + .detail__note,
+.detail__note + .detail__body {
+  margin-top: var(--space-2);
 }
 
 @media (max-width: 64rem) {

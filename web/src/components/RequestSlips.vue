@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: The Skopos Authors
 SPDX-License-Identifier: Apache-2.0
 -->
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from 'vue';
+import { nextTick, onBeforeUnmount, onMounted, watch } from 'vue';
 import { size } from '../lib/bytes';
 import { clock } from '../lib/time';
 import type { RequestSlip } from '../model';
@@ -13,24 +13,52 @@ import ProofMark from './ProofMark.vue';
 // The captured requests, newest first, one slip each. New arrivals wait
 // behind a button instead of moving the list, so that nothing shifts while
 // the analyst reads. J and K step through the slips from anywhere outside a
-// text field.
+// text field; J on the last slip asks for older ones.
 const props = defineProps<{
   requests: RequestSlip[];
   selected: string | null;
   waiting: number;
+  // More are waiting than were counted.
+  waitingMore?: boolean;
   // Slips that just joined the list; they arrive with a short wash of ink.
   fresh?: string[];
+  // Older requests exist beyond the list; null when the list cannot tell,
+  // such as on the pattern page.
+  older?: boolean | null;
+  loadingOlder?: boolean;
+  emptyText?: string;
 }>();
 
-const emit = defineEmits<{ select: [id: string]; showWaiting: [] }>();
+const emit = defineEmits<{ select: [id: string, how: 'click' | 'key']; showWaiting: []; older: [] }>();
+
+const links = new Map<string, HTMLElement>();
+
+function setLink(el: unknown, id: string) {
+  if (el instanceof HTMLElement) links.set(id, el);
+  else links.delete(id);
+}
 
 function step(delta: number) {
   if (props.requests.length === 0) return;
   const at = props.requests.findIndex((r) => r.id === props.selected);
+  if (delta > 0 && at === props.requests.length - 1) {
+    if (props.older && !props.loadingOlder) emit('older');
+    return;
+  }
   const next = at < 0 ? 0 : Math.min(props.requests.length - 1, Math.max(0, at + delta));
   const r = props.requests[next];
-  if (r) emit('select', r.id);
+  if (r && r.id !== props.selected) emit('select', r.id, 'key');
 }
+
+// The selected slip stays in sight when the keys move past the edge.
+watch(
+  () => props.selected,
+  async (id) => {
+    await nextTick();
+    const el = id ? links.get(id) : undefined;
+    el?.scrollIntoView?.({ block: 'nearest' });
+  },
+);
 
 function onKey(event: KeyboardEvent) {
   if (event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
@@ -55,13 +83,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
       class="slips__waiting"
       @click="emit('showWaiting')"
     >
-      {{ waiting }} new {{ waiting === 1 ? 'request' : 'requests' }}
+      {{ waiting }}{{ waitingMore ? '+' : '' }} new {{ waiting === 1 && !waitingMore ? 'request' : 'requests' }}
     </button>
     <p
       v-if="requests.length === 0"
       class="slips__empty"
     >
-      No requests captured yet. Requests appear here as they arrive.
+      {{ emptyText ?? 'No requests captured yet. Requests appear here as they arrive.' }}
     </p>
     <ol v-else>
       <li
@@ -69,11 +97,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         :key="r.id"
       >
         <a
+          :ref="(el) => setLink(el, r.id)"
           class="slip"
           :class="{ 'slip--fresh': fresh?.includes(r.id) }"
           :href="`/requests/${r.id}`"
           :aria-current="selected === r.id ? 'true' : undefined"
-          @click.prevent="emit('select', r.id)"
+          @click.exact.prevent="emit('select', r.id, 'click')"
         >
           <span class="slip__meta">
             <span class="mono">{{ clock(r.received) }}</span>
@@ -112,6 +141,23 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         </a>
       </li>
     </ol>
+    <div
+      v-if="requests.length > 0 && older != null"
+      class="slips__end"
+    >
+      <button
+        v-if="older"
+        type="button"
+        class="button"
+        :aria-disabled="loadingOlder ? 'true' : undefined"
+        @click="!loadingOlder && emit('older')"
+      >
+        {{ loadingOlder ? 'Loading older requests…' : 'Load older requests' }}
+      </button>
+      <p v-else>
+        No older requests.
+      </p>
+    </div>
     <p class="slips__keys">
       <kbd>J</kbd> next · <kbd>K</kbd> previous
     </p>
@@ -128,7 +174,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 }
 
 .slips ol {
-  flex: 1;
+  flex: none;
 }
 
 .slips__waiting {
@@ -152,6 +198,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .slips__empty {
   padding: var(--space-5);
   color: var(--ink-2);
+}
+
+.slips__end {
+  padding: var(--space-4) var(--space-5);
+  font-size: var(--size-small);
+  color: var(--ink-2);
+}
+
+.slips__end .button[aria-disabled='true'] {
+  cursor: progress;
 }
 
 .slip {
@@ -260,6 +316,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .slips__keys {
   position: sticky;
   bottom: 0;
+  margin-top: auto;
   padding: var(--space-2) var(--space-5);
   border-top: 1px solid var(--rule);
   font-size: var(--size-small);

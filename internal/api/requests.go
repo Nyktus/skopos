@@ -51,11 +51,11 @@ func summaryOf(s store.RequestSummary) summaryJSON {
 func (a *api) listRequests(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := store.RequestFilter{Limit: DefaultListLimit}
-	for name, dst := range map[string]*int64{"group": &f.GroupID, "before": &f.BeforeID} {
+	for name, dst := range map[string]*int64{"group": &f.GroupID, "before": &f.BeforeID, "after": &f.AfterID} {
 		if v, ok := q[name]; ok {
 			id, valid := parseID(v[0])
 			if len(v) != 1 || !valid {
-				writeError(w, http.StatusBadRequest, "invalid", "group and before must be IDs")
+				writeError(w, http.StatusBadRequest, "invalid", "group, before and after must be IDs")
 				return
 			}
 			*dst = id

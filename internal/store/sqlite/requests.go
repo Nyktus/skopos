@@ -243,29 +243,35 @@ func (s *Store) Request(ctx context.Context, id int64) (store.Request, error) {
 	return r, err
 }
 
-// The queries of Requests. Each filter has its own text, so that SQLite
-// picks the index that fits it.
-var listQueries = map[[2]bool]string{
-	{false, false}: "SELECT " + listColumns + " FROM requests r ORDER BY r.id DESC LIMIT ?",
-	{true, false}:  "SELECT " + listColumns + " FROM requests r WHERE r.group_id = ? ORDER BY r.id DESC LIMIT ?",
-	{false, true}:  "SELECT " + listColumns + " FROM requests r WHERE r.id < ? ORDER BY r.id DESC LIMIT ?",
-	{true, true}:   "SELECT " + listColumns + " FROM requests r WHERE r.group_id = ? AND r.id < ? ORDER BY r.id DESC LIMIT ?",
+// The queries of Requests, by filter: group, before, after. Each filter has
+// its own constant text, so that SQLite picks the index that fits it.
+var listFrom = "SELECT " + listColumns + " FROM requests r "
+
+var listQueries = map[[3]bool]string{
+	{false, false, false}: listFrom + "ORDER BY r.id DESC LIMIT ?",
+	{true, false, false}:  listFrom + "WHERE r.group_id = ? ORDER BY r.id DESC LIMIT ?",
+	{false, true, false}:  listFrom + "WHERE r.id < ? ORDER BY r.id DESC LIMIT ?",
+	{true, true, false}:   listFrom + "WHERE r.group_id = ? AND r.id < ? ORDER BY r.id DESC LIMIT ?",
+	{false, false, true}:  listFrom + "WHERE r.id > ? ORDER BY r.id DESC LIMIT ?",
+	{true, false, true}:   listFrom + "WHERE r.group_id = ? AND r.id > ? ORDER BY r.id DESC LIMIT ?",
+	{false, true, true}:   listFrom + "WHERE r.id < ? AND r.id > ? ORDER BY r.id DESC LIMIT ?",
+	{true, true, true}:    listFrom + "WHERE r.group_id = ? AND r.id < ? AND r.id > ? ORDER BY r.id DESC LIMIT ?",
 }
 
 // Requests lists captured requests, newest first.
 func (s *Store) Requests(ctx context.Context, f store.RequestFilter) ([]store.RequestSummary, error) {
-	if f.Limit < 1 || f.Limit > store.MaxListRequests || f.GroupID < 0 || f.BeforeID < 0 {
+	if f.Limit < 1 || f.Limit > store.MaxListRequests || f.GroupID < 0 || f.BeforeID < 0 || f.AfterID < 0 {
 		return nil, fmt.Errorf("%w: list limit must be from 1 to %d", store.ErrInvalid, store.MaxListRequests)
 	}
 	var args []any
-	if f.GroupID != 0 {
-		args = append(args, f.GroupID)
-	}
-	if f.BeforeID != 0 {
-		args = append(args, f.BeforeID)
+	for _, v := range []int64{f.GroupID, f.BeforeID, f.AfterID} {
+		if v != 0 {
+			args = append(args, v)
+		}
 	}
 	args = append(args, f.Limit)
-	rows, err := s.r.QueryContext(ctx, listQueries[[2]bool{f.GroupID != 0, f.BeforeID != 0}], args...)
+	q := listQueries[[3]bool{f.GroupID != 0, f.BeforeID != 0, f.AfterID != 0}]
+	rows, err := s.r.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}

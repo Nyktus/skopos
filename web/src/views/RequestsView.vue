@@ -2,32 +2,321 @@
 SPDX-FileCopyrightText: The Skopos Authors
 SPDX-License-Identifier: Apache-2.0
 -->
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import { ApiError, getStatus, listGroups, listRequests, type Group, type RequestSummary } from '../api/client';
+import GroupBand from '../components/GroupBand.vue';
+import RequestPane from '../components/RequestPane.vue';
+import RequestSlips from '../components/RequestSlips.vue';
+import { groupName, groupView } from '../lib/groups';
+import { useAborts, useLive, type LiveKind } from '../lib/live';
+import { pageSize, slipOf } from '../lib/requests';
+import { status } from '../stores/status';
+
+// The captured requests: the band of groups, each a filter, with the count
+// of what was not recorded; the list of requests, newest first; and the
+// request picked from it. The request and the filter live in the address,
+// so that a link opens them and the back button returns. New requests wait
+// behind a button, so that the list never moves while the analyst reads.
+const props = defineProps<{ id?: string }>();
+
+const route = useRoute();
+const router = useRouter();
+const signal = useAborts();
+
+const groups = ref<Group[]>([]);
+const bandError = ref('');
+const summaries = ref<RequestSummary[]>([]);
+const nextBefore = ref<number | null>(null);
+const listed = ref(false);
+const listError = ref('');
+const waiting = ref<RequestSummary[]>([]);
+const waitingMore = ref(false);
+const fresh = ref<string[]>([]);
+const loadingOlder = ref(false);
+// Every change of the filter starts a new generation; an answer of an older
+// one is dropped.
+let generation = 0;
+
+// The group filter from the address, in the canonical form of an ID.
+const filter = computed<number | null>(() => {
+  const g = route.query.group;
+  if (typeof g !== 'string' || !/^[1-9]\d{0,15}$/.test(g)) return null;
+  const n = Number(g);
+  return Number.isSafeInteger(n) ? n : null;
+});
+
+const names = computed(() => new Map(groups.value.map((g) => [g.id, groupName(g)])));
+function nameOf(id: number): string {
+  return names.value.get(id) ?? `group ${id}`;
+}
+
+const drops = computed(() => status.value?.drops ?? []);
+const views = computed(() => groups.value.map((g) => groupView(g, drops.value)));
+const ungrouped = computed(() => drops.value.filter((d) => d.groupId === null).reduce((n, d) => n + d.count, 0));
+const slips = computed(() => summaries.value.map((r) => slipOf(r, nameOf(r.groupId))));
+const filterName = computed(() => (filter.value === null ? '' : nameOf(filter.value)));
+
+// The band: groups and counts together, so that the counts belong to the
+// groups.
+useLive(
+  async (s) => {
+    const [g, st] = await Promise.all([listGroups(s), getStatus(s)]);
+    groups.value = g;
+    status.value = st;
+    bandError.value = '';
+  },
+  {
+    kinds: ['groups', 'requests', 'status'],
+    onError: (err) => {
+      bandError.value = err instanceof ApiError ? err.message : 'The groups could not be loaded.';
+    },
+  },
+);
+
+function merge(signal1: AbortSignal) {
+  return AbortSignal.any([signal1, signal]);
+}
+
+// The list. The first load fills it; after that, a change of requests only
+// counts what arrived above its top, and a change of the groups, which may
+// have deleted requests, reads the part the list holds again without
+// adding anything new to it.
+const { refresh } = useLive(
+  async (s, changed: LiveKind[]) => {
+    const gen = generation;
+    const group = filter.value;
+    const sig = merge(s);
+    if (!listed.value || summaries.value.length === 0) {
+      const page = await listRequests({ group, limit: pageSize }, sig);
+      if (gen !== generation) return;
+      // Requests that arrive in an empty list show at once: nothing can
+      // move under the reader.
+      if (listed.value) fresh.value = page.requests.map((r) => String(r.id));
+      summaries.value = page.requests;
+      nextBefore.value = page.nextBefore;
+      waiting.value = [];
+      waitingMore.value = false;
+      listed.value = true;
+      listError.value = '';
+      return;
+    }
+    const top = summaries.value[0]?.id ?? 0;
+    const [above, held] = await Promise.all([
+      listRequests({ group, after: top, limit: pageSize }, sig),
+      changed.includes('groups') ? listRequests({ group, before: top + 1, limit: Math.min(summaries.value.length, 1000) }, sig) : null,
+    ]);
+    if (gen !== generation) return;
+    waiting.value = above.requests;
+    waitingMore.value = above.nextBefore !== null;
+    if (held) {
+      const keep = new Set(held.requests.map((r) => r.id));
+      summaries.value = summaries.value.filter((r) => keep.has(r.id));
+    }
+    listError.value = '';
+  },
+  {
+    kinds: ['requests', 'groups'],
+    onError: (err) => {
+      listError.value = err instanceof ApiError ? err.message : 'The requests could not be loaded.';
+    },
+  },
+);
+
+watch(filter, () => {
+  generation++;
+  listed.value = false;
+  summaries.value = [];
+  nextBefore.value = null;
+  waiting.value = [];
+  waitingMore.value = false;
+  fresh.value = [];
+  refresh();
+});
+
+function showWaiting() {
+  if (waitingMore.value) {
+    // More arrived than were counted: the list starts again at the top.
+    const known = new Set(summaries.value.map((r) => r.id));
+    generation++;
+    summaries.value = [];
+    listed.value = true;
+    void listRequests({ group: filter.value, limit: pageSize }, signal)
+      .then((page) => {
+        fresh.value = page.requests.filter((r) => !known.has(r.id)).map((r) => String(r.id));
+        summaries.value = page.requests;
+        nextBefore.value = page.nextBefore;
+        waiting.value = [];
+        waitingMore.value = false;
+      })
+      .catch((err: unknown) => {
+        listError.value = err instanceof ApiError ? err.message : 'The requests could not be loaded.';
+      });
+    return;
+  }
+  fresh.value = waiting.value.map((r) => String(r.id));
+  summaries.value = [...waiting.value, ...summaries.value];
+  waiting.value = [];
+}
+
+async function loadOlder(selectNext = false) {
+  if (loadingOlder.value || nextBefore.value === null) return;
+  loadingOlder.value = true;
+  const gen = generation;
+  try {
+    const page = await listRequests({ group: filter.value, before: nextBefore.value, limit: pageSize }, signal);
+    if (gen !== generation) return;
+    const known = new Set(summaries.value.map((r) => r.id));
+    summaries.value = [...summaries.value, ...page.requests.filter((r) => !known.has(r.id))];
+    nextBefore.value = page.nextBefore;
+    const first = page.requests[0];
+    if (selectNext && first) select(String(first.id), 'key');
+  } catch (err) {
+    if (gen === generation) listError.value = err instanceof ApiError ? err.message : 'Older requests could not be loaded.';
+  } finally {
+    loadingOlder.value = false;
+  }
+}
+
+// A click goes into the history, so that the back button returns to the
+// request before; stepping with the keys replaces the entry, so that it
+// does not take fifty steps back to leave.
+function select(id: string, how: 'click' | 'key') {
+  const to = { name: 'request', params: { id }, query: route.query };
+  void (how === 'click' ? router.push(to) : router.replace(to));
+}
+
+function filterBy(id: number | null) {
+  const query = { ...route.query };
+  if (id === null) delete query.group;
+  else query.group = String(id);
+  void router.push({ path: route.path, query });
+}
+
+const emptyText = computed(() => {
+  if (!listed.value) return 'Loading requests…';
+  return filter.value === null
+    ? 'No requests captured yet. Requests appear here as they arrive.'
+    : `No requests captured in ${filterName.value} yet. They appear here as they arrive.`;
+});
+</script>
+
 <template>
-  <section class="empty">
-    <h1 class="empty__title">
-      Requests
+  <div class="desk">
+    <h1
+      v-if="!props.id"
+      class="visually-hidden"
+    >
+      Captured requests
     </h1>
-    <p class="empty__text">
-      Captured requests appear here.
+    <GroupBand
+      :groups="views"
+      :selected="filter"
+      :not-recorded="ungrouped"
+      @select="filterBy"
+    />
+    <p
+      v-if="bandError || listError"
+      class="desk__error"
+      role="alert"
+    >
+      {{ listError || bandError }}
     </p>
-  </section>
+    <div class="desk__work">
+      <RequestSlips
+        :requests="slips"
+        :selected="props.id ?? null"
+        :waiting="waiting.length"
+        :waiting-more="waitingMore"
+        :fresh="fresh"
+        :older="listed ? nextBefore !== null : null"
+        :loading-older="loadingOlder"
+        :empty-text="emptyText"
+        @select="select"
+        @show-waiting="showWaiting"
+        @older="loadOlder(true)"
+      />
+      <RequestPane
+        v-if="props.id"
+        :id="props.id"
+        :group-name="nameOf"
+      />
+      <section
+        v-else
+        class="desk__hint"
+      >
+        <p>Select a request, or press <kbd>J</kbd> for the newest.</p>
+        <p
+          v-if="filter !== null"
+          class="desk__filter"
+        >
+          Showing {{ filterName }} only. Select its tile again to show every group.
+        </p>
+      </section>
+    </div>
+  </div>
 </template>
 
 <style scoped>
-.empty {
+.desk {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - var(--header-height));
+  min-height: 32rem;
+}
+
+.desk__error {
+  padding: var(--space-2) var(--space-5);
+  border-bottom: 1px solid var(--rule);
+  font-size: var(--size-small);
+  font-weight: 600;
+  color: var(--proof);
+  background: var(--proof-wash);
+}
+
+.desk__work {
   display: grid;
+  grid-template-columns: var(--slips-width) minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+
+.desk__work > :last-child {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.desk__hint {
+  display: grid;
+  align-content: start;
   gap: var(--space-2);
-  padding: var(--space-7) var(--space-6);
-}
-
-.empty__title {
-  font-size: var(--size-display);
-  font-weight: 800;
-  letter-spacing: -0.02em;
-}
-
-.empty__text {
-  max-width: 65ch;
+  padding: var(--space-6);
   color: var(--ink-2);
+}
+
+.desk__filter {
+  max-width: 65ch;
+  font-size: var(--size-small);
+}
+
+kbd {
+  display: inline-block;
+  min-width: 1.4em;
+  padding: 0 0.3em;
+  border: 1px solid var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--size-small);
+  text-align: center;
+}
+
+@media (max-width: 64rem) {
+  .desk {
+    height: auto;
+  }
+
+  .desk__work {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

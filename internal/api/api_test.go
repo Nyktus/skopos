@@ -345,7 +345,7 @@ func TestIDs(t *testing.T) {
 	}
 	e.want(http.StatusOK, http.MethodGet, "/api/groups/1", "", nil)
 	e.wantError(http.StatusNotFound, "not_found", http.MethodGet, "/api/groups/9007199254740991", "")
-	for _, q := range []string{"group=0", "before=x", "limit=0", "limit=1001", "limit=x", "group=1&group=2", "before=01", "limit=+10", "limit=%2B10", "limit=010", "limit=%201"} {
+	for _, q := range []string{"group=0", "before=x", "limit=0", "limit=1001", "limit=x", "group=1&group=2", "before=01", "after=0", "after=x", "after=1&after=2", "limit=+10", "limit=%2B10", "limit=010", "limit=%201"} {
 		e.wantError(http.StatusBadRequest, "invalid", http.MethodGet, "/api/requests?"+q, "")
 	}
 }
@@ -413,6 +413,16 @@ func TestRequestListAndPaging(t *testing.T) {
 	e.want(http.StatusOK, http.MethodGet, fmt.Sprintf("/api/requests?group=%d&limit=2&before=%d", a.ID, *page.NextBefore), "", &page)
 	if len(page.Requests) != 1 || page.Requests[0].ID != ids[0] || page.NextBefore != nil {
 		t.Fatalf("second page %+v", page)
+	}
+	// What arrived after the top of a list, newest first; with a limit, the
+	// newest of them, and next_before continues within the same bounds.
+	e.want(http.StatusOK, http.MethodGet, fmt.Sprintf("/api/requests?group=%d&after=%d", a.ID, ids[0]), "", &page)
+	if len(page.Requests) != 2 || page.Requests[0].ID != ids[2] || page.Requests[1].ID != ids[1] || page.NextBefore != nil {
+		t.Fatalf("after %d: %+v", ids[0], page)
+	}
+	e.want(http.StatusOK, http.MethodGet, fmt.Sprintf("/api/requests?group=%d&after=%d&limit=1", a.ID, ids[0]), "", &page)
+	if len(page.Requests) != 1 || page.Requests[0].ID != ids[2] || page.NextBefore == nil || *page.NextBefore != ids[2] {
+		t.Fatalf("after %d, limit 1: %+v", ids[0], page)
 	}
 	e.want(http.StatusOK, http.MethodGet, "/api/requests", "", &page)
 	if len(page.Requests) != 4 {

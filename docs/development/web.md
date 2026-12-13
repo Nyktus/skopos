@@ -12,11 +12,11 @@ The web UI is a Vue 3 single-page application in TypeScript, built with Vite. It
 | `web/src/views/` | One component per route |
 | `web/src/components/` | Components of the views; `ByteText.ts` is the one way captured bytes reach the page |
 | `web/src/api/` | The client of the API: requests, errors, and reading answers into types |
-| `web/src/lib/` | Code without components: turning bytes into text and markers, sizes, times, hints for group settings, polling |
+| `web/src/lib/` | Code without components: turning bytes into text and markers, sizes, times, hints for group settings, live updates, turning captured requests into what the views show |
 | `web/src/stores/` | State that more than one view shows, such as the storage figures |
 | `web/src/model.ts` | The shapes the components show |
 | `web/src/styles/` | Fonts, design tokens, base styles and the layout of sheets, forms and dialogs |
-| `web/src/testing/` | The stand-in for the API in tests and the setup of the tests |
+| `web/src/testing/` | The stand-ins for the API and the event stream in tests, and the setup of the tests |
 | `web/src/assets/fonts/` | The fonts as WOFF2 with their licences |
 | `web/src/patterns/` | Synthetic sample data for the pattern page |
 | `web/embed.go` | Embeds `web/dist`; `web/dist/.gitkeep` keeps the directory, so `go build` works without Node.js |
@@ -39,7 +39,18 @@ The web UI is a Vue 3 single-page application in TypeScript, built with Vite. It
 
 ## Updates
 
-Until the server sends events, the views ask again every five seconds, only while the tab is visible and never two requests at a time; when the tab shows again, they ask at once. The header asks for `/api/status` on every page but the groups page, which asks for the groups and the status together, so that the counts belong to the groups. While a group is dragged, a change is on its way or a question is open, the groups page asks nothing, and a request already on its way is cancelled, so that nothing moves under the pointer and no answer from before a change lands after it. When the pause ends, the page asks at once.
+The server streams which kinds of data changed (see [api.md](api.md)); a view loads again through the API when a kind it shows changed. One stream serves the whole tab, for the header and the view together, and only while the tab is visible: a browser keeps at most six connections to a host over HTTP/1.1, so a stream per tab or per view would block every other request after a few tabs. When the tab shows again, the stream opens again, and every view loads at once, because what changed in between is unknown.
+
+Without a stream, because the server refused it (too many streams, sign-in) or the connection broke, the views ask every five seconds, never two requests at a time, and the header says that updates are not live. The browser connects again by itself after a broken connection; after a refusal, the page tries again after a minute. The header shows `Live` while the stream is open.
+
+The header loads `/api/status` on every page but the requests and groups pages, which load the status together with the groups, so that the counts belong to the groups. While a group is dragged, a change is on its way or a question is open, the groups page loads nothing, and a request already on its way is cancelled, so that nothing moves under the pointer and no answer from before a change lands after it. When the pause ends, the page loads at once.
+
+## Requests
+
+- The list of requests and the picked request share one page, `/` and `/requests/:id`; the filter of a group is the query `?group=`. A click on a request goes into the history, so that the back button returns to the request before; stepping with J and K replaces the entry. J on the last request loads older ones; so does the button at the end of the list.
+- New requests never move the list. A change counts the requests above the top of the list (`after`) and offers them behind a button; more than a page are offered as "100+", and taking them starts the list again at the top. An empty list shows new requests at once. A change of the groups reads the part of the list it holds again, so that requests a deleted group took with it leave the list without new ones entering it.
+- The detail of a request is loaded once per ID, because a stored request never changes. Anomalies with a place in the head stand in the margin beside their line; the others, and the codes of a request Skopos could not read whole, stand above the views with their sizes and places in words.
+- Of the body, only the first 64 KiB are loaded, with a `Range` request, and the client stops reading there even when a server ignores the range. The view says how much more there is and links the download, whose file name the server gives. A chunked body can be shown decoded, marked as derived; the bytes as received are the default. Copying the body copies what the page holds and says so.
 
 ## Group settings
 

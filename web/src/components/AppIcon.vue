@@ -6,7 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 // The icons of the UI, drawn for it on a 16-unit grid with one stroke width.
 // They are decoration next to a text label and hidden from assistive
 // technology; a button without visible text carries its own label.
-export type IconName = 'play' | 'stop' | 'grip' | 'plus' | 'edit' | 'trash' | 'up' | 'down' | 'copy' | 'close' | 'back';
+export type IconName = 'play' | 'stop' | 'grip' | 'plus' | 'edit' | 'trash' | 'up' | 'down' | 'copy' | 'close' | 'back' | 'download';
 
 defineProps<{ name: IconName }>();
 </script>
@@ -107,6 +107,10 @@ defineProps<{ name: IconName }>();
     <path
       v-else-if="name === 'back'"
       d="M13 8H3M7.5 3.5 3 8l4.5 4.5"
+    />
+    <path
+      v-else-if="name === 'download'"
+      d="M8 2.5v8M4.5 7 8 10.5 11.5 7M2.75 13.25h10.5"
     />
     <path
       v-else-if="name === 'copy'"

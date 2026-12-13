@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { flushPromises, mount } from '@vue/test-utils';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryHistory } from 'vue-router';
 import { captureStaleNote } from '../api/client';
 import { createAppRouter } from '../router';
 import { status } from '../stores/status';
 import { apiGroup, apiStatus, fakeApi, json, text, type Answer, type Call } from '../testing/api';
+import { fakeEvents } from '../testing/events';
 import GroupsView from './GroupsView.vue';
 
 const cp = (...xs: number[]) => String.fromCodePoint(...xs);
@@ -40,6 +41,25 @@ afterEach(() => {
 });
 
 describe('GroupsView', () => {
+  it('loads again when the stream says that groups or counts changed, and not on a timer while live', async () => {
+    vi.useFakeTimers();
+    try {
+      const events = fakeEvents();
+      const { calls } = server([apiGroup()]);
+      await view();
+      events.current().open();
+      await vi.advanceTimersByTimeAsync(0);
+      const before = calls.filter((c) => c.url === '/api/groups').length;
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(calls.filter((c) => c.url === '/api/groups')).toHaveLength(before);
+      events.current().send('["status"]');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls.filter((c) => c.url === '/api/groups')).toHaveLength(before + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shows hostile prefixes, hosts and counts as text', async () => {
     const long = `/${'x'.repeat(5000)}`;
     server(

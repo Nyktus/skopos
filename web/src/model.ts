@@ -59,15 +59,40 @@ export interface RequestDetail {
   received: string;
   peer: string;
   group: string;
-  window: { captured: number; limit: number } | null;
   method: Uint8Array | null;
   target: Uint8Array | null;
   version: Uint8Array | null;
+  // The head and as much of the body as is shown, as received.
   raw: Uint8Array;
   headEnd: number;
   lines: GalleyLine[];
+  // The body as the body view shows it: as received, or decoded from its
+  // chunked framing; at most the preview.
   body: Uint8Array;
   malformed: boolean;
+  // Notes about the request as a whole, its body, or what was cut, which
+  // belong to no line of the head.
+  notes: MarginNote[];
+  // Bytes that arrived after the request.
+  trailing: Uint8Array;
+  sizes: {
+    head: number;
+    // The body on the connection; a lower bound when bodyExact is false.
+    body: number;
+    bodyExact: boolean;
+    bodyStored: number;
+    trailing: number;
+  };
+  bodyView: {
+    // The body view shows the decoded data of a chunked body.
+    decoded: boolean;
+    // The body is chunked, so a decoded view exists.
+    chunked: boolean;
+    // The size of the body in the view, as stored or decoded.
+    total: number;
+    // Where the full body is downloaded; null for the pattern page.
+    download: string | null;
+  };
 }
 
 export interface CaptureStatus {

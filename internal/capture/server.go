@@ -38,6 +38,9 @@ type Options struct {
 	Now func() time.Time
 	// FlushInterval is for tests; 0 means the default of the recorder.
 	FlushInterval time.Duration
+	// Written, if set, runs after every batch the store took; see
+	// RecorderOptions.
+	Written func(stored, counted bool)
 }
 
 // Server is the capture role: an HTTP server that keeps no connection
@@ -67,6 +70,7 @@ func NewServer(ctx context.Context, st store.Store, router *group.Router, opts O
 	usage := NewUsage(opts.MaxStorageBytes)
 	rec, err := NewRecorder(ctx, st, usage, drops, RecorderOptions{
 		QueueSize: opts.QueueSize, QueueMaxBytes: opts.QueueMaxBytes, FlushInterval: opts.FlushInterval,
+		Written: opts.Written,
 	}, logger)
 	if err != nil {
 		return nil, err

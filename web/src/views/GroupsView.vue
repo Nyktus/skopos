@@ -28,7 +28,7 @@ import NotRecorded from '../components/NotRecorded.vue';
 import { size } from '../lib/bytes';
 import { groupName, groupView, notRecordedRows } from '../lib/groups';
 import { takeCarried, useNotices } from '../lib/notices';
-import { useAborts, usePoll } from '../lib/poll';
+import { useAborts, useLive } from '../lib/live';
 import { status } from '../stores/status';
 
 const maxGroups = 200;
@@ -52,7 +52,7 @@ const paused = computed(() => busy.value || dragging.value || asking.value);
 
 // The pause cancels a load on its way, and its end loads again, so that a
 // change never meets an answer from before it.
-usePoll(
+useLive(
   async (s) => {
     // Groups and counts in one go, so that the counts belong to the groups.
     const [g, st] = await Promise.all([listGroups(s), getStatus(s)]);
@@ -62,6 +62,7 @@ usePoll(
     loadError.value = '';
   },
   {
+    kinds: ['groups', 'requests', 'status'],
     paused,
     onError: (err) => {
       loadError.value = err instanceof ApiError ? err.message : 'The groups could not be loaded.';

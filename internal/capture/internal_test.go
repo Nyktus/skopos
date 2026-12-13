@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -474,4 +475,45 @@ func staticOK(t *testing.T) group.Responder {
 		t.Fatal(err)
 	}
 	return r
+}
+
+// TestRecorderTellsWhatItWrote: after every batch the store took, the
+// recorder says whether requests were stored and whether counts changed;
+// a failed or empty write says nothing.
+func TestRecorderTellsWhatItWrote(t *testing.T) {
+	type call struct{ stored, counted bool }
+	var calls []call
+	keep := true
+	w := &fakeWriter{ids: func(b store.Batch) []int64 {
+		ids := make([]int64, len(b.Requests))
+		for i := range ids {
+			if keep || i > 0 {
+				ids[i] = int64(i + 1)
+			}
+		}
+		return ids
+	}}
+	usage, drops := NewUsage(1<<30), NewDrops(nil)
+	r, err := NewRecorder(t.Context(), w, usage, drops, RecorderOptions{
+		QueueSize: 10, QueueMaxBytes: 1 << 20, FlushInterval: time.Hour,
+		Written: func(stored, counted bool) { calls = append(calls, call{stored, counted}) },
+	}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	two := []entry{{size: 1}, {size: 1}}
+	r.write(t.Context(), two)
+	keep = false // the store keeps the second only; the first was beyond its limit
+	r.write(t.Context(), []entry{{size: 1}, {size: 1}})
+	keep = true
+	r.write(t.Context(), []entry{{size: 1}})
+	drops.Add(store.DropNoGroup, 0)
+	r.write(t.Context(), nil)
+	r.write(t.Context(), nil) // nothing to write
+	w.fail = errors.New("disk full")
+	r.write(t.Context(), []entry{{size: 1}})
+	want := []call{{true, false}, {true, true}, {true, false}, {false, true}}
+	if !slices.Equal(calls, want) {
+		t.Errorf("calls %+v, want %+v", calls, want)
+	}
 }

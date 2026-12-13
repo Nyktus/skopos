@@ -7,7 +7,7 @@ import { computed, ref } from 'vue';
 import { RouterLink, RouterView, useRoute } from 'vue-router';
 import { ApiError, getStatus } from './api/client';
 import CaptureStatus from './components/CaptureStatus.vue';
-import { usePoll } from './lib/poll';
+import { liveMode, useLive } from './lib/live';
 import { captureStatus, status } from './stores/status';
 
 // The header shows the storage figures on every page. The pattern page
@@ -16,15 +16,18 @@ import { captureStatus, status } from './stores/status';
 // still while it pauses.
 const route = useRoute();
 const sample = computed(() => route.meta.sample === true);
-const paused = computed(() => sample.value || route.meta.ownStatus === true);
+const active = computed(() => !sample.value);
+const paused = computed(() => route.meta.ownStatus === true);
 const statusError = ref('');
 
-usePoll(
+useLive(
   async (signal) => {
     status.value = await getStatus(signal);
     statusError.value = '';
   },
   {
+    kinds: ['requests', 'groups', 'status'],
+    active,
     paused,
     onError: (err) => {
       statusError.value = err instanceof ApiError ? err.message : 'The figures could not be loaded.';
@@ -51,6 +54,14 @@ usePoll(
         :class="{ 'shell__link--active': route.meta.area === 'groups' }"
       >Groups</RouterLink>
     </nav>
+    <p
+      v-if="!sample && liveMode !== 'connecting'"
+      class="shell__live"
+      :class="{ 'shell__live--off': liveMode === 'polling' }"
+      role="status"
+    >
+      {{ liveMode === 'live' ? 'Live' : 'No live updates · refreshing every 5 s' }}
+    </p>
     <CaptureStatus
       v-if="captureStatus"
       class="shell__status"
@@ -128,9 +139,33 @@ usePoll(
   outline-color: var(--on-turquoise);
 }
 
+.shell__live {
+  margin-left: auto;
+  padding: 0 var(--space-4);
+  font-size: var(--size-small);
+  font-weight: 700;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+/* Without a stream, the notice takes the plate, so that a stale page does
+   not pass for a live one. */
+.shell__live--off {
+  padding: var(--space-1) var(--space-3);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--on-plate);
+  background: var(--plate);
+}
+
 .shell__status {
   margin-left: auto;
   min-width: 14rem;
+}
+
+.shell__live + .shell__status {
+  margin-left: 0;
 }
 
 /* Figures that could not be refreshed stay, dimmed, beside the reason. */
@@ -162,7 +197,8 @@ usePoll(
   }
 
   .shell__status,
-  .shell__error {
+  .shell__error,
+  .shell__live {
     display: none;
   }
 }

@@ -119,7 +119,6 @@ export const detail: RequestDetail = {
   received: '2026-12-12T14:06:58.208311Z',
   peer: '198.51.100.23:51544',
   group: '/api',
-  window: { captured: 7, limit: 25 },
   method: utf8('POST'),
   target: utf8('/api/v1/login'),
   version: utf8('HTTP/1.1'),
@@ -128,6 +127,10 @@ export const detail: RequestDetail = {
   lines: login.lines,
   body: loginBody,
   malformed: false,
+  notes: [{ kind: 'differs', title: 'Bytes after the request.', text: '9 B arrived after the request. Raw shows them.' }],
+  trailing: utf8('GET / HTT'),
+  sizes: { head: login.bytes.length, body: loginBody.length, bodyExact: true, bodyStored: loginBody.length, trailing: 9 },
+  bodyView: { decoded: false, chunked: true, total: loginBody.length, download: null },
 };
 
 const malformedRaw = new Uint8Array([
@@ -144,7 +147,6 @@ export const malformed: RequestDetail = {
   received: '2026-12-12T14:04:02.660004Z',
   peer: '203.0.113.4:40122',
   group: 'not matched',
-  window: null,
   method: null,
   target: null,
   version: null,
@@ -153,6 +155,10 @@ export const malformed: RequestDetail = {
   lines: [],
   body: new Uint8Array(),
   malformed: true,
+  notes: [{ kind: 'cut', title: 'Head incomplete.', text: 'The head ended before its empty line; everything that was read is shown.' }],
+  trailing: new Uint8Array(),
+  sizes: { head: malformedRaw.length, body: 0, bodyExact: true, bodyStored: 0, trailing: 0 },
+  bodyView: { decoded: false, chunked: false, total: 0, download: null },
 };
 
 const slip = (
@@ -221,7 +227,6 @@ export function detailFor(s: RequestSlip): RequestDetail {
     received: s.received,
     peer: '203.0.113.77:52210',
     group: s.group,
-    window: null,
     method: s.method,
     target: s.target,
     version: utf8('HTTP/1.1'),
@@ -230,5 +235,9 @@ export function detailFor(s: RequestSlip): RequestDetail {
     lines,
     body: new Uint8Array(),
     malformed: false,
+    notes: [],
+    trailing: new Uint8Array(),
+    sizes: { head: raw.length, body: 0, bodyExact: true, bodyStored: 0, trailing: 0 },
+    bodyView: { decoded: false, chunked: false, total: 0, download: null },
   };
 }

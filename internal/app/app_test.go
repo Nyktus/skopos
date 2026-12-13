@@ -431,3 +431,112 @@ func TestRunAPIChangesCapture(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestRunStreamsChanges: the UI listener streams the kinds of changes, from
+// the group service and from the capture role; the capture listener has no
+// stream; a stop ends an open stream within the shutdown timeout.
+func TestRunStreamsChanges(t *testing.T) {
+	cfg := testConfig(t, config.EnvAdminPassword+"="+apiPassword)
+	addrs, stop := runApp(t, cfg)
+	ui, capture := "http://"+addrs[config.RoleUI], "http://"+addrs[config.RoleCapture]
+
+	// The capture listener answers the path of the stream like any other
+	// path that nothing records.
+	codeOf := func(url string) (int, string) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close() //nolint:errcheck // read to the end below
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	streamCode, streamBody := codeOf(capture + "/api/events")
+	otherCode, otherBody := codeOf(capture + "/nothing-here")
+	if streamCode != http.StatusNotFound || streamCode != otherCode || streamBody != otherBody {
+		t.Errorf("capture /api/events: %d %q, other path: %d %q", streamCode, streamBody, otherCode, otherBody)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ui+"/api/events", nil)
+	req.SetBasicAuth("admin", apiPassword)
+	resp, err := http.DefaultClient.Do(req) //nolint:bodyclose // closed by the deferred call below
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close() //nolint:errcheck // the stream ends with the server
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("stream: %d %q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	lines := make(chan string, 16)
+	go func() {
+		defer close(lines)
+		b := make([]byte, 4096)
+		var rest string
+		for {
+			n, err := resp.Body.Read(b)
+			rest += string(b[:n])
+			for {
+				i := strings.Index(rest, "\n")
+				if i < 0 {
+					break
+				}
+				lines <- rest[:i]
+				rest = rest[i+1:]
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	// waitData returns the data of the next event that names kind.
+	waitData := func(kind string) {
+		t.Helper()
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		for {
+			select {
+			case l, ok := <-lines:
+				if !ok {
+					t.Fatalf("stream ended while waiting for %s", kind)
+				}
+				if strings.HasPrefix(l, "data: ") && strings.Contains(l, `"`+kind+`"`) {
+					return
+				}
+			case <-timer.C:
+				t.Fatalf("no event with %s", kind)
+			}
+		}
+	}
+
+	if c := apiCall(t, http.MethodPost, ui+"/api/groups", `{"path_prefix":"/hook"}`, nil); c != http.StatusCreated {
+		t.Fatalf("create: %d", c)
+	}
+	waitData("groups")
+	if c := apiCall(t, http.MethodPost, ui+"/api/groups/start-all", "", nil); c != http.StatusOK {
+		t.Fatalf("start-all: %d", c)
+	}
+	waitData("groups")
+	if status, _ := get(t, capture+"/hook/x", "", ""); status != http.StatusOK {
+		t.Fatalf("started group answered %d", status)
+	}
+	waitData("requests")
+	// Counts alone are a change of the status.
+	if status, _ := get(t, capture+"/elsewhere", "", ""); status != http.StatusNotFound {
+		t.Fatalf("no group answered %d", status)
+	}
+	waitData("status")
+
+	start := time.Now()
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	// Without ending the stream, the shutdown would wait for its deadline.
+	if d := time.Since(start); d > cfg.ShutdownTimeout/2 {
+		t.Errorf("stop with an open stream took %v", d)
+	}
+}

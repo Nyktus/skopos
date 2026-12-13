@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
-import { apiGroup, apiStatus, fakeApi, json, text } from '../testing/api';
+import { apiDetail, apiGroup, apiStatus, apiSummary, bytesAnswer, fakeApi, json, text } from '../testing/api';
 import {
   ApiError,
   createGroup,
   deleteGroup,
   fromBase64,
+  getBody,
+  getRequest,
   getStatus,
+  listRequests,
   listGroups,
   reorderGroups,
   startAll,
@@ -176,5 +179,61 @@ describe('Base64', () => {
     expect(toBase64(new Uint8Array())).toBe('');
     const big = new Uint8Array(70000).fill(0xab);
     expect(fromBase64(toBase64(big))).toEqual(big);
+  });
+
+  it('asks for lists of requests with the filter, the bounds and the limit as numbers only', async () => {
+    const { calls } = fakeApi(() => json(200, { requests: [apiSummary({ id: 9 })], next_before: 9 }));
+    const page = await listRequests({ group: 3, after: 7, before: 20, limit: 100 });
+    await listRequests();
+    expect(calls.map((c) => c.url)).toEqual(['/api/requests?group=3&before=20&after=7&limit=100', '/api/requests']);
+    expect(page.nextBefore).toBe(9);
+    expect(page.requests[0]?.id).toBe(9);
+    for (const bad of [{ group: 0 }, { after: 1.5 }, { before: -1 }, { group: 2 ** 53 }]) {
+      expect((await failure(listRequests(bad))).kind).toBe('invalid');
+    }
+    expect(calls).toHaveLength(2);
+  });
+
+  it('reads a captured request with every value as bytes, refusing spans that run backwards', async () => {
+    const markup = '<script>alert(1)</script>';
+    fakeApi(() => json(200, apiDetail(`GET /${markup} HTTP/1.1\r\n\r\n`)));
+    const c = await getRequest(4);
+    expect(new TextDecoder().decode(c.head)).toContain(markup);
+    expect(c.parsed.method).toEqual([0, 3]);
+    const broken = apiDetail('GET / HTTP/1.1\r\n\r\n');
+    broken.parsed.target = [5, 4] as never;
+    fakeApi(() => json(200, broken));
+    expect((await failure(getRequest(4))).kind).toBe('invalid');
+    expect((await failure(getRequest(2 ** 53))).kind).toBe('invalid');
+  });
+
+  it('asks for the first part of a body with a range and reads its size from the answer', async () => {
+    const { calls } = fakeApi(() => bytesAnswer(206, new Uint8Array([1, 2, 3, 4]), { 'Content-Range': 'bytes 0-3/1000' }));
+    const part = await getBody(5, false, 4);
+    expect(calls[0]?.url).toBe('/api/requests/5/body');
+    expect(calls[0]?.headers.range).toBe('bytes=0-3');
+    expect(calls[0]?.credentials).toBe('same-origin');
+    expect([...part.bytes]).toEqual([1, 2, 3, 4]);
+    expect(part.total).toBe(1000);
+
+    const d = fakeApi(() => bytesAnswer(200, new Uint8Array([9]), { 'Content-Length': '1' }));
+    expect(await getBody(5, true, 4)).toEqual({ bytes: new Uint8Array([9]), total: 1 });
+    expect(d.calls[0]?.url).toBe('/api/requests/5/body/decoded');
+  });
+
+  it('keeps no more than the preview when a server ignores the range', async () => {
+    fakeApi(() => bytesAnswer(200, new Uint8Array(10000).fill(0x41), { 'Content-Length': '10000' }));
+    const part = await getBody(5, false, 16);
+    expect(part.bytes.length).toBe(16);
+    expect(part.total).toBe(10000);
+  });
+
+  it('refuses a part without its size, and turns an error of a download into a sentence', async () => {
+    fakeApi(() => bytesAnswer(206, new Uint8Array([1])));
+    expect((await failure(getBody(5, false, 4))).kind).toBe('invalid');
+    fakeApi(() => json(409, { error: { code: 'conflict', message: 'the body is not chunked' } }));
+    const e = await failure(getBody(5, true, 4));
+    expect(e.message).toBe('The body is not chunked.');
+    expect(e.status).toBe(409);
   });
 });

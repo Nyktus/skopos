@@ -258,6 +258,10 @@ type RequestFilter struct {
 	// BeforeID continues a list after its last entry; 0 starts with the
 	// newest request.
 	BeforeID int64
+	// AfterID restricts the list to requests newer than this one, so that
+	// a client learns what arrived since the top of its list; 0 means no
+	// lower bound. It combines with BeforeID.
+	AfterID int64
 	// Limit is the maximum number of entries, at most MaxListRequests.
 	Limit int
 }

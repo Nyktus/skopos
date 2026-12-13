@@ -13,7 +13,7 @@ import NoticeList from '../components/NoticeList.vue';
 import { size, utf8 } from '../lib/bytes';
 import { groupName } from '../lib/groups';
 import { carry, useNotices } from '../lib/notices';
-import { useAborts } from '../lib/poll';
+import { useAborts } from '../lib/live';
 import {
   bodyHint,
   bodyText,

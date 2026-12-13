@@ -53,6 +53,7 @@ type Recorder struct {
 	stop     chan struct{}
 	done     chan struct{}
 	interval time.Duration
+	written  func(stored, counted bool)
 }
 
 type entry struct {
@@ -66,6 +67,10 @@ type RecorderOptions struct {
 	QueueMaxBytes int64
 	// FlushInterval is for tests; 0 means 100ms.
 	FlushInterval time.Duration
+	// Written, if set, runs after every batch the store took: stored
+	// tells whether requests were stored, counted whether counts of
+	// requests that were not recorded changed. It must not block.
+	Written func(stored, counted bool)
 }
 
 // NewRecorder sums what the store holds and returns a recorder that is
@@ -81,7 +86,7 @@ func NewRecorder(ctx context.Context, st Writer, usage *Usage, drops *Drops, opt
 	r := &Recorder{
 		st: st, usage: usage, drops: drops, logger: logger,
 		queue: make(chan entry, opts.QueueSize), maxBytes: opts.QueueMaxBytes,
-		stop: make(chan struct{}), done: make(chan struct{}), interval: interval,
+		stop: make(chan struct{}), done: make(chan struct{}), interval: interval, written: opts.Written,
 	}
 	if err := r.Resync(ctx); err != nil {
 		return nil, err
@@ -208,16 +213,23 @@ func (r *Recorder) write(ctx context.Context, batch []entry) []entry {
 	ids, err := r.st.WriteBatch(wctx, store.Batch{Requests: reqs, Drops: drops})
 	cancel()
 	var written int64
+	stored := 0
 	if err == nil {
 		for i, id := range ids {
-			if id != 0 {
+			if id != 0 && i < len(batch) {
 				written += batch[i].size
+				stored++
 			}
 		}
 	}
 	r.usage.Commit(written, reserved)
 	r.writeMu.Unlock()
 	r.queued.Add(-reserved)
+	if err == nil && r.written != nil {
+		// A request the store did not keep was counted as beyond its
+		// limit, so any request in the batch changes the counts.
+		r.written(stored > 0, len(drops) > 0 || stored < len(batch))
+	}
 
 	if err != nil {
 		// The counts go into the next batch; the requests are lost and

@@ -33,7 +33,20 @@ Package `internal/api` serves the JSON API under `/api/` on the UI listener. The
 | PUT | `/api/groups/order` | New order, `{"ids":[…]}` naming every group once |
 | POST | `/api/groups/{id}/start`, `/stop` | Start or stop one group |
 | POST | `/api/groups/start-all`, `/stop-all` | Start or stop every group |
-| GET | `/api/requests?group=&before=&limit=` | Captured requests, newest first; `next_before` continues the list |
+| GET | `/api/requests?group=&before=&after=&limit=` | Captured requests, newest first; `after` lists only newer ones, `next_before` continues the list |
 | GET | `/api/requests/{id}` | One request: summary, head, trailing bytes, structure, anomalies |
 | GET | `/api/requests/{id}/body`, `/body/decoded` | The body as stored, or decoded |
 | GET | `/api/status` | Stored bytes, bytes on their way to the store, the limit, and the counts of requests that were not recorded |
+| GET | `/api/events` | A stream of Server-Sent Events that says which kinds of data changed |
+
+## Live updates
+
+`GET /api/events` keeps the response open and sends an event named `change` whenever data changed, with the kinds as a JSON array: `requests` (new requests are stored), `groups` (a group changed; this covers the requests a deleted group took with it) and `status` (stored bytes or counts of requests that were not recorded). An event carries no data of its own and never a byte of a captured request: the client reads the data through the endpoints above. The stream reads nothing from the store, so it never holds a read transaction open.
+
+- In one process, the capture role reports every batch it wrote and the group service every change. Separate processes will report through the database; the stream stays the same.
+- A stream sends at most one event per second. The first change after a quiet second goes out at once; later ones are merged into the next event, so that a stream that cannot keep up costs no memory and a busy capture listener does not flood the UI with reads.
+- Events have no ID, and `Last-Event-ID` is ignored. A client loads everything again whenever it connects, because it cannot know what changed in between. The stream starts with `retry: 5000` for the reconnection delay of the browser.
+- A comment line every 25 seconds keeps proxies from closing a quiet stream. Every write has a deadline of 10 seconds, so a client that stops reading loses its stream. The read deadline of the server does not end a stream, because `net/http` clears it once the request is read.
+- At most 32 streams are open at a time. Beyond that, the answer is `503` with `Retry-After: 60` and the error code `too_many_streams`. A browser keeps at most six connections to a host over HTTP/1.1, and every open stream takes one, so the UI holds a stream only while its tab is visible.
+- When the server shuts down, it ends every stream at once, so that the shutdown does not wait for them.
+- The stream answers `GET` only and changes nothing, so the cross-origin check has nothing to protect; it runs behind the same checks as every other route.

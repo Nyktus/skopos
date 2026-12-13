@@ -48,6 +48,8 @@ type Options struct {
 	Usage        func(context.Context) (stored int64, pending *int64, err error)
 	StorageLimit int64
 	Logger       *slog.Logger
+	// Events serves the stream of changes at /api/events; nil answers 404.
+	Events http.Handler
 }
 
 type api struct {
@@ -80,6 +82,9 @@ func Handler(opts Options) http.Handler {
 	mux.HandleFunc("GET /api/requests/{id}/body", a.getBody)
 	mux.HandleFunc("GET /api/requests/{id}/body/decoded", a.getDecodedBody)
 	mux.HandleFunc("GET /api/status", a.status)
+	if opts.Events != nil {
+		mux.Handle("GET /api/events", opts.Events)
+	}
 	// Every other path and method, so that a client always gets JSON.
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such endpoint")
