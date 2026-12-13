@@ -363,6 +363,11 @@ describe('ProofGalley with matches', () => {
     expect(w.findAll('mark.byte-match').map((m) => m.text())).toEqual(['q=', 'uni']);
     expect(w.findAll('.galley__hit--leader')).toHaveLength(1);
     expect(w.find('.galley__hit--leader').text()).toBe('uni');
+    // The frame lies inside the underline of the note, never around it: the
+    // note is positioned for its leader, and a browser paints it over a
+    // frame around it.
+    expect(w.find('.galley__hit--leader mark.byte-match').text()).toBe('uni');
+    expect(w.find('mark.byte-match .galley__hit').exists()).toBe(false);
   });
 });
 
@@ -465,6 +470,7 @@ describe('RequestDetailView', () => {
       }),
     });
     expect(w.find('.detail__exports a').attributes('href')).toBe('/api/requests/2/body/decoded');
+    expect(w.find('.detail__exports dd').text()).toBe('The body is not in the command. Download the body for it.');
     expect(w.findAll('.detail__actions a')).toHaveLength(0);
   });
 

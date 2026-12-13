@@ -121,20 +121,22 @@ function copyLine(i: number) {
           class="galley__bytes"
           :class="{ 'galley__bytes--alarm': line.wholeLine }"
         >
+          <!-- The frame of a search match lies inside the underline of a
+               note: the note is positioned for its leader, so a browser
+               paints it over anything around it, the frame included. -->
           <component
-            :is="piece.match ? 'mark' : 'span'"
+            :is="piece.hit ? 'span' : piece.match ? 'mark' : 'span'"
             v-for="(piece, p) in line.pieces"
             :key="p"
-            :class="{ 'byte-match': piece.match }"
+            :class="piece.hit ? ['galley__hit', `galley__hit--${piece.hit}`, { 'galley__hit--leader': piece.leader }] : { 'byte-match': piece.match }"
           >
-            <span
-              v-if="piece.hit"
-              class="galley__hit"
-              :class="[`galley__hit--${piece.hit}`, { 'galley__hit--leader': piece.leader }]"
+            <mark
+              v-if="piece.hit && piece.match"
+              class="byte-match"
             ><ByteText
               :bytes="piece.bytes"
               :max-chars="maxChars ?? 400"
-            /></span>
+            /></mark>
             <ByteText
               v-else
               :bytes="piece.bytes"

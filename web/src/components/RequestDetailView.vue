@@ -306,7 +306,7 @@ function onTabKey(event: KeyboardEvent, i: number) {
           <dt>{{ line.form }}</dt>
           <dd>
             {{ line.text }}<template v-if="line.file">
-              <a :href="line.file">Download the body for it</a>.
+              {{ ' ' }}<a :href="line.file">Download the body for it</a>.
             </template>
           </dd>
         </div>
