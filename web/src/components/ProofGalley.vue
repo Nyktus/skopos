@@ -14,7 +14,8 @@ import ProofMark from './ProofMark.vue';
 // it written in the margin beside it. A note about a part of a line marks
 // exactly that part, and a leader runs from it to the note. Clicking or
 // focusing a line pins it; the other views mark its bytes. The arrow keys
-// move between lines.
+// move between lines, and C copies the focused line, so that copying a line
+// needs no pointer.
 const props = defineProps<{
   raw: Uint8Array;
   lines: GalleyLine[];
@@ -78,6 +79,11 @@ function pin(i: number) {
 }
 
 function onKey(event: KeyboardEvent, i: number) {
+  if (event.key.toLowerCase() === 'c' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+    event.preventDefault();
+    copyLine(i);
+    return;
+  }
   const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: props.lines.length - 1 }[event.key];
   if (to === undefined || to < 0 || to >= props.lines.length) return;
   event.preventDefault();
@@ -103,6 +109,7 @@ function copyLine(i: number) {
       class="galley__row"
       :class="{ 'galley__row--pinned': pinned === i }"
       role="listitem"
+      aria-keyshortcuts="C"
       :aria-current="pinned === i ? 'true' : undefined"
       :tabindex="active === i ? 0 : -1"
       @keydown="onKey($event, i)"
@@ -113,6 +120,7 @@ function copyLine(i: number) {
         class="galley__number"
         aria-hidden="true"
       >{{ i + 1 }}</span>
+      <span class="visually-hidden">Line {{ i + 1 }}:</span>
       <span class="galley__text">
         <span
           class="galley__bytes"

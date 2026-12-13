@@ -12,6 +12,7 @@ import RequestSlips from '../components/RequestSlips.vue';
 import { groupName, groupView } from '../lib/groups';
 import { useAborts, useLive, type LiveKind } from '../lib/live';
 import { pageSize, slipOf } from '../lib/requests';
+import { clock } from '../lib/time';
 import { status } from '../stores/status';
 
 // The captured requests: the band of groups, each a filter, with the count
@@ -35,6 +36,9 @@ const waiting = ref<RequestSummary[]>([]);
 const waitingMore = ref(false);
 const fresh = ref<string[]>([]);
 const loadingOlder = ref(false);
+// What a screen reader hears: a step with the keys and new arrivals. It
+// names the request by its ID, time and group, never by captured bytes.
+const announcement = ref('');
 // Every change of the filter starts a new generation; an answer of an older
 // one is dropped.
 let generation = 0;
@@ -160,6 +164,13 @@ function showWaiting() {
   waiting.value = [];
 }
 
+watch(
+  () => waiting.value.length,
+  (n, before) => {
+    if (n > before) announcement.value = `${n}${waitingMore.value ? '+' : ''} new ${n === 1 && !waitingMore.value ? 'request' : 'requests'} waiting above the list.`;
+  },
+);
+
 async function loadOlder(selectNext = false) {
   if (loadingOlder.value || nextBefore.value === null) return;
   loadingOlder.value = true;
@@ -184,6 +195,10 @@ async function loadOlder(selectNext = false) {
 // does not take fifty steps back to leave.
 function select(id: string, how: 'click' | 'key') {
   const to = { name: 'request', params: { id }, query: route.query };
+  if (how === 'key') {
+    const r = summaries.value.find((x) => String(x.id) === id);
+    if (r) announcement.value = `Request ${id}, ${clock(r.receivedAt)} UTC, ${nameOf(r.groupId)}.`;
+  }
   void (how === 'click' ? router.push(to) : router.replace(to));
 }
 
@@ -194,11 +209,18 @@ function filterBy(id: number | null) {
   void router.push({ path: route.path, query });
 }
 
+// An empty list says why it may stay empty and where to change that: no
+// group, or none running, records nothing.
 const emptyText = computed(() => {
   if (!listed.value) return 'Loading requests…';
-  return filter.value === null
-    ? 'No requests captured yet. Requests appear here as they arrive.'
-    : `No requests captured in ${filterName.value} yet. They appear here as they arrive.`;
+  if (filter.value !== null) {
+    const g = groups.value.find((x) => x.id === filter.value);
+    if (g && !g.running) return `No requests captured in ${filterName.value}. The group is stopped; start it on the Groups page to record.`;
+    return `No requests captured in ${filterName.value} yet. They appear here as they arrive.`;
+  }
+  if (groups.value.length === 0) return 'No requests captured yet. Nothing is recorded without a group; create one on the Groups page.';
+  if (!groups.value.some((g) => g.running)) return 'No requests captured yet. No group is running, so nothing is recorded; start one on the Groups page.';
+  return 'No requests captured yet. Requests appear here as they arrive.';
 });
 </script>
 
@@ -217,11 +239,35 @@ const emptyText = computed(() => {
       @select="filterBy"
     />
     <p
+      v-if="filter !== null"
+      class="desk__filterbar"
+    >
+      Showing {{ filterName }} only.
+      <button
+        type="button"
+        class="desk__clear"
+        @click="filterBy(null)"
+      >
+        Show every group
+      </button>
+    </p>
+    <div
       v-if="bandError || listError"
       class="desk__error"
       role="alert"
     >
-      {{ listError || bandError }}
+      <p v-if="listError">
+        {{ listError }}
+      </p>
+      <p v-if="bandError && bandError !== listError">
+        {{ bandError }}
+      </p>
+    </div>
+    <p
+      class="visually-hidden"
+      role="status"
+    >
+      {{ announcement }}
     </p>
     <div class="desk__work">
       <RequestSlips
@@ -235,7 +281,7 @@ const emptyText = computed(() => {
         :empty-text="emptyText"
         @select="select"
         @show-waiting="showWaiting"
-        @older="loadOlder(true)"
+        @older="(how) => loadOlder(how === 'key')"
       />
       <RequestPane
         v-if="props.id"
@@ -246,12 +292,11 @@ const emptyText = computed(() => {
         v-else
         class="desk__hint"
       >
-        <p>Select a request, or press <kbd>J</kbd> for the newest.</p>
-        <p
-          v-if="filter !== null"
-          class="desk__filter"
-        >
-          Showing {{ filterName }} only. Select its tile again to show every group.
+        <p v-if="slips.length > 0">
+          Select a request, or press <kbd>J</kbd> for the newest.
+        </p>
+        <p v-else-if="listed">
+          The request you select appears here.
         </p>
       </section>
     </div>
@@ -295,9 +340,25 @@ const emptyText = computed(() => {
   color: var(--ink-2);
 }
 
-.desk__filter {
-  max-width: 65ch;
+.desk__filterbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-5);
+  border-bottom: 1px solid var(--rule);
   font-size: var(--size-small);
+  color: var(--ink-2);
+}
+
+.desk__clear {
+  padding: var(--space-1) 0;
+  border: 0;
+  font-size: var(--size-small);
+  font-weight: 700;
+  color: var(--turquoise-ink);
+  background: none;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 
 kbd {

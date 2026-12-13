@@ -19,6 +19,7 @@ const sample = computed(() => route.meta.sample === true);
 const active = computed(() => !sample.value);
 const paused = computed(() => route.meta.ownStatus === true);
 const statusError = ref('');
+const liveText = computed(() => ({ connecting: 'Connecting…', live: 'Live', polling: 'Not live · polling every 5 s' })[liveMode.value]);
 
 useLive(
   async (signal) => {
@@ -55,12 +56,12 @@ useLive(
       >Groups</RouterLink>
     </nav>
     <p
-      v-if="!sample && liveMode !== 'connecting'"
+      v-if="!sample"
       class="shell__live"
-      :class="{ 'shell__live--off': liveMode === 'polling' }"
+      :class="`shell__live--${liveMode}`"
       role="status"
     >
-      {{ liveMode === 'live' ? 'Live' : 'No live updates · refreshing every 5 s' }}
+      {{ liveText }}
     </p>
     <CaptureStatus
       v-if="captureStatus"
@@ -149,14 +150,18 @@ useLive(
   white-space: nowrap;
 }
 
-/* Without a stream, the notice takes the plate, so that a stale page does
-   not pass for a live one. */
-.shell__live--off {
+/* Without a stream, the notice is boxed in the colour of the header text,
+   so that a page that only polls does not pass for a live one. The plate
+   stays reserved for the active item. */
+.shell__live--polling {
   padding: var(--space-1) var(--space-3);
+  border: 1.5px solid currentColor;
   letter-spacing: 0;
   text-transform: none;
-  color: var(--on-plate);
-  background: var(--plate);
+}
+
+.shell__live--connecting {
+  opacity: 0.7;
 }
 
 .shell__status {

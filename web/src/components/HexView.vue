@@ -16,6 +16,9 @@ const props = defineProps<{
   maxBytes?: number;
   // What the marked range is, in words.
   label?: string;
+  // The size of everything the bytes are the start of, when the view holds
+  // only a part of it.
+  total?: number;
 }>();
 
 const limit = computed(() => Math.min(props.bytes.length, props.maxBytes ?? 8192));
@@ -100,10 +103,10 @@ function marked(at: number) {
       </tbody>
     </table>
     <p
-      v-if="limit < bytes.length"
+      v-if="limit < (total ?? bytes.length)"
       class="hex__more"
     >
-      Showing the first {{ size(limit) }} of {{ size(bytes.length) }}. Download the body for the rest.
+      Showing the first {{ size(limit) }} of {{ size(total ?? bytes.length) }}. Raw has the whole head; download the body for the rest of it.
     </p>
   </div>
 </template>

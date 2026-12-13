@@ -4,6 +4,7 @@ SPDX-License-Identifier: Apache-2.0
 -->
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue';
+import { RouterLink, useRoute } from 'vue-router';
 import { ApiError, getBody, getRequest, isAborted, type BodyPart, type CapturedRequest } from '../api/client';
 import { useAborts } from '../lib/live';
 import { detailOf, previewBytes } from '../lib/requests';
@@ -27,6 +28,10 @@ const error = ref('');
 const bodyLoading = ref(false);
 const bodyError = ref('');
 const viewSignal = useAborts();
+const route = useRoute();
+// A request that is gone stays gone; trying again only makes sense for
+// other errors.
+const gone = ref(false);
 let current: AbortController | null = null;
 let bodyCtrl: AbortController | null = null;
 
@@ -43,6 +48,7 @@ async function load() {
   const signal = AbortSignal.any([ctrl.signal, viewSignal]);
   loading.value = true;
   error.value = '';
+  gone.value = false;
   bodyError.value = '';
   decoded.value = false;
   decodedPart.value = null;
@@ -64,6 +70,7 @@ async function load() {
     if (isAborted(err) || current !== ctrl) return;
     captured.value = null;
     error.value = errorText(err);
+    gone.value = err instanceof ApiError && err.status === 404;
   } finally {
     if (current === ctrl) loading.value = false;
   }
@@ -115,7 +122,15 @@ const detail = computed(() => {
     >
       {{ error }}
     </p>
+    <RouterLink
+      v-if="gone"
+      class="button pane__back"
+      :to="{ name: 'requests', query: route.query }"
+    >
+      Back to the list
+    </RouterLink>
     <button
+      v-else
       type="button"
       class="button"
       @click="load"
@@ -162,6 +177,11 @@ const detail = computed(() => {
   max-width: 65ch;
   font-weight: 600;
   color: var(--proof);
+}
+
+.pane__back {
+  color: var(--ink);
+  text-decoration: none;
 }
 
 .pane__wait {

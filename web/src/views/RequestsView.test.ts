@@ -215,7 +215,71 @@ describe('RequestsView', () => {
     expect(router.currentRoute.value.fullPath).toBe('/?group=1');
     expect(calls.at(-1)?.url).toBe('/api/requests?group=1&limit=100');
     expect(slipTexts(w)).toEqual(['/hooks/2', '/hooks/1']);
-    expect(w.find('.desk__filter').text()).toContain('/hooks');
+    expect(w.find('.desk__filterbar').text()).toContain('Showing /hooks only.');
+    await w.find('.desk__clear').trigger('click');
+    await flushPromises();
+    expect(router.currentRoute.value.fullPath).toBe('/');
+    expect(w.find('.desk__filterbar').exists()).toBe(false);
+  });
+
+  it('keeps the filter in sight while a request is open', async () => {
+    server({ requests: summaries(1), details: { 1: apiDetail('GET /hooks/1 HTTP/1.1\r\n\r\n') } });
+    const w = await open('/requests/1?group=1');
+    expect(w.find('.desk__filterbar').text()).toContain('Showing /hooks only.');
+  });
+
+  it('says why an empty list may stay empty', async () => {
+    server({
+      requests: [],
+      special: (c) => (c.url === '/api/groups' ? json(200, { groups: [apiGroup({ id: 1, running: false, window: null })] }) : undefined),
+    });
+    const w = await open('/');
+    expect(w.find('.slips__empty').text()).toBe('No requests captured yet. No group is running, so nothing is recorded; start one on the Groups page.');
+    expect(w.find('.desk__hint').text()).not.toContain('press');
+    await router.push('/?group=1');
+    await flushPromises();
+    expect(w.find('.slips__empty').text()).toContain('The group is stopped');
+  });
+
+  it('marks where the day changes, in UTC', async () => {
+    server({
+      requests: [
+        apiSummary({ id: 1, received_at: '2026-12-11T23:59:59.000000Z' }),
+        apiSummary({ id: 2, received_at: '2026-12-12T00:00:01.000000Z' }),
+        apiSummary({ id: 3, received_at: '2026-12-12T10:00:00.000000Z' }),
+      ],
+    });
+    const w = await open('/');
+    expect(w.findAll('.slips__day').map((d) => d.text())).toEqual(['2026-12-12 UTC', '2026-12-11 UTC']);
+  });
+
+  it('moves the focus to the newest arrival when they are taken in, and announces arrivals and steps without captured bytes', async () => {
+    const events = fakeEvents();
+    const state = { requests: [apiSummary({ id: 1, target: b64(enc.encode(`/${markup}`)) })], details: { 1: apiDetail('GET / HTTP/1.1\r\n\r\n'), 2: apiDetail('GET / HTTP/1.1\r\n\r\n') } };
+    server(state);
+    const w = await open('/');
+    state.requests.push(apiSummary({ id: 2, target: b64(enc.encode(`/${markup}`)) }));
+    events.current().send('["requests"]');
+    await flushPromises();
+    const status = () => w.findAll('[role="status"]').map((s) => s.text()).join(' ');
+    expect(status()).toContain('1 new request waiting above the list.');
+    await w.find('.slips__waiting').trigger('click');
+    await flushPromises();
+    expect(document.activeElement?.getAttribute('href')).toBe('/requests/2');
+    key('J');
+    await flushPromises();
+    expect(router.currentRoute.value.fullPath).toBe('/requests/2');
+    expect(status()).toContain('Request 2, 14:06:58.208 UTC, /hooks.');
+    expect(status()).not.toContain(markup);
+  });
+
+  it('loads older requests from the button without changing the request that is open', async () => {
+    server({ requests: summaries(150), details: { 120: apiDetail('GET / HTTP/1.1\r\n\r\n') } });
+    const w = await open('/requests/120');
+    await w.find('.slips__end .button').trigger('click');
+    await flushPromises();
+    expect(w.findAll('.slip')).toHaveLength(150);
+    expect(router.currentRoute.value.fullPath).toBe('/requests/120');
   });
 
   it.each(['1 OR 1=1', '0x10', '1e3', ' 5', '05', '9007199254740993'])('ignores the filter %j in the address, which is not an ID', async (g) => {
@@ -289,6 +353,8 @@ describe('RequestsView detail', () => {
     expect(body?.headers.range).toBe('bytes=0-65535');
     await w.findAll('[role="tab"]')[3]?.trigger('click');
     expect(w.find('.detail__more').text()).toBe('Showing the first 64.0 KiB of 195 KiB. Download the body for the rest.');
+    // The notice stands above the body, not after 64 KiB of it.
+    expect(w.find('.detail__more + .detail__body').exists()).toBe(true);
     expect(w.find('a[href="/api/requests/1/body"]').text()).toContain('Download body');
     expect(w.find('.detail__actions').text()).toContain('Copy first 64.0 KiB');
   });
@@ -299,12 +365,12 @@ describe('RequestsView detail', () => {
       requests: summaries(1),
       details: {
         1: apiDetail(head, {
-          request: { body_size: 15, body_stored: 15 },
+          request: { body_size: 13, body_stored: 13 },
           body: { framing: 'chunked', chunks: [], decoded_size: 3, decode: 'complete', trailer_fields: [] },
         }),
       },
       special: (c) => {
-        if (c.url === '/api/requests/1/body') return bytesAnswer(206, enc.encode('3\r\n<b>\r\n0\r\n\r\n'), { 'Content-Range': 'bytes 0-14/15' });
+        if (c.url === '/api/requests/1/body') return bytesAnswer(206, enc.encode('3\r\n<b>\r\n0\r\n\r\n'), { 'Content-Range': 'bytes 0-12/13' });
         if (c.url === '/api/requests/1/body/decoded') return bytesAnswer(206, enc.encode('<b>'), { 'Content-Range': 'bytes 0-2/3' });
         return undefined;
       },
@@ -323,13 +389,66 @@ describe('RequestsView detail', () => {
     expect(w.find('a[href="/api/requests/1/body/decoded"]').exists()).toBe(true);
   });
 
-  it('says when a request no longer exists and offers to try again', async () => {
-    const { calls } = server({ requests: summaries(1) });
-    const w = await open('/requests/1');
+  it('says when a request no longer exists and leads back to the list', async () => {
+    server({ requests: summaries(1) });
+    const w = await open('/requests/1?group=1');
     expect(w.find('.pane__error').text()).toBe('This request no longer exists. Its group may have been deleted.');
+    expect(w.find('.pane__state').text()).not.toContain('Try again');
+    await w.find('.pane__back').trigger('click');
+    await flushPromises();
+    expect(router.currentRoute.value.fullPath).toBe('/?group=1');
+  });
+
+  it('offers to try again when loading failed for another reason', async () => {
+    let fail = true;
+    const { calls } = server({
+      requests: summaries(1),
+      details: { 1: apiDetail('GET / HTTP/1.1\r\n\r\n') },
+      special: (c) => (c.url === '/api/requests/1' && fail ? json(500, { error: { code: 'internal', message: 'internal error' } }) : undefined),
+    });
+    const w = await open('/requests/1');
+    expect(w.find('.pane__error').text()).toContain('Its log says why.');
+    fail = false;
     await w.find('.pane__state .button').trigger('click');
     await flushPromises();
     expect(calls.filter((c) => c.url === '/api/requests/1')).toHaveLength(2);
+    expect(w.find('.detail').exists()).toBe(true);
+  });
+
+  it('copies the body as the view shows it, decoded or as received, and says which', async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    server({
+      requests: summaries(1),
+      details: { 1: apiDetail('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n', { request: { body_size: 13, body_stored: 13 }, body: { framing: 'chunked', chunks: [], decoded_size: 3, decode: 'complete', trailer_fields: [] } }) },
+      special: (c) => {
+        if (c.url === '/api/requests/1/body') return bytesAnswer(206, enc.encode('3\r\nabc\r\n0\r\n\r\n'), { 'Content-Range': 'bytes 0-12/13' });
+        if (c.url === '/api/requests/1/body/decoded') return bytesAnswer(206, enc.encode('abc'), { 'Content-Range': 'bytes 0-2/3' });
+        return undefined;
+      },
+    });
+    const w = await open('/requests/1');
+    const bodyButton = () => w.findAll('.detail__actions .button')[1];
+    expect(bodyButton()?.text()).toBe('Copy body as received');
+    await w.findAll('[role="tab"]')[3]?.trigger('click');
+    await w.findAll('.detail__mode')[1]?.trigger('click');
+    await flushPromises();
+    expect(bodyButton()?.text()).toBe('Copy decoded body');
+    await bodyButton()?.trigger('click');
+    await flushPromises();
+    expect(writeText.mock.calls.at(-1)?.at(0)).toBe('abc');
+    expect(w.find('.detail__copied').text()).toBe('Copied the decoded body, 3 B.');
+  });
+
+  it('copies the focused line of the galley with C', async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    server({ requests: summaries(1), details: { 1: apiDetail('GET / HTTP/1.1\r\nHost: a\r\n\r\n') } });
+    const w = await open('/requests/1');
+    await w.findAll('.galley__row')[1]?.trigger('keydown', { key: 'c' });
+    await flushPromises();
+    expect(writeText.mock.calls.at(-1)?.at(0)).toBe('Host: a');
+    expect(w.find('.detail__copied').text()).toContain('line 2');
   });
 
   it('shows what was readable of a malformed request, and not read for the rest', async () => {

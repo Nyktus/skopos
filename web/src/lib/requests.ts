@@ -26,7 +26,7 @@ const anomalyWords: Record<string, { kind: MarkKind; title: string; text: (a: An
   },
   bare_lf: { kind: 'conflict', title: 'Bare line feed.', text: () => 'The line ends with LF alone, not CR LF.' },
   obs_fold: { kind: 'differs', title: 'Folded field.', text: () => 'The value goes on in an indented line (obsolete line folding); servers join or refuse it.' },
-  field_without_colon: { kind: 'differs', title: 'No colon.', text: () => 'The line has no colon, so it is no valid field.' },
+  field_without_colon: { kind: 'differs', title: 'No colon.', text: () => 'The line has no colon, so it is not a valid field.' },
   space_before_colon: { kind: 'differs', title: 'White space before the colon.', text: () => 'Servers disagree whether it belongs to the name; many refuse the request.' },
   fields_dropped: { kind: 'cut', title: 'Fields not read.', text: (a) => `${a.count} ${a.count === 1 ? 'field' : 'fields'} beyond the limit of the parser; Raw shows every byte.` },
   duplicate_host: { kind: 'duplicate', title: 'Host sent twice.', text: () => 'Servers and proxies may each take a different one.' },
@@ -47,12 +47,12 @@ const anomalyWords: Record<string, { kind: MarkKind; title: string; text: (a: An
 
 // What the codes of a recorded request mean that Skopos could not read whole.
 const parseErrorWords: Record<string, string> = {
-  head_unparsed: 'The server accepted a head whose end the parser of Skopos did not find.',
-  parser_panic: 'The parser of Skopos failed on this request; it was matched by what the server read.',
+  head_unparsed: 'The HTTP server accepted a head whose end the parser of Skopos did not find.',
+  parser_panic: 'The parser of Skopos failed on this request; it was assigned to a group by what the HTTP server read.',
   chunked_malformed: 'The body broke the chunked framing; every byte after the head counts as body.',
-  body_rejected: 'The server refused the framing of the body, which Skopos accepted.',
+  body_rejected: 'The HTTP server refused the framing of the body, which Skopos accepted.',
   body_incomplete: 'The connection ended or timed out before the body was complete.',
-  framing_mismatch: 'The server and Skopos disagree about where the body ends.',
+  framing_mismatch: 'The HTTP server and Skopos disagree about where the body ends.',
 };
 
 function wordsOf(code: string) {

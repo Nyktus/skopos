@@ -64,13 +64,14 @@ describe('App', () => {
     fakeApi(() => json(200, apiStatus()));
     const w = await mountAt('/nowhere');
     await flushPromises();
-    expect(w.find('.shell__live').exists()).toBe(false);
+    expect(w.find('.shell__live').text()).toBe('Connecting…');
     events.current().open();
     await flushPromises();
     expect(w.find('.shell__live').text()).toBe('Live');
     events.current().refuse();
     await flushPromises();
-    expect(w.find('.shell__live').text()).toBe('No live updates · refreshing every 5 s');
+    expect(w.find('.shell__live').text()).toBe('Not live · polling every 5 s');
+    expect(w.find('.shell__live').attributes('role')).toBe('status');
   });
 
   it('opens no stream on the pattern page', async () => {

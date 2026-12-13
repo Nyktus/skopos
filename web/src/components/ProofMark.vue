@@ -18,7 +18,7 @@ const names: Record<MarkKind, string> = {
   duplicate: 'Duplicate',
   invisible: 'Invisible characters',
   untrusted: 'Not trusted',
-  cut: 'Cut for display',
+  cut: 'Cut short',
 };
 
 const name = computed(() => names[props.kind]);

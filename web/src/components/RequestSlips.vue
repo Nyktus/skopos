@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: The Skopos Authors
 SPDX-License-Identifier: Apache-2.0
 -->
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, watch } from 'vue';
 import { size } from '../lib/bytes';
 import { clock } from '../lib/time';
 import type { RequestSlip } from '../model';
@@ -29,7 +29,35 @@ const props = defineProps<{
   emptyText?: string;
 }>();
 
-const emit = defineEmits<{ select: [id: string, how: 'click' | 'key']; showWaiting: []; older: [] }>();
+const emit = defineEmits<{ select: [id: string, how: 'click' | 'key']; showWaiting: []; older: [how: 'click' | 'key'] }>();
+
+// The day of each slip, in UTC like its time, and whether it starts a new
+// day in the list: an analyst who returns after weeks must not take
+// yesterday's 14:06 for today's.
+const days = computed(() =>
+  props.requests.map((r, i) => {
+    const day = r.received.slice(0, 10);
+    const prev = i > 0 ? props.requests[i - 1]?.received.slice(0, 10) : null;
+    return day !== prev ? day : null;
+  }),
+);
+
+// After the waiting requests are taken into the list, the button is gone;
+// the focus goes to the newest of them instead of falling to the page.
+let focusFresh = false;
+function takeWaiting() {
+  focusFresh = true;
+  emit('showWaiting');
+}
+watch(
+  () => props.fresh,
+  async (ids) => {
+    if (!focusFresh || !ids?.length) return;
+    focusFresh = false;
+    await nextTick();
+    links.get(ids[0] ?? '')?.focus();
+  },
+);
 
 const links = new Map<string, HTMLElement>();
 
@@ -42,7 +70,7 @@ function step(delta: number) {
   if (props.requests.length === 0) return;
   const at = props.requests.findIndex((r) => r.id === props.selected);
   if (delta > 0 && at === props.requests.length - 1) {
-    if (props.older && !props.loadingOlder) emit('older');
+    if (props.older && !props.loadingOlder) emit('older', 'key');
     return;
   }
   const next = at < 0 ? 0 : Math.min(props.requests.length - 1, Math.max(0, at + delta));
@@ -64,8 +92,9 @@ function onKey(event: KeyboardEvent) {
   if (event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
   const t = event.target;
   if (t instanceof HTMLElement && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
-  if (event.key === 'j') step(1);
-  else if (event.key === 'k') step(-1);
+  const key = event.key.toLowerCase();
+  if (key === 'j') step(1);
+  else if (key === 'k') step(-1);
 }
 
 onMounted(() => window.addEventListener('keydown', onKey));
@@ -81,7 +110,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
       v-if="waiting > 0"
       type="button"
       class="slips__waiting"
-      @click="emit('showWaiting')"
+      @click="takeWaiting"
     >
       {{ waiting }}{{ waitingMore ? '+' : '' }} new {{ waiting === 1 && !waitingMore ? 'request' : 'requests' }}
     </button>
@@ -93,9 +122,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
     </p>
     <ol v-else>
       <li
-        v-for="r in requests"
+        v-for="(r, at) in requests"
         :key="r.id"
       >
+        <p
+          v-if="days[at]"
+          class="slips__day"
+        >
+          {{ days[at] }} UTC
+        </p>
         <a
           :ref="(el) => setLink(el, r.id)"
           class="slip"
@@ -150,7 +185,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         type="button"
         class="button"
         :aria-disabled="loadingOlder ? 'true' : undefined"
-        @click="!loadingOlder && emit('older')"
+        @click="!loadingOlder && emit('older', 'click')"
       >
         {{ loadingOlder ? 'Loading older requests…' : 'Load older requests' }}
       </button>
@@ -198,6 +233,17 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .slips__empty {
   padding: var(--space-5);
   color: var(--ink-2);
+}
+
+.slips__day {
+  padding: var(--space-2) var(--space-5) var(--space-1);
+  border-bottom: 1px solid var(--rule);
+  font-size: var(--size-small);
+  font-weight: 600;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--ink-2);
+  background: var(--stock);
 }
 
 .slips__end {

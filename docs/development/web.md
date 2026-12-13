@@ -48,9 +48,10 @@ The header loads `/api/status` on every page but the requests and groups pages, 
 ## Requests
 
 - The list of requests and the picked request share one page, `/` and `/requests/:id`; the filter of a group is the query `?group=`. A click on a request goes into the history, so that the back button returns to the request before; stepping with J and K replaces the entry. J on the last request loads older ones; so does the button at the end of the list.
+- The list marks where the day changes, in UTC like the times. After waiting requests are taken in, the focus moves to the newest of them, and a screen reader hears arrivals and steps by ID, time and group, never by captured bytes. In the galley, C copies the focused line.
 - New requests never move the list. A change counts the requests above the top of the list (`after`) and offers them behind a button; more than a page are offered as "100+", and taking them starts the list again at the top. An empty list shows new requests at once. A change of the groups reads the part of the list it holds again, so that requests a deleted group took with it leave the list without new ones entering it.
 - The detail of a request is loaded once per ID, because a stored request never changes. Anomalies with a place in the head stand in the margin beside their line; the others, and the codes of a request Skopos could not read whole, stand above the views with their sizes and places in words.
-- Of the body, only the first 64 KiB are loaded, with a `Range` request, and the client stops reading there even when a server ignores the range. The view says how much more there is and links the download, whose file name the server gives. A chunked body can be shown decoded, marked as derived; the bytes as received are the default. Copying the body copies what the page holds and says so.
+- Of the body, only the first 64 KiB are loaded, with a `Range` request, and the client stops reading there even when a server ignores the range. The view says how much more there is and links the download, whose file name the server gives. A chunked body can be shown decoded, marked as derived; the bytes as received are the default. Copying the body copies it as the view shows it, as received or decoded, at most what the page holds, and the button and the message say which.
 
 ## Group settings
 

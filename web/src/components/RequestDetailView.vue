@@ -42,15 +42,30 @@ const copied = ref('');
 
 // copy writes bytes of the request to the clipboard: as they are when that
 // is safe, with escapes otherwise; the message says which.
-async function copy(range: [number, number], label: string) {
-  const { text, escaped } = clipboardText(props.request.raw.subarray(range[0], range[1]));
+async function copyBytes(bytes: Uint8Array, label: string) {
+  const { text, escaped } = clipboardText(bytes);
   try {
     await navigator.clipboard.writeText(text);
     copied.value = escaped
       ? `Copied ${label} with escapes: it holds invisible characters or invalid bytes.`
-      : `Copied ${label}, ${size(range[1] - range[0])}.`;
+      : `Copied ${label}, ${size(bytes.length)}.`;
   } catch {
     copied.value = 'The browser did not allow copying.';
+  }
+}
+
+function copy(range: [number, number], label: string) {
+  return copyBytes(props.request.raw.subarray(range[0], range[1]), label);
+}
+
+// The body is copied as the body view shows it: decoded when the view is
+// decoded, as received otherwise, and the button says which.
+function copyBody() {
+  const r = props.request;
+  if (r.bodyView.decoded) {
+    void copyBytes(r.body, r.body.length < r.bodyView.total ? `the first ${size(r.body.length)} of the decoded body` : 'the decoded body');
+  } else {
+    void copy([r.headEnd, r.raw.length], bodyCut.value ? `the first ${size(bodyShown.value)} of the body as received` : 'the body as received');
   }
 }
 const tabButtons: (HTMLButtonElement | null)[] = [];
@@ -75,7 +90,13 @@ const sizeLine = computed(() => {
   const after = s.trailing > 0 ? ` · ${size(s.trailing)} after` : '';
   return `head ${size(s.head)} · body ${body}${stored}${after}`;
 });
-const bodyCopyLabel = computed(() => (bodyCut.value ? `Copy first ${size(bodyShown.value)}` : 'Copy body'));
+const bodyCopyLabel = computed(() => {
+  const r = props.request;
+  if (r.bodyView.decoded) return r.body.length < r.bodyView.total ? `Copy first ${size(r.body.length)} decoded` : 'Copy decoded body';
+  if (bodyCut.value) return `Copy first ${size(bodyShown.value)}`;
+  return r.bodyView.chunked ? 'Copy body as received' : 'Copy body';
+});
+const canCopyBody = computed(() => (props.request.bodyView.decoded ? props.request.body.length > 0 : bodyShown.value > 0));
 
 const head = computed(() => props.request.raw.subarray(0, props.request.headEnd));
 const rawLines = computed(() => {
@@ -131,50 +152,26 @@ function onTabKey(event: KeyboardEvent, i: number) {
       </h1>
       <dl class="detail__meta">
         <div>
-          <dt class="visually-hidden">
-            From
-          </dt><dd class="mono">
+          <dt>Request</dt><dd class="mono">
+            {{ request.id }}
+          </dd>
+        </div>
+        <div>
+          <dt>Received</dt><dd>{{ stamp(request.received) }}</dd>
+        </div>
+        <div>
+          <dt>From</dt><dd class="mono">
             {{ request.peer }}
           </dd>
         </div>
         <div>
-          <dt class="visually-hidden">
-            Received
-          </dt><dd>{{ stamp(request.received) }}</dd>
-        </div>
-        <div>
-          <dt class="visually-hidden">
-            Group
-          </dt>
+          <dt>Group</dt>
           <dd>{{ request.group }}</dd>
         </div>
         <div>
-          <dt class="visually-hidden">
-            Size
-          </dt><dd>{{ sizeLine }}</dd>
+          <dt>Size</dt><dd>{{ sizeLine }}</dd>
         </div>
       </dl>
-      <div class="detail__actions">
-        <button
-          type="button"
-          class="button"
-          @click="copy([0, request.headEnd], 'the head')"
-        >
-          <AppIcon name="copy" />Copy head
-        </button>
-        <button
-          v-if="bodyShown > 0"
-          type="button"
-          class="button"
-          @click="copy([request.headEnd, request.raw.length], bodyCut ? `the first ${size(bodyShown)} of the body` : 'the body')"
-        >
-          <AppIcon name="copy" />{{ bodyCopyLabel }}
-        </button>
-        <span
-          class="detail__copied"
-          role="status"
-        >{{ copied }}</span>
-      </div>
       <ul
         v-if="request.notes.length"
         class="detail__notes"
@@ -190,6 +187,27 @@ function onTabKey(event: KeyboardEvent, i: number) {
           <span><strong>{{ note.title }}</strong> {{ note.text }}</span>
         </li>
       </ul>
+      <div class="detail__actions">
+        <button
+          type="button"
+          class="button"
+          @click="copy([0, request.headEnd], 'the head')"
+        >
+          <AppIcon name="copy" />Copy head
+        </button>
+        <button
+          v-if="canCopyBody"
+          type="button"
+          class="button"
+          @click="copyBody"
+        >
+          <AppIcon name="copy" />{{ bodyCopyLabel }}
+        </button>
+        <span
+          class="detail__copied"
+          role="status"
+        >{{ copied }}</span>
+      </div>
     </header>
 
     <div
@@ -206,7 +224,7 @@ function onTabKey(event: KeyboardEvent, i: number) {
         role="tab"
         class="detail__tab"
         :aria-selected="tab === t.id ? 'true' : 'false'"
-        :aria-controls="`panel-${t.id}`"
+        :aria-controls="tab === t.id ? `panel-${t.id}` : undefined"
         :tabindex="tab === t.id ? 0 : -1"
         @click="tab = t.id"
         @keydown="onTabKey($event, i)"
@@ -219,6 +237,7 @@ function onTabKey(event: KeyboardEvent, i: number) {
       :id="`panel-${tab}`"
       class="detail__panel"
       role="tabpanel"
+      tabindex="0"
       :aria-labelledby="`tab-${tab}`"
     >
       <template v-if="tab === 'structured'">
@@ -271,6 +290,7 @@ function onTabKey(event: KeyboardEvent, i: number) {
       <HexView
         v-else-if="tab === 'hex'"
         :bytes="request.raw"
+        :total="request.headEnd + request.sizes.bodyStored"
         :range="pinned?.range ?? null"
         :label="pinned ? `Line ${pinned.line} of the head, bytes ${pinned.range[0]} to ${pinned.range[1] - 1}` : ''"
       />
@@ -314,6 +334,12 @@ function onTabKey(event: KeyboardEvent, i: number) {
         >
           Decoded from the chunked framing: derived, not the bytes as they arrived.
         </p>
+        <p
+          v-if="!bodyLoading && !bodyError && request.body.length < request.bodyView.total"
+          class="detail__note detail__more"
+        >
+          Showing the first {{ size(request.body.length) }} of {{ size(request.bodyView.total) }}. Download the {{ request.bodyView.decoded ? 'decoded body' : 'body' }} for the rest.
+        </p>
         <div
           class="detail__body"
           :aria-busy="bodyLoading ? 'true' : 'false'"
@@ -349,12 +375,6 @@ function onTabKey(event: KeyboardEvent, i: number) {
             :max-chars="65536"
           />
         </div>
-        <p
-          v-if="!bodyLoading && !bodyError && request.body.length < request.bodyView.total"
-          class="detail__note detail__more"
-        >
-          Showing the first {{ size(request.body.length) }} of {{ size(request.bodyView.total) }}. Download the body for the rest.
-        </p>
       </div>
     </section>
   </article>
@@ -412,6 +432,20 @@ function onTabKey(event: KeyboardEvent, i: number) {
   gap: var(--space-1) var(--space-5);
   font-size: var(--size-small);
   color: var(--ink-2);
+}
+
+.detail__meta > div {
+  display: flex;
+  gap: var(--space-2);
+}
+
+/* The names of the facts stay visible, for an analyst who returns after
+   weeks and has to read what each value is. */
+.detail__meta dt {
+  font-weight: 600;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--ink-3);
 }
 
 .detail__tabs {
@@ -479,7 +513,7 @@ function onTabKey(event: KeyboardEvent, i: number) {
 }
 
 .detail__more {
-  margin-top: var(--space-2);
+  margin-bottom: var(--space-2);
 }
 
 .detail__notes {
