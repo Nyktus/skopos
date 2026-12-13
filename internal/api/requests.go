@@ -5,6 +5,7 @@ package api
 
 import (
 	"bytes"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Koebes26/skopos/internal/analysis"
+	"github.com/Koebes26/skopos/internal/export"
 	"github.com/Koebes26/skopos/internal/rawhttp"
 	"github.com/Koebes26/skopos/internal/search"
 	"github.com/Koebes26/skopos/internal/store"
@@ -250,7 +252,7 @@ func (a *api) getBody(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	serveBytes(w, r, req.ID, "body", req.Body)
+	serveBytes(w, r, export.BodyFileName(req.ID, false), req.Body)
 }
 
 func (a *api) getDecodedBody(w http.ResponseWriter, r *http.Request) {
@@ -266,17 +268,58 @@ func (a *api) getDecodedBody(w http.ResponseWriter, r *http.Request) {
 	// What could be decoded, also of a body that was cut off or broken;
 	// the detail of the request says how far it went.
 	c := rawhttp.DecodeChunked(req.Body)
-	serveBytes(w, r, req.ID, "body-decoded", c.Data)
+	serveBytes(w, r, export.BodyFileName(req.ID, true), c.Data)
+}
+
+// getRaw serves every byte Skopos kept of the request, as it arrived: the
+// head, the body as stored, and the bytes that followed.
+func (a *api) getRaw(w http.ResponseWriter, r *http.Request) {
+	req, ok := a.request(w, r)
+	if !ok {
+		return
+	}
+	raw := make([]byte, 0, len(req.Head)+len(req.Body)+len(req.Trailing))
+	raw = append(append(append(raw, req.Head...), req.Body...), req.Trailing...)
+	serveBytes(w, r, "request-"+strconv.FormatInt(req.ID, 10)+"-raw.bin", raw)
+}
+
+// getHAR serves the request as a HAR file. The detail says beforehand
+// whether there is one; a request without one is a conflict.
+func (a *api) getHAR(w http.ResponseWriter, r *http.Request) {
+	req, ok := a.request(w, r)
+	if !ok {
+		return
+	}
+	h := rawhttp.ParseHead(req.Head)
+	in := export.Input{Request: req, Head: &h}
+	if framingOf(&h) == framingChunked {
+		c := rawhttp.DecodeChunked(req.Body)
+		in.Chunked = &c
+	}
+	if refused, _ := export.CheckHAR(in); refused != nil {
+		writeError(w, http.StatusConflict, "not_exportable", "the request cannot be exported as HAR")
+		return
+	}
+	hd := w.Header()
+	hd.Set("Content-Type", "application/json")
+	hd.Set("Content-Disposition", `attachment; filename="request-`+strconv.FormatInt(req.ID, 10)+`.har"`)
+	// Written as it is encoded, so that the file of a large body is never
+	// held whole; once it has started, an error can only end it.
+	if _, err := export.WriteHAR(w, in); err != nil {
+		a.logger.LogAttrs(r.Context(), slog.LevelWarn, "writing a HAR file failed",
+			slog.Int64("request", req.ID), slog.String("error", err.Error()))
+	}
 }
 
 // serveBytes sends captured bytes as a download that no browser renders,
-// with ranges, so that a large body can be read in parts.
-func serveBytes(w http.ResponseWriter, r *http.Request, id int64, part string, b []byte) {
+// with ranges, so that a large body can be read in parts. name is made by
+// Skopos, never of captured data.
+func serveBytes(w http.ResponseWriter, r *http.Request, name string, b []byte) {
 	h := w.Header()
 	// Set before ServeContent, which would otherwise sniff a type from the
 	// captured bytes.
 	h.Set("Content-Type", "application/octet-stream")
-	h.Set("Content-Disposition", `attachment; filename="request-`+strconv.FormatInt(id, 10)+"-"+part+`.bin"`)
+	h.Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	http.ServeContent(&download{ResponseWriter: w}, r, "", time.Time{}, bytes.NewReader(b))
 }
 

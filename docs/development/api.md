@@ -11,7 +11,7 @@ Package `internal/api` serves the JSON API under `/api/` on the UI listener. The
 
 ## Responses
 
-- Every answer but a downloaded body is `application/json`, errors of downloads included, with `<`, `>`, `&`, U+2028 and U+2029 escaped. Errors have the form `{"error":{"code":"…","message":"…"}}`. Messages are fixed sentences and never repeat the input, so that a client can show them as they are.
+- Every answer but a download of captured bytes is `application/json`, errors of downloads included, with `<`, `>`, `&`, U+2028 and U+2029 escaped. Errors have the form `{"error":{"code":"…","message":"…"}}`. Messages are fixed sentences and never repeat the input, so that a client can show them as they are.
 - Members are in `snake_case`. Times are RFC 3339 in UTC with microseconds, the precision of the store.
 - A change to the groups that the store accepted, but the capture role in the process did not take over, is a success: the answer carries `"capture_updated": false`, and the log says why. The change stays.
 
@@ -33,6 +33,19 @@ Package `internal/api` serves the JSON API under `/api/` on the UI listener. The
 - At most 200 findings are listed, markers of attacks first when there are more; `findings_dropped` counts the rest.
 - A finding never carries a sentence or markup. The web UI holds the words for every code.
 
+## Exports
+
+`export` in the detail of a request says whether it can be exported as a curl command and as HAR, and what each leaves out or changes. It is computed with the detail, so that the UI holds the command before the click that copies it: a browser may refuse to write to the clipboard after the click waited for the network. Package `internal/export` makes both.
+
+- `curl.command` is Base64 of one line for a POSIX shell, `null` when `curl.refused` gives the reason: a `code` (`unreadable`, `unsafe`, `not_token`), the part it is `in` (`head`, `method`, `target`, `field`) and the index of the `field` in `parsed.fields`, `null` for other parts.
+- A command is made of visible characters only. A target or field value with a control character (tab and line breaks included), an invisible character (format characters such as bidirectional controls, spaces other than U+0020, default ignorable code points, variation selectors), a private use or unassigned code point, U+FFFD or bytes that are not UTF-8 gets no command. Method and field names must be HTTP tokens.
+- Every value stands in single quotes, with `'` written as `'\''`. The target goes in with `--request-target`, so that dot segments, escapes and forms other than a path are sent exactly; the URL is `http://` and the `Host` field when it is a host name or address with an optional port, and `host.invalid`, which never resolves, otherwise. Fields curl would add on its own (`Host`, `User-Agent`, `Accept`, and with a body `Content-Type` and `Expect`) are removed when the request had none; curl writes `Content-Length` itself.
+- A body of at most 64 KiB of visible characters goes in with `--data-raw`, which never reads a file. Any other body is read with `--data-binary @request-{id}-body.bin` (or `-body-decoded.bin` for a chunked body) from the body download, and `curl.body_file` says which (`body`, `body_decoded`).
+- `har.refused` says why there is no HAR file (`unreadable`, `not_utf8`): JSON text carries only UTF-8, so the request line and every field must be UTF-8. A body that is not UTF-8, or holds control characters other than tab, CR and LF, is Base64 in `postData.text` with `"encoding": "base64"`, so that the file of a binary body stays a third larger than the body instead of six times. Members HAR does not define start with an underscore: `_requestTarget` (the target exactly) and `_peerAddress`.
+- `notes` lists codes of what an export changes: `body_file`, `body_base64`, `body_decoded` (a chunked body is exported decoded), `body_cut`, `body_incomplete`, `content_length`, `trailers_dropped`, `trailing_dropped`, `fields_dropped`, `folded_joined`, `proto_changed`, `host_placeholder` and `parse_error`. The HAR file carries them as fixed sentences in `request.comment`.
+- Both are rebuilt from the parsed head: line endings, white space and what followed the request are only in the raw download, `GET /api/requests/{id}/raw`, which holds the head, the stored body and the trailing bytes as they arrived.
+- Every download is named by the ID alone (`request-{id}-raw.bin`, `request-{id}.har`, `request-{id}-body.bin`), never by captured data. A HAR file for a request whose detail refuses one is a `409` with the code `not_exportable`.
+
 ## Lists, search and filters
 
 - A summary in a list carries the codes of findings and anomalies that the analysis after writing stored (`findings`, `anomalies`, each code once, sorted) and `analyzed`, which says that they come from the analysis of this build. Before the analysis reached a request, both lists are empty and `analyzed` is false.
@@ -50,9 +63,11 @@ Package `internal/api` serves the JSON API under `/api/` on the UI listener. The
 | POST | `/api/groups/{id}/start`, `/stop` | Start or stop one group |
 | POST | `/api/groups/start-all`, `/stop-all` | Start or stop every group |
 | GET | `/api/requests?group=&before=&after=&limit=` and the filters | Captured requests, newest first; `after` lists only newer ones, `next_before` continues the list. Filters: `q`, `method`, `since`, `until`, `body_min`, `body_max`, `finding`, `anomaly` (see [search.md](search.md)) |
-| GET | `/api/requests/{id}` | One request: summary, head, trailing bytes, structure, anomalies, findings |
+| GET | `/api/requests/{id}` | One request: summary, head, trailing bytes, structure, anomalies, findings, exports |
 | GET | `/api/requests/{id}/body`, `/body/decoded` | The body as stored, or decoded |
 | GET | `/api/requests/{id}/matches?q=` | Where a search term occurs in the parts the search covers |
+| GET | `/api/requests/{id}/raw` | Every byte Skopos kept of the request, as it arrived |
+| GET | `/api/requests/{id}/har` | The request as a HAR 1.2 file |
 | GET | `/api/status` | Stored bytes, bytes on their way to the store, the limit, the counts of requests that were not recorded, and the requests that wait for the analysis after writing (`index`, `null` without it in the process) |
 | GET | `/api/events` | A stream of Server-Sent Events that says which kinds of data changed |
 

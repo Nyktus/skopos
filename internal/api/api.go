@@ -90,6 +90,8 @@ func Handler(opts Options) http.Handler {
 	mux.HandleFunc("GET /api/requests/{id}/body", a.getBody)
 	mux.HandleFunc("GET /api/requests/{id}/body/decoded", a.getDecodedBody)
 	mux.HandleFunc("GET /api/requests/{id}/matches", a.matches)
+	mux.HandleFunc("GET /api/requests/{id}/raw", a.getRaw)
+	mux.HandleFunc("GET /api/requests/{id}/har", a.getHAR)
 	mux.HandleFunc("GET /api/status", a.status)
 	if opts.Events != nil {
 		mux.Handle("GET /api/events", opts.Events)

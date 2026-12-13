@@ -53,8 +53,9 @@ Skopos exists to receive hostile input and show it to people. Every byte of a ca
 
 ## Exports and the clipboard
 
-- A generated curl command quotes every value for a POSIX shell with single quotes and escapes embedded single quotes. Values with control characters or NUL bytes are not exported as a command; the export says so.
-- Exported files (HAR, JSON, raw) carry the captured bytes unchanged and a generated file name.
+- A generated curl command quotes every value for a POSIX shell with single quotes and escapes embedded single quotes. Values with control characters (tab and line breaks included), NUL bytes, invisible characters or bytes that are not UTF-8 are not exported as a command; the export says so. A body that cannot go into the command is read from a downloaded file, with `--data-binary @file`; inline data uses `--data-raw`, which never reads a file.
+- The web UI copies a command only as it is and only after its own check that every character is visible, never with escapes.
+- Exported files (HAR, JSON, raw) carry the captured bytes unchanged and a generated file name. Bytes that JSON text cannot carry unchanged are Base64, marked as such, or the export is refused.
 
 ## Logging
 

@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/Koebes26/skopos/internal/analysis"
+	"github.com/Koebes26/skopos/internal/export"
 	"github.com/Koebes26/skopos/internal/rawhttp"
 	"github.com/Koebes26/skopos/internal/store"
 )
@@ -35,6 +36,37 @@ type detailJSON struct {
 	Findings  []findingJSON `json:"findings"`
 	// FindingsDropped counts the findings beyond the limit of the analysis.
 	FindingsDropped int `json:"findings_dropped"`
+	// Export says whether the request can be exported as a curl command
+	// and as HAR, with the command itself, so that the UI can copy it in
+	// the click that asks for it.
+	Export exportJSON `json:"export"`
+}
+
+type exportJSON struct {
+	Curl curlJSON `json:"curl"`
+	HAR  harJSON  `json:"har"`
+}
+
+// curlJSON is the curl command, or null and the reason. BodyFile names the
+// body download the command reads its body from: "body" or "body_decoded".
+type curlJSON struct {
+	Command  []byte       `json:"command"`
+	Refused  *refusalJSON `json:"refused"`
+	Notes    []string     `json:"notes"`
+	BodyFile *string      `json:"body_file"`
+}
+
+type harJSON struct {
+	Refused *refusalJSON `json:"refused"`
+	Notes   []string     `json:"notes"`
+}
+
+// refusalJSON says why an export is not possible. Field is the index of a
+// header field in parsed.fields when In is "field".
+type refusalJSON struct {
+	Code  string `json:"code"`
+	In    string `json:"in"`
+	Field *int   `json:"field"`
 }
 
 // parsedJSON describes the head. Offsets count from the start of the head.
@@ -157,7 +189,31 @@ func detailOf(req store.Request) detailJSON {
 	d.Body, chunked = bodyOf(req.Body, &h)
 	d.Anomalies = anomaliesOf(req, &h, chunked)
 	d.Findings, d.FindingsDropped = findingsOf(req, &h, chunked)
+	d.Export = exportOf(export.Input{Request: req, Head: &h, Chunked: chunked})
 	return d
+}
+
+func exportOf(in export.Input) exportJSON {
+	c := export.CurlCommand(in)
+	cj := curlJSON{Command: c.Command, Refused: refusalOf(c.Refused), Notes: nonNilCodes(c.Notes)}
+	if c.BodyFile != "" {
+		f := c.BodyFile
+		cj.BodyFile = &f
+	}
+	refused, notes := export.CheckHAR(in)
+	return exportJSON{Curl: cj, HAR: harJSON{Refused: refusalOf(refused), Notes: nonNilCodes(notes)}}
+}
+
+func refusalOf(r *export.Refusal) *refusalJSON {
+	if r == nil {
+		return nil
+	}
+	rj := &refusalJSON{Code: r.Code, In: r.In}
+	if r.Field >= 0 {
+		field := r.Field
+		rj.Field = &field
+	}
+	return rj
 }
 
 // findingsOf analyzes the head and the body; a chunked body is analyzed in

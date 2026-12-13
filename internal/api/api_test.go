@@ -746,6 +746,8 @@ func TestEveryRouteBehindTheUIChecks(t *testing.T) {
 		{http.MethodGet, fmt.Sprintf("/api/requests/%d", id)},
 		{http.MethodGet, fmt.Sprintf("/api/requests/%d/body", id)},
 		{http.MethodGet, fmt.Sprintf("/api/requests/%d/matches?q=get", id)},
+		{http.MethodGet, fmt.Sprintf("/api/requests/%d/raw", id)},
+		{http.MethodGet, fmt.Sprintf("/api/requests/%d/har", id)},
 		{http.MethodGet, "/api/requests?q=get&finding=xss"},
 		{http.MethodGet, "/api/status"},
 		{http.MethodGet, "/api/nope"},
