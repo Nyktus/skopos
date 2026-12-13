@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: The Skopos Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { mount, RouterLinkStub } from '@vue/test-utils';
-import { afterEach, describe, expect, it } from 'vitest';
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { nextTick } from 'vue';
 import { createMemoryHistory } from 'vue-router';
 import { createAppRouter } from '../router';
@@ -393,11 +393,81 @@ function detailOfRaw(raw: Uint8Array, over: Partial<RequestDetail> = {}): Reques
     trailing: new Uint8Array(),
     sizes: { head: raw.length, body: 0, bodyExact: true, bodyStored: 0, trailing: 0 },
     bodyView: { decoded: false, chunked: false, total: 0, download: null },
+    exports: { curl: null, curlRefused: null, curlNotes: [], curlBodyFile: null, har: null, harRefused: null, harNotes: [], raw: null },
     ...over,
   };
 }
 
 describe('RequestDetailView', () => {
+  it('copies a curl command only when every character in it is visible', async () => {
+    const { default: RequestDetailView } = await import('./RequestDetailView.vue');
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const raw = utf8('GET / HTTP/1.1\r\nHost: a\r\n\r\n');
+    const exports = { curl: null, curlRefused: null, curlNotes: [], curlBodyFile: null, har: null, harRefused: null, harNotes: [], raw: null };
+    const clean = "curl --http1.1 -X 'GET' --globoff --request-target '/'\\'' --url 'http://a/'";
+    const w = mount(RequestDetailView, { props: { request: detailOfRaw(raw, { exports: { ...exports, curl: utf8(clean) } }) } });
+    const button = w.findAll('button').find((b) => b.text() === 'Copy as curl');
+    await button?.trigger('click');
+    await flushPromises();
+    expect(writeText).toHaveBeenCalledWith(clean);
+    expect(w.find('.detail__copied').text()).toBe('Copied the curl command, rebuilt from the parsed head. Raw keeps every byte.');
+
+    // A command that would reach a terminal with an escape sequence or a
+    // line break is never copied, also when the server sent one.
+    for (const hostile of ["curl -H 'X: \x1b]52;c;cm0=\x07'", "curl 'a'\nrm -rf ~", "curl '\u202e'"]) {
+      writeText.mockClear();
+      await w.setProps({ request: detailOfRaw(raw, { id: hostile, exports: { ...exports, curl: utf8(hostile) } }) });
+      await w.findAll('button').find((b) => b.text() === 'Copy as curl')?.trigger('click');
+      await flushPromises();
+      expect(writeText).not.toHaveBeenCalled();
+      expect(w.find('.detail__copied').text()).toBe('Not copied: the command holds characters a terminal could act on.');
+    }
+  });
+
+  it('says why an export is missing, and links the downloads and the body file of the command', async () => {
+    const { default: RequestDetailView } = await import('./RequestDetailView.vue');
+    const raw = utf8('GET / HTTP/1.1\r\nHost: a\r\n\r\n');
+    const w = mount(RequestDetailView, {
+      props: {
+        request: detailOfRaw(raw, {
+          exports: {
+            curl: null,
+            curlRefused: 'No curl command: header field 1 holds control characters.',
+            curlNotes: [],
+            curlBodyFile: '/api/requests/1/body',
+            har: '/api/requests/1/har',
+            harRefused: null,
+            harNotes: ['The body is not text.', 'The bytes after the request are left out.'],
+            raw: '/api/requests/1/raw',
+          },
+        }),
+      },
+    });
+    expect(w.findAll('button').some((b) => b.text() === 'Copy as curl')).toBe(false);
+    const links = w.findAll('.detail__actions a').map((a) => [a.text(), a.attributes('href')]);
+    expect(links).toEqual([
+      ['Download HAR', '/api/requests/1/har'],
+      ['Download raw', '/api/requests/1/raw'],
+    ]);
+    const rows = w.findAll('.detail__exports > div').map((d) => [d.find('dt').text(), d.find('dd').text()]);
+    expect(rows).toEqual([
+      ['curl', 'No curl command: header field 1 holds control characters.'],
+      ['HAR', 'The body is not text. The bytes after the request are left out.'],
+    ]);
+    // Without a command there is no file to read the body from.
+    expect(w.find('.detail__exports a').exists()).toBe(false);
+
+    await w.setProps({
+      request: detailOfRaw(raw, {
+        id: '2',
+        exports: { curl: utf8("curl --url 'http://a/'"), curlRefused: null, curlNotes: ['The body is not in the command.'], curlBodyFile: '/api/requests/2/body/decoded', har: null, harRefused: 'No HAR file.', harNotes: [], raw: null },
+      }),
+    });
+    expect(w.find('.detail__exports a').attributes('href')).toBe('/api/requests/2/body/decoded');
+    expect(w.findAll('.detail__actions a')).toHaveLength(0);
+  });
+
   it('marks the bytes of the pinned galley line in the hex view', async () => {
     const { default: RequestDetailView } = await import('./RequestDetailView.vue');
     const raw = utf8('GET / HTTP/1.1\r\nHost: a\r\n\r\n');

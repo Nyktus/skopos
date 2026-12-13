@@ -12,8 +12,10 @@ import {
   getMatches,
   getRequest,
   getStatus,
+  harPath,
   listRequests,
   listGroups,
+  rawPath,
   reorderGroups,
   startAll,
   startGroup,
@@ -240,6 +242,30 @@ describe('Base64', () => {
     fakeApi(() => json(200, broken));
     expect((await failure(getRequest(4))).kind).toBe('invalid');
     expect((await failure(getRequest(2 ** 53))).kind).toBe('invalid');
+  });
+
+  it('reads the exports, the command as bytes, and refuses a refusal of another shape', async () => {
+    const command = "curl -X 'GET' --url 'http://a/'";
+    fakeApi(() =>
+      json(200, apiDetail('GET / HTTP/1.1\r\n\r\n', {
+        export: {
+          curl: { command: btoa(command), refused: null, notes: ['body_file'], body_file: 'body_decoded' },
+          har: { refused: { code: 'not_utf8', in: 'field', field: 2 }, notes: [] },
+        },
+      })),
+    );
+    const c = await getRequest(4);
+    expect(new TextDecoder().decode(c.export.curl.command ?? new Uint8Array())).toBe(command);
+    expect(c.export.curl).toMatchObject({ refused: null, notes: ['body_file'], bodyFile: 'body_decoded' });
+    expect(c.export.har.refused).toEqual({ code: 'not_utf8', in: 'field', field: 2 });
+    fakeApi(() =>
+      json(200, apiDetail('GET / HTTP/1.1\r\n\r\n', {
+        export: { curl: { command: null, refused: { code: 'unsafe', in: 'field', field: '2' }, notes: [], body_file: null }, har: { refused: null, notes: [] } },
+      })),
+    );
+    expect((await failure(getRequest(4))).kind).toBe('invalid');
+    expect(rawPath(4)).toBe('/api/requests/4/raw');
+    expect(harPath(4)).toBe('/api/requests/4/har');
   });
 
   it('reads findings with their decoded bytes, and refuses a finding of another shape', async () => {

@@ -124,6 +124,22 @@ export interface RequestDetail {
     // Where the full body is downloaded; null for the pattern page.
     download: string | null;
   };
+  // The exports of the request, in words. Paths are null on the pattern
+  // page.
+  exports: {
+    // The curl command; null when there is none, and curlRefused says why.
+    curl: Uint8Array | null;
+    curlRefused: string | null;
+    curlNotes: string[];
+    // The body download the command reads its body from.
+    curlBodyFile: string | null;
+    // Where the HAR file is downloaded; null when there is none.
+    har: string | null;
+    harRefused: string | null;
+    harNotes: string[];
+    // Where every byte of the request is downloaded as it arrived.
+    raw: string | null;
+  };
 }
 
 export interface CaptureStatus {

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
-import { clipboardText, segments, size, utf8, type Segment } from './bytes';
+import { clipboardText, plainText, segments, size, utf8, type Segment } from './bytes';
 
 const b = (...xs: number[]) => new Uint8Array(xs);
 // The hostile characters are built from their code points, so that none of
@@ -122,5 +122,17 @@ describe('clipboardText', () => {
   it('escapes controls, invisible characters and invalid bytes and says so', () => {
     const bytes = new Uint8Array([0x61, 0x1b, 0x5b, ...utf8(cp(0x202e, 0x200b)), 0xff]);
     expect(clipboardText(bytes)).toEqual({ text: 'a\\u{1B}[\\u{202E}\\u{200B}\\xff', escaped: true });
+  });
+});
+
+describe('plainText', () => {
+  it('returns text only when every character shows as itself', () => {
+    expect(plainText(utf8("curl -X 'GET' --url 'http://a/' 日本"))).toBe("curl -X 'GET' --url 'http://a/' 日本");
+    expect(plainText(new Uint8Array())).toBe('');
+    for (const hostile of ['a\tb', 'a\nb', 'a\rb', '\x1b]52;c;eA==\x07', 'a\u202eb', 'a\u200bb', 'a\u00a0b', 'a\u2028b', 'a\ufeff', 'a\u{e0041}', 'a\u0085', 'a\x7f']) {
+      expect(plainText(utf8(hostile))).toBeNull();
+    }
+    expect(plainText(new Uint8Array([0x61, 0xff]))).toBeNull();
+    expect(plainText(new Uint8Array([0x61, 0x00]))).toBeNull();
   });
 });

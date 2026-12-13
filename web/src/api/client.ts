@@ -152,6 +152,23 @@ export interface Finding {
   truncated: boolean;
 }
 
+// Why a request cannot be exported in a form. field is the index of a
+// header field in parsed.fields when in is 'field', null otherwise.
+export interface ExportRefusal {
+  code: string;
+  in: string;
+  field: number | null;
+}
+
+// What the request exports to. The curl command is made by the server; it
+// is null when refused says why. bodyFile names the body download the
+// command reads its body from: 'body' or 'body_decoded'. Notes are codes of
+// what an export leaves out or changes.
+export interface RequestExport {
+  curl: { command: Uint8Array | null; refused: ExportRefusal | null; notes: string[]; bodyFile: string | null };
+  har: { refused: ExportRefusal | null; notes: string[] };
+}
+
 export interface CapturedRequest {
   request: RequestSummary;
   head: Uint8Array;
@@ -184,6 +201,7 @@ export interface CapturedRequest {
   anomalies: Anomaly[];
   findings: Finding[];
   findingsDropped: number;
+  export: RequestExport;
 }
 
 // The first bytes of a body and how many there are in all.
@@ -468,6 +486,27 @@ function readCaptured(v: unknown): CapturedRequest {
     }),
     findings: list(o.findings, readFinding),
     findingsDropped: int(o.findings_dropped),
+    export: readExport(o.export),
+  };
+}
+
+function readRefusal(v: unknown): ExportRefusal {
+  const o = obj(v);
+  return { code: str(o.code), in: str(o.in), field: nullable(o.field, int) };
+}
+
+function readExport(v: unknown): RequestExport {
+  const o = obj(v);
+  const c = obj(o.curl);
+  const h = obj(o.har);
+  return {
+    curl: {
+      command: nullable(c.command, bytesOf),
+      refused: nullable(c.refused, readRefusal),
+      notes: list(c.notes, str),
+      bodyFile: nullable(c.body_file, str),
+    },
+    har: { refused: nullable(h.refused, readRefusal), notes: list(h.notes, str) },
   };
 }
 
@@ -690,6 +729,16 @@ export async function getRequest(id: number, signal?: AbortSignal): Promise<Capt
 // server sends it as a download with a name of its own.
 export function bodyPath(id: number, decoded: boolean): string {
   return `/api/requests/${requestID(id)}/body${decoded ? '/decoded' : ''}`;
+}
+
+// The paths of the downloads of a whole request: every byte as it arrived,
+// and a HAR file. The server names the files.
+export function rawPath(id: number): string {
+  return `/api/requests/${requestID(id)}/raw`;
+}
+
+export function harPath(id: number): string {
+  return `/api/requests/${requestID(id)}/har`;
 }
 
 // getBody reads at most max bytes from the start of a body, with a range, so

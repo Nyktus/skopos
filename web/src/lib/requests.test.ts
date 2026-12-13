@@ -59,6 +59,7 @@ function captured(head: Uint8Array, over: Partial<CapturedRequest> = {}, sum: Pa
     anomalies: [],
     findings: [],
     findingsDropped: 0,
+    export: { curl: { command: null, refused: { code: 'unreadable', in: 'head', field: null }, notes: [], bodyFile: null }, har: { refused: null, notes: [] } },
     ...over,
   };
 }
@@ -122,6 +123,27 @@ describe('galleyLines', () => {
 });
 
 describe('detailOf', () => {
+  it('words the exports and links their downloads by the ID alone', () => {
+    const head = utf8('GET / HTTP/1.1\r\n\r\n');
+    const c = captured(head, {
+      export: {
+        curl: { command: utf8("curl --url 'http://a/'"), refused: null, notes: ['body_file'], bodyFile: 'body_decoded' },
+        har: { refused: { code: 'not_utf8', in: 'target', field: null }, notes: [] },
+      },
+    }, { id: 9 });
+    const x = detailOf(c, '/', empty, { part: empty, decoded: false }).exports;
+    expect(x.curl).toEqual(utf8("curl --url 'http://a/'"));
+    expect(x.curlNotes).toHaveLength(1);
+    expect(x.curlBodyFile).toBe('/api/requests/9/body/decoded');
+    expect(x.har).toBeNull();
+    expect(x.harRefused).toBe('No HAR file: the target is not UTF-8, which HAR cannot carry as text. Download it raw.');
+    expect(x.raw).toBe('/api/requests/9/raw');
+    const ok = detailOf(captured(head, {}, { id: 9 }), '/', empty, { part: empty, decoded: false }).exports;
+    expect(ok.har).toBe('/api/requests/9/har');
+    expect(ok.curl).toBeNull();
+    expect(ok.curlRefused).toBe('No curl command: the head is incomplete or has no request line.');
+  });
+
   it('takes method, target and protocol from the head by their offsets', () => {
     const head = utf8(`GET /${markup} HTTP/1.1\r\n\r\n`);
     const c = captured(head);

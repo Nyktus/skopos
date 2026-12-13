@@ -256,3 +256,20 @@ export function clipboardText(bytes: Uint8Array): { text: string; escaped: boole
   }
   return { text, escaped };
 }
+
+// plainText returns the bytes as text when every one of them is visible as
+// itself: valid UTF-8 without any character that gets a marker, tab and line
+// breaks included. Otherwise it returns null. A command copied for a
+// terminal must pass it, because a line break runs it and an escape sequence
+// acts on the terminal.
+export function plainText(bytes: Uint8Array): string | null {
+  let text = '';
+  let i = 0;
+  while (i < bytes.length) {
+    const seq = next(bytes, i);
+    if (!seq || mark(seq[0])) return null;
+    text += String.fromCodePoint(seq[0]);
+    i += seq[1];
+  }
+  return text;
+}

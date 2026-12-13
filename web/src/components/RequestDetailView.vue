@@ -4,7 +4,7 @@ SPDX-License-Identifier: Apache-2.0
 -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { clipboardText, size } from '../lib/bytes';
+import { clipboardText, plainText, size } from '../lib/bytes';
 import { stamp } from '../lib/time';
 import type { RequestDetail } from '../model';
 import { alarmKinds } from '../model';
@@ -70,6 +70,39 @@ function copyBody() {
     void copy([r.headEnd, r.raw.length], bodyCut.value ? `the first ${size(bodyShown.value)} of the body as received` : 'the body as received');
   }
 }
+
+// The curl command goes to the clipboard only as it is, and only when every
+// character in it is visible: the server makes it that way, and the page
+// checks again, so that nothing a terminal would act on leaves through here.
+async function copyCurl() {
+  const command = props.request.exports.curl;
+  if (!command) return;
+  const text = plainText(command);
+  if (text === null) {
+    copied.value = 'Not copied: the command holds characters a terminal could act on.';
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    copied.value = props.request.exports.curlBodyFile
+      ? 'Copied the curl command. It reads the body from the body download; see below.'
+      : 'Copied the curl command, rebuilt from the parsed head. Raw keeps every byte.';
+  } catch {
+    copied.value = 'The browser did not allow copying.';
+  }
+}
+
+// What the exports leave out or change, and why one is missing, per form.
+const exportLines = computed(() => {
+  const x = props.request.exports;
+  const out: { form: string; text: string; file: string | null }[] = [];
+  const curl = x.curlRefused ?? x.curlNotes.join(' ');
+  if (curl) out.push({ form: 'curl', text: curl, file: x.curl ? x.curlBodyFile : null });
+  const har = x.harRefused ?? x.harNotes.join(' ');
+  if (har) out.push({ form: 'HAR', text: har, file: null });
+  return out;
+});
+
 const tabButtons: (HTMLButtonElement | null)[] = [];
 
 watch(
@@ -238,11 +271,46 @@ function onTabKey(event: KeyboardEvent, i: number) {
         >
           <AppIcon name="copy" />{{ bodyCopyLabel }}
         </button>
+        <button
+          v-if="request.exports.curl"
+          type="button"
+          class="button"
+          @click="copyCurl"
+        >
+          <AppIcon name="copy" />Copy as curl
+        </button>
+        <a
+          v-if="request.exports.har"
+          class="button"
+          :href="request.exports.har"
+        ><AppIcon name="download" />Download HAR</a>
+        <a
+          v-if="request.exports.raw"
+          class="button"
+          :href="request.exports.raw"
+        ><AppIcon name="download" />Download raw</a>
         <span
           class="detail__copied"
           role="status"
         >{{ copied }}</span>
       </div>
+      <dl
+        v-if="exportLines.length"
+        class="detail__exports"
+        aria-label="About the exports"
+      >
+        <div
+          v-for="line in exportLines"
+          :key="line.form"
+        >
+          <dt>{{ line.form }}</dt>
+          <dd>
+            {{ line.text }}<template v-if="line.file">
+              <a :href="line.file">Download the body for it</a>.
+            </template>
+          </dd>
+        </div>
+      </dl>
     </header>
 
     <div
@@ -456,9 +524,33 @@ function onTabKey(event: KeyboardEvent, i: number) {
 
 .detail__actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   margin-top: var(--space-1);
+}
+
+.detail__exports {
+  display: grid;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+  max-width: 80ch;
+  font-size: var(--size-small);
+  color: var(--ink-2);
+}
+
+.detail__exports > div {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.detail__exports dt {
+  flex: none;
+  min-width: 5ch;
+  font-weight: 600;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--ink-3);
 }
 
 .detail__copied {

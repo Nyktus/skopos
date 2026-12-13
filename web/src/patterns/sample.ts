@@ -7,6 +7,7 @@
 // purpose: the page is where the design is checked against them.
 
 import { utf8 } from '../lib/bytes';
+import { exportNotes, exportRefusal } from '../lib/export';
 import type { CaptureStatus, GalleyLine, GroupView, MarginNote, RequestDetail, RequestSlip } from '../model';
 
 const cp = (...xs: number[]) => String.fromCodePoint(...xs);
@@ -143,6 +144,16 @@ export const detail: RequestDetail = {
   trailing: utf8('GET / HTT'),
   sizes: { head: login.bytes.length, body: loginBody.length, bodyExact: true, bodyStored: loginBody.length, trailing: 9 },
   bodyView: { decoded: false, chunked: true, total: loginBody.length, download: null },
+  exports: {
+    curl: null,
+    curlRefused: exportRefusal({ code: 'unsafe', in: 'field', field: 6 }, 'curl'),
+    curlNotes: [],
+    curlBodyFile: null,
+    har: null,
+    harRefused: null,
+    harNotes: exportNotes(['body_decoded', 'trailing_dropped'], 'har'),
+    raw: null,
+  },
 };
 
 const malformedRaw = new Uint8Array([
@@ -177,6 +188,16 @@ export const malformed: RequestDetail = {
   trailing: new Uint8Array(),
   sizes: { head: malformedRaw.length, body: 0, bodyExact: true, bodyStored: 0, trailing: 0 },
   bodyView: { decoded: false, chunked: false, total: 0, download: null },
+  exports: {
+    curl: null,
+    curlRefused: exportRefusal({ code: 'unreadable', in: 'head', field: null }, 'curl'),
+    curlNotes: [],
+    curlBodyFile: null,
+    har: null,
+    harRefused: exportRefusal({ code: 'unreadable', in: 'head', field: null }, 'har'),
+    harNotes: [],
+    raw: null,
+  },
 };
 
 const slip = (
@@ -263,5 +284,15 @@ export function detailFor(s: RequestSlip): RequestDetail {
     trailing: new Uint8Array(),
     sizes: { head: raw.length, body: 0, bodyExact: true, bodyStored: 0, trailing: 0 },
     bodyView: { decoded: false, chunked: false, total: 0, download: null },
+    exports: {
+      curl: utf8(`curl --http1.1 -X 'GET' --globoff --request-target '/' -H 'User-Agent:' -H 'Accept:' --url 'http://shop.example/'`),
+      curlRefused: null,
+      curlNotes: [],
+      curlBodyFile: null,
+      har: null,
+      harRefused: null,
+      harNotes: [],
+      raw: null,
+    },
   };
 }

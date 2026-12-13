@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { Anomaly, BodyPart, CapturedRequest, Finding, Matches, RequestSummary, Span } from '../api/client';
-import { bodyPath } from '../api/client';
+import { bodyPath, harPath, rawPath } from '../api/client';
 import type { ByteMark, GalleyLine, MarginNote, MarkKind, RequestDetail, RequestSlip } from '../model';
 import { alarmKinds } from '../model';
 import { segments, size } from './bytes';
+import { exportNotes, exportRefusal } from './export';
 
 // Turning answers of the API into what the request views show. Captured
 // values stay bytes; the notes are Skopos's own words and never contain
@@ -469,6 +470,22 @@ export function detailOf(
       total: shown.part.total,
       download: r.bodyStored > 0 ? bodyPath(r.id, shown.decoded) : null,
     },
+    exports: exportsOf(c),
+  };
+}
+
+function exportsOf(c: CapturedRequest): RequestDetail['exports'] {
+  const { curl, har } = c.export;
+  const id = c.request.id;
+  return {
+    curl: curl.command,
+    curlRefused: curl.refused ? exportRefusal(curl.refused, 'curl') : null,
+    curlNotes: exportNotes(curl.notes, 'curl'),
+    curlBodyFile: curl.bodyFile ? bodyPath(id, curl.bodyFile === 'body_decoded') : null,
+    har: har.refused ? null : harPath(id),
+    harRefused: har.refused ? exportRefusal(har.refused, 'har') : null,
+    harNotes: exportNotes(har.notes, 'har'),
+    raw: rawPath(id),
   };
 }
 
