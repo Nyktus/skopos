@@ -332,7 +332,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload)
           id="host-hint"
           class="field__hint"
           :class="{ 'field__hint--error': hints.host }"
-        >{{ hints.host || 'Empty matches every host. Stored in lower case, without port 80.' }}</span>
+        >{{ hints.host || 'Empty matches every host. Stored in lower case, without port 80 or 443: it matches on the HTTP and the HTTPS listener.' }}</span>
         <span
           v-if="hints.suggestion"
           class="field__hint field__hint--note edit__suggestion"

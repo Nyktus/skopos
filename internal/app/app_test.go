@@ -677,3 +677,36 @@ func TestRunRefusesBrokenCA(t *testing.T) {
 		t.Error("a listener served although the CA was broken")
 	}
 }
+
+func TestOpenAllClosesOnAFailedWrap(t *testing.T) {
+	orig := listen
+	t.Cleanup(func() { listen = orig })
+	var opened []net.Listener
+	listen = func(ctx context.Context, addr string) (net.Listener, error) {
+		ln, err := orig(ctx, addr)
+		if err == nil {
+			opened = append(opened, ln)
+		}
+		return ln, err
+	}
+	servers := []listener{
+		{name: CaptureHTTP, addr: "127.0.0.1:0"},
+		{name: CaptureHTTPS, addr: "127.0.0.1:0", wrap: func(net.Listener) (net.Listener, error) {
+			return nil, errors.New("no TLS")
+		}},
+	}
+	err := openAll(t.Context(), servers)
+	if err == nil || !strings.Contains(err.Error(), "capture_https listener: no TLS") {
+		t.Fatalf("openAll = %v", err)
+	}
+	if len(opened) != 2 {
+		t.Fatalf("%d listeners opened", len(opened))
+	}
+	for _, ln := range opened {
+		d := net.Dialer{Timeout: time.Second}
+		if c, err := d.DialContext(t.Context(), "tcp", ln.Addr().String()); err == nil {
+			_ = c.Close()
+			t.Errorf("listener on %s left open", ln.Addr())
+		}
+	}
+}

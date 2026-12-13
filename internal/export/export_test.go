@@ -435,6 +435,9 @@ func TestExportOverTLS(t *testing.T) {
 	}{
 		{"shop.example", []byte("shop.example"), false},
 		{"Shop.Example:8443", []byte("shop.EXAMPLE"), false},
+		// Clients drop the dot at the end of a name from the server name.
+		{"shop.example.", []byte("shop.example"), false},
+		{"shop.example.:8443", []byte("shop.example"), false},
 		{"shop.example", []byte("other.example"), true},
 		{"shop.example", nil, true},
 		{"192.0.2.1:8443", nil, false},

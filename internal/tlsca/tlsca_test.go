@@ -6,11 +6,14 @@ package tlsca
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -398,5 +401,105 @@ func TestIssuerStopsAtTheCA(t *testing.T) {
 	now = end
 	if _, err := iss.leaf(leafKey{name: "b.example"}); err == nil {
 		t.Error("a leaf was made after the CA expired")
+	}
+}
+
+// gatedSigner signs only once gate is closed, and says when it was asked.
+type gatedSigner struct {
+	crypto.Signer
+	asked chan struct{}
+	gate  chan struct{}
+}
+
+func (g *gatedSigner) Sign(r io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	select {
+	case g.asked <- struct{}{}:
+	default:
+	}
+	<-g.gate
+	return g.Signer.Sign(r, digest, opts)
+}
+
+func TestIssuerSignsOutsideTheLock(t *testing.T) {
+	t.Parallel()
+	ca := load(t, t.TempDir(), time.Now())
+	iss, err := NewIssuer(ca, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached, err := iss.leaf(leafKey{name: "cached.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &gatedSigner{Signer: ca.key, asked: make(chan struct{}, 1), gate: make(chan struct{})}
+	ca.key = g
+
+	// A client asks for a new host, and its leaf waits for the CA.
+	type result struct {
+		cert *tls.Certificate
+		err  error
+	}
+	slow := make(chan result, 2)
+	go func() {
+		c, err := iss.leaf(leafKey{name: "new.example"})
+		slow <- result{c, err}
+	}()
+	<-g.asked
+	// A second client for the same host waits for the same leaf.
+	go func() {
+		c, err := iss.leaf(leafKey{name: "new.example"})
+		slow <- result{c, err}
+	}()
+
+	// A client of a cached host is not held up meanwhile.
+	got := make(chan *tls.Certificate, 1)
+	go func() {
+		c, _ := iss.leaf(leafKey{name: "cached.example"})
+		got <- c
+	}()
+	select {
+	case c := <-got:
+		if c != cached {
+			t.Error("the cached host got another leaf")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a cached host waited for a leaf of another host")
+	}
+
+	close(g.gate)
+	a, b := <-slow, <-slow
+	if a.err != nil || b.err != nil || a.cert != b.cert {
+		t.Errorf("two clients of one new host: %v %v, same leaf %v", a.err, b.err, a.cert == b.cert)
+	}
+	if n := iss.Leaves(); n != 2 {
+		t.Errorf("cache holds %d leaves, want 2", n)
+	}
+}
+
+// failingSigner never signs.
+type failingSigner struct{ crypto.Signer }
+
+func (failingSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	return nil, errors.New("no signature")
+}
+
+func TestIssuerDoesNotCacheFailures(t *testing.T) {
+	t.Parallel()
+	ca := load(t, t.TempDir(), time.Now())
+	iss, err := NewIssuer(ca, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := ca.key
+	ca.key = failingSigner{good}
+	if _, err := iss.leaf(leafKey{name: "a.example"}); err == nil {
+		t.Fatal("a leaf without a signature")
+	}
+	if n := iss.Leaves(); n != 0 {
+		t.Errorf("a failure was cached: %d leaves", n)
+	}
+	ca.key = good
+	if _, err := iss.leaf(leafKey{name: "a.example"}); err != nil {
+		t.Errorf("the next client did not try again: %v", err)
 	}
 }

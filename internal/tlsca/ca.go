@@ -143,8 +143,7 @@ func parse(certPEM, keyPEM []byte, now time.Time) (*CA, error) {
 	return &CA{cert: cert, key: key}, nil
 }
 
-// create makes a new CA and writes it to dir. Each file is written under a
-// temporary name and renamed when it is complete, the key before the
+// create makes a new CA and writes it to dir, the key before the
 // certificate, so that a crash leaves no certificate without its key.
 func create(dir string, now time.Time) (*CA, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -192,16 +191,19 @@ func create(dir string, now time.Time) (*CA, error) {
 }
 
 // writeFile writes b to name in dir with mode 0600. The file must not exist:
-// a CA is never overwritten.
+// a CA is never overwritten. The file is created exclusively instead of
+// being renamed or linked into place, because the data directory may be a
+// mount without hard links; a file cut short by a crash is refused by Load,
+// which says how to start over.
 func writeFile(dir, name string, b []byte) (err error) {
-	f, err := os.CreateTemp(dir, "."+name+".*") // mode 0600
+	path := filepath.Join(dir, name)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // G304: the configured data directory and a constant file name
 	if err != nil {
 		return err
 	}
-	tmp := f.Name()
 	defer func() {
 		if err != nil {
-			_ = os.Remove(tmp)
+			_ = os.Remove(path)
 		}
 	}()
 	if _, err := f.Write(b); err != nil {
@@ -212,15 +214,7 @@ func writeFile(dir, name string, b []byte) (err error) {
 		_ = f.Close()
 		return err
 	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	// A hard link fails if the target exists, where a rename would
-	// replace it.
-	if err := os.Link(tmp, filepath.Join(dir, name)); err != nil {
-		return err
-	}
-	return os.Remove(tmp)
+	return f.Close()
 }
 
 // serialNumber returns a random positive serial number of 127 bits.

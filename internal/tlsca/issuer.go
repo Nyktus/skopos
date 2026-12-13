@@ -56,9 +56,13 @@ type leafKey struct {
 	rsa  bool
 }
 
+// leafEntry is a leaf in the cache, or one that is being made: ready is
+// closed when cert or err is set.
 type leafEntry struct {
-	key  leafKey
-	cert *tls.Certificate
+	key   leafKey
+	ready chan struct{}
+	cert  *tls.Certificate
+	err   error
 	// renew is when the leaf is made again.
 	renew time.Time
 }
@@ -165,36 +169,60 @@ func dnsName(s string) (string, bool) {
 }
 
 // leaf returns the cached leaf for k or makes one. Making a leaf costs one
-// signature of the CA; it happens under the lock, so that a burst of
-// clients asking for the same new host makes it once.
+// signature of the CA. It happens outside the lock, so that clients of
+// cached hosts never wait for a client that asks for a new one; clients
+// asking for the same new host wait for the one leaf being made.
 func (i *Issuer) leaf(k leafKey) (*tls.Certificate, error) {
 	now := i.now()
 	i.mu.Lock()
-	defer i.mu.Unlock()
 	if el, ok := i.leaves[k]; ok {
 		e := el.Value.(*leafEntry) //nolint:forcetypeassert // the list holds nothing else
-		if now.Before(e.renew) {
-			i.order.MoveToFront(el)
-			return e.cert, nil
+		select {
+		case <-e.ready:
+			if now.Before(e.renew) {
+				i.order.MoveToFront(el)
+				i.mu.Unlock()
+				return e.cert, nil
+			}
+			i.remove(el)
+		default:
+			// Being made by another client.
+			i.mu.Unlock()
+			<-e.ready
+			return e.cert, e.err
 		}
-		i.order.Remove(el)
-		delete(i.leaves, k)
 	}
-	cert, err := i.make(k, now)
-	if err != nil {
-		return nil, err
-	}
-	renew := now.Add(leafValidity / 2)
-	if cert.Leaf.NotAfter.Before(renew) {
-		renew = cert.Leaf.NotAfter
-	}
-	i.leaves[k] = i.order.PushFront(&leafEntry{key: k, cert: cert, renew: renew})
+	e := &leafEntry{key: k, ready: make(chan struct{})}
+	el := i.order.PushFront(e)
+	i.leaves[k] = el
 	for i.order.Len() > MaxLeaves {
-		last := i.order.Back()
-		i.order.Remove(last)
-		delete(i.leaves, last.Value.(*leafEntry).key) //nolint:forcetypeassert // the list holds nothing else
+		i.remove(i.order.Back())
 	}
-	return cert, nil
+	i.mu.Unlock()
+
+	cert, err := i.make(k, now)
+
+	i.mu.Lock()
+	e.cert, e.err = cert, err
+	if err == nil {
+		e.renew = now.Add(leafValidity / 2)
+		if cert.Leaf.NotAfter.Before(e.renew) {
+			e.renew = cert.Leaf.NotAfter
+		}
+	} else if i.leaves[k] == el {
+		// A failure is not cached: the next client tries again.
+		i.remove(el)
+	}
+	close(e.ready)
+	i.mu.Unlock()
+	return cert, err
+}
+
+// remove drops a leaf from the cache. A client waiting for it still gets
+// it.
+func (i *Issuer) remove(el *list.Element) {
+	i.order.Remove(el)
+	delete(i.leaves, el.Value.(*leafEntry).key) //nolint:forcetypeassert // the list holds nothing else
 }
 
 // make signs a leaf for k. It is valid for leafValidity, but not beyond the

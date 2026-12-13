@@ -175,6 +175,9 @@ func (in *Input) serverNameDiffers(host string) bool {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		name = h
 	}
+	// A server name never ends in a dot (crypto/tls refuses one), a Host
+	// field may.
+	name = strings.TrimSuffix(name, ".")
 	if ip, err := netip.ParseAddr(strings.Trim(name, "[]")); err == nil {
 		// Clients send no server name for an address.
 		return t.ServerName != nil && string(t.ServerName) != ip.String()

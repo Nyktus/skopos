@@ -227,21 +227,8 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 		return errors.New("no role to run")
 	}
 
-	// Open every listener before serving any, so that a port conflict stops
-	// the process before it accepts a single request.
-	for i := range servers {
-		ln, err := listen(ctx, servers[i].addr)
-		if err != nil {
-			closeAll(servers)
-			return fmt.Errorf("%s listener: %w", servers[i].name, err)
-		}
-		servers[i].ln = ln
-		if servers[i].wrap != nil {
-			if servers[i].ln, err = servers[i].wrap(ln); err != nil {
-				closeAll(servers)
-				return fmt.Errorf("%s listener: %w", servers[i].name, err)
-			}
-		}
+	if err := openAll(ctx, servers); err != nil {
+		return err
 	}
 
 	errs := make(chan error, len(servers))
@@ -326,6 +313,30 @@ func shutdown(ctx context.Context, servers []listener) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// openAll opens every listener before any serves, so that a port conflict
+// stops the process before it accepts a single request. On a failure, it
+// closes what it opened.
+func openAll(ctx context.Context, servers []listener) error {
+	for i := range servers {
+		ln, err := listen(ctx, servers[i].addr)
+		if err != nil {
+			closeAll(servers)
+			return fmt.Errorf("%s listener: %w", servers[i].name, err)
+		}
+		if servers[i].wrap != nil {
+			wrapped, err := servers[i].wrap(ln)
+			if err != nil {
+				_ = ln.Close()
+				closeAll(servers)
+				return fmt.Errorf("%s listener: %w", servers[i].name, err)
+			}
+			ln = wrapped
+		}
+		servers[i].ln = ln
+	}
+	return nil
 }
 
 func closeAll(servers []listener) {
