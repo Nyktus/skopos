@@ -79,7 +79,12 @@ describe('search and filters', () => {
     const w = await open('/?group=1');
     await w.find('.filters__toggle').trigger('click');
     await w.find('input[name="method"]').setValue('POST');
+    // An empty time field shows no date of its own, which Safari would
+    // put there in grey as if it filtered the list.
+    expect(w.find('input[name="since"]').classes()).toContain('input--empty');
     await w.find('input[name="since"]').setValue('2026-12-13T10:00');
+    expect(w.find('input[name="since"]').classes()).not.toContain('input--empty');
+    expect(w.find('input[name="until"]').classes()).toContain('input--empty');
     await w.find('input[name="until"]').setValue('2026-12-13T11:30:15');
     await w.find('input[name="body_min"]').setValue('10');
     await w.find('input[name="body_max"]').setValue('0');

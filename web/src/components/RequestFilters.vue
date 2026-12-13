@@ -175,6 +175,7 @@ function clear() {
         <input
           v-model="since"
           class="input"
+          :class="{ 'input--empty': !since }"
           type="datetime-local"
           step="1"
           name="since"
@@ -185,6 +186,7 @@ function clear() {
         <input
           v-model="until"
           class="input"
+          :class="{ 'input--empty': !until }"
           type="datetime-local"
           step="1"
           name="until"
@@ -254,6 +256,13 @@ function clear() {
 </template>
 
 <style scoped>
+/* Safari fills an empty date field with a date and time in grey, which reads
+   like a value that filters the list. Empty and not being edited, the
+   field shows nothing. */
+.input--empty:not(:focus)::-webkit-datetime-edit {
+  opacity: 0;
+}
+
 .filters {
   display: grid;
   gap: var(--space-1);
