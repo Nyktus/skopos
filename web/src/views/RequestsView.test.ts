@@ -145,6 +145,39 @@ describe('RequestsView', () => {
     expect(w.findAll('.slip')).toHaveLength(100);
   });
 
+  it('drops the list after "100+" when the filter changed before it arrived', async () => {
+    const events = fakeEvents();
+    const state = { requests: summaries(1) };
+    const held: (() => void)[] = [];
+    let wantHold = false;
+    server({
+      get requests() {
+        return state.requests;
+      },
+      special: (c) => {
+        if (wantHold && c.url === '/api/requests?limit=100') {
+          return new Promise((resolve) => {
+            held.push(() => resolve(json(200, { requests: [...state.requests].reverse().slice(0, 100), next_before: 100 })));
+          });
+        }
+        return undefined;
+      },
+    });
+    const w = await open('/');
+    state.requests.push(...summaries(150, 2, 2));
+    events.current().send('["requests"]');
+    await flushPromises();
+    wantHold = true;
+    await w.find('.slips__waiting').trigger('click');
+    await flushPromises();
+    await w.findAll('.band .tile')[0]?.trigger('click');
+    await flushPromises();
+    held[0]?.();
+    await flushPromises();
+    expect(router.currentRoute.value.fullPath).toBe('/?group=1');
+    expect(slipTexts(w)).toEqual(['/hooks/1']);
+  });
+
   it('shows requests at once in an empty list, where nothing can move', async () => {
     const events = fakeEvents();
     const state = { requests: [] as Summary[] };
@@ -172,14 +205,19 @@ describe('RequestsView', () => {
   });
 
   it('starts and stops a group from its tile in the band, and says so', async () => {
+    const stoppedHooks = apiGroup({ id: 1, path_prefix: '/hooks', running: false, window: null, last_stop: 'manual', last_window: { id: 7, started_at: '2026-12-12T13:58:02.114207Z', stopped_at: '2026-12-12T14:00:00.000000Z', stop_reason: 'manual', limit: 25, captured: 3 } });
+    let stopped = false;
     const { calls } = server({
       requests: [],
-      special: (c) =>
-        c.method === 'POST' && c.url === '/api/groups/1/stop'
-          ? json(200, { group: apiGroup({ id: 1, path_prefix: '/hooks', running: false, window: null, last_stop: 'manual', last_window: { id: 7, started_at: '2026-12-12T13:58:02.114207Z', stopped_at: '2026-12-12T14:00:00.000000Z', stop_reason: 'manual', limit: 25, captured: 3 } }), capture_updated: false })
-          : c.method === 'POST' && c.url === '/api/groups/2/start'
-            ? json(404, { error: { code: 'not_found', message: 'not found' } })
-            : undefined,
+      special: (c) => {
+        if (c.method === 'POST' && c.url === '/api/groups/1/stop') {
+          stopped = true;
+          return json(200, { group: stoppedHooks, capture_updated: false });
+        }
+        if (c.method === 'POST' && c.url === '/api/groups/2/start') return json(404, { error: { code: 'not_found', message: 'not found' } });
+        if (c.url === '/api/groups' && stopped) return json(200, { groups: [stoppedHooks, apiGroup({ id: 2, path_prefix: '/', running: false, window: null })] });
+        return undefined;
+      },
     });
     const w = await open('/');
     const buttons = w.findAll('.band__run');
@@ -327,6 +365,91 @@ describe('RequestsView', () => {
     expect(status()).not.toContain(markup);
   });
 
+  it('pauses the band while a group is started, so that an answer from before cannot land after it', async () => {
+    let release = () => {};
+    let groupsCalls = 0;
+    server({
+      requests: [],
+      special: (c) => {
+        if (c.method === 'POST' && c.url === '/api/groups/2/start') {
+          return new Promise((resolve) => {
+            release = () => resolve(json(200, { group: apiGroup({ id: 2, path_prefix: '/' }), capture_updated: true }));
+          });
+        }
+        if (c.url === '/api/groups') groupsCalls++;
+        return undefined;
+      },
+    });
+    const events = fakeEvents();
+    const w = await open('/');
+    await w.findAll('.band__run')[1]?.trigger('click');
+    const before = groupsCalls;
+    events.current().send('["groups"]');
+    await flushPromises();
+    expect(groupsCalls).toBe(before);
+    release();
+    await flushPromises();
+    expect(groupsCalls).toBe(before + 1);
+  });
+
+  it('keeps the filter in the link of a slip, for a request opened in a new tab', async () => {
+    server({ requests: summaries(1) });
+    const w = await open('/?group=1');
+    expect(w.find('.slip').attributes('href')).toBe('/requests/1?group=1');
+  });
+
+  it('does not show taken requests twice when a load from before lands after them', async () => {
+    const events = fakeEvents();
+    const state = { requests: summaries(2) };
+    const held: (() => void)[] = [];
+    server({
+      get requests() {
+        return state.requests;
+      },
+      special: (c) => {
+        // The second count above 2 waits until the test lets it answer.
+        if (c.url === '/api/requests?after=2&limit=100' && state.requests.length === 4) {
+          return new Promise((resolve) => {
+            held.push(() => resolve(json(200, { requests: [...state.requests].reverse().filter((r) => r.id > 2), next_before: null })));
+          });
+        }
+        return undefined;
+      },
+    });
+    const w = await open('/');
+    state.requests.push(...summaries(1, 1, 3));
+    events.current().send('["requests"]');
+    await flushPromises();
+    expect(w.find('.slips__waiting').text()).toBe('1 new request');
+    state.requests.push(...summaries(1, 1, 4));
+    events.current().send('["requests"]');
+    await flushPromises();
+    expect(held).toHaveLength(1);
+    // Request 3 is taken in while the count from before it is on its way.
+    await w.find('.slips__waiting').trigger('click');
+    held[0]?.();
+    await flushPromises();
+    const ids = w.findAll('.slip').map((x) => x.attributes('href'));
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toEqual(['/requests/3', '/requests/2', '/requests/1']);
+    expect(w.find('.slips__waiting').text()).toBe('1 new request');
+  });
+
+  it('keeps requests beyond the part a check of the groups covers', async () => {
+    const events = fakeEvents();
+    const state = { requests: summaries(1100) };
+    server(state);
+    const w = await open('/');
+    for (let i = 0; i < 10; i++) {
+      await w.find('.slips__end .button').trigger('click');
+      await flushPromises();
+    }
+    expect(w.findAll('.slip')).toHaveLength(1100);
+    events.current().send('["groups"]');
+    await flushPromises();
+    expect(w.findAll('.slip')).toHaveLength(1100);
+  });
+
   it('loads older requests from the button without changing the request that is open', async () => {
     server({ requests: summaries(150), details: { 120: apiDetail('GET / HTTP/1.1\r\n\r\n') } });
     const w = await open('/requests/120');
@@ -460,6 +583,20 @@ describe('RequestsView detail', () => {
     expect(w.find('b').exists()).toBe(false);
     expect(w.text()).toContain('Decoded from the chunked framing');
     expect(w.find('a[href="/api/requests/1/body/decoded"]').exists()).toBe(true);
+  });
+
+  it('shows an empty decoded body as empty, without asking for it', async () => {
+    const { calls } = server({
+      requests: summaries(1),
+      details: { 1: apiDetail('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n', { request: { body_size: 5, body_stored: 5 }, body: { framing: 'chunked', chunks: [], decoded_size: 0, decode: 'complete', trailer_fields: [] } }) },
+      special: (c) => (c.url === '/api/requests/1/body' ? bytesAnswer(206, enc.encode('0\r\n\r\n'), { 'Content-Range': 'bytes 0-4/5' }) : undefined),
+    });
+    const w = await open('/requests/1');
+    await w.findAll('[role="tab"]')[3]?.trigger('click');
+    await w.findAll('.detail__mode')[1]?.trigger('click');
+    await flushPromises();
+    expect(calls.some((c) => c.url.endsWith('/body/decoded'))).toBe(false);
+    expect(w.find('.detail__body').text()).toBe('The decoded body is empty.');
   });
 
   it('says when a request no longer exists and leads back to the list', async () => {

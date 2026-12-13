@@ -228,6 +228,13 @@ describe('Base64', () => {
     expect(part.total).toBe(10000);
   });
 
+  it('reads a range the server cannot satisfy for an empty body as an empty body', async () => {
+    fakeApi(() => ({ ...json(416, { error: { code: 'range_not_satisfiable', message: 'the range is outside the bytes' } }), headers: { 'Content-Range': 'bytes */0' } }));
+    expect(await getBody(5, true, 4)).toEqual({ bytes: new Uint8Array(), total: 0 });
+    fakeApi(() => ({ ...json(416, { error: { code: 'range_not_satisfiable', message: 'the range is outside the bytes' } }), headers: { 'Content-Range': 'bytes */9' } }));
+    expect((await failure(getBody(5, true, 4))).status).toBe(416);
+  });
+
   it('refuses a part without its size, and turns an error of a download into a sentence', async () => {
     fakeApi(() => bytesAnswer(206, new Uint8Array([1])));
     expect((await failure(getBody(5, false, 4))).kind).toBe('invalid');

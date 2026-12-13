@@ -4,6 +4,8 @@
 import { mount, RouterLinkStub } from '@vue/test-utils';
 import { afterEach, describe, expect, it } from 'vitest';
 import { nextTick } from 'vue';
+import { createMemoryHistory } from 'vue-router';
+import { createAppRouter } from '../router';
 import { utf8 } from '../lib/bytes';
 import type { GroupView, RequestSlip } from '../model';
 import ByteText from './ByteText';
@@ -181,7 +183,7 @@ describe('RequestSlips', () => {
   afterEach(() => mounted?.unmount());
 
   it('steps with J and K and ignores keys typed into a field', async () => {
-    mounted = mount(RequestSlips, { props: { requests, selected: '3', waiting: 0 }, attachTo: document.body });
+    mounted = mount(RequestSlips, { props: { requests, selected: '3', waiting: 0 }, attachTo: document.body, global: { plugins: [createAppRouter(createMemoryHistory())] } });
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'j' }));
     expect(mounted.emitted('select')?.[0]).toEqual(['2', 'key']);
     await mounted.setProps({ selected: '2' });
@@ -196,14 +198,14 @@ describe('RequestSlips', () => {
   });
 
   it('shows a hostile target as text and a request without one as malformed', () => {
-    mounted = mount(RequestSlips, { props: { requests: [slip('2', utf8(markup)), { ...slip('1', null), method: null }], selected: null, waiting: 0 } });
+    mounted = mount(RequestSlips, { props: { requests: [slip('2', utf8(markup)), { ...slip('1', null), method: null }], selected: null, waiting: 0 }, global: { plugins: [createAppRouter(createMemoryHistory())] } });
     expect(mounted.find('img').exists()).toBe(false);
     expect(mounted.text()).toContain(markup);
     expect(mounted.text()).toContain('Malformed request');
   });
 
   it('holds new requests behind a button instead of moving the list', async () => {
-    mounted = mount(RequestSlips, { props: { requests, selected: '3', waiting: 3 } });
+    mounted = mount(RequestSlips, { props: { requests, selected: '3', waiting: 3 }, global: { plugins: [createAppRouter(createMemoryHistory())] } });
     const button = mounted.find('.slips__waiting');
     expect(button.text()).toBe('3 new requests');
     await button.trigger('click');

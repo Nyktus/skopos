@@ -11,7 +11,7 @@ import RequestPane from '../components/RequestPane.vue';
 import RequestSlips from '../components/RequestSlips.vue';
 import { groupName, groupView } from '../lib/groups';
 import { useAborts, useLive, type LiveKind } from '../lib/live';
-import { pageSize, slipOf } from '../lib/requests';
+import { maxHeldCheck, pageSize, slipOf } from '../lib/requests';
 import { clock } from '../lib/time';
 import { status } from '../stores/status';
 
@@ -43,8 +43,10 @@ const runError = ref('');
 // What a screen reader hears: a step with the keys and new arrivals. It
 // names the request by its ID, time and group, never by captured bytes.
 const announcement = ref('');
-// Every change of the filter starts a new generation; an answer of an older
-// one is dropped.
+// Every change of the list from outside a load (filter, waiting requests
+// taken in, older ones added) starts a new generation; an answer that was
+// asked for in an older one is dropped, because it describes a list that
+// no longer exists.
 let generation = 0;
 
 // The group filter from the address, in the canonical form of an ID.
@@ -67,7 +69,8 @@ const slips = computed(() => summaries.value.map((r) => slipOf(r, nameOf(r.group
 const filterName = computed(() => (filter.value === null ? '' : nameOf(filter.value)));
 
 // The band: groups and counts together, so that the counts belong to the
-// groups.
+// groups. It waits while a group is started or stopped from it, so that an
+// answer from before the change cannot land after it.
 useLive(
   async (s) => {
     const [g, st] = await Promise.all([listGroups(s), getStatus(s)]);
@@ -77,6 +80,7 @@ useLive(
   },
   {
     kinds: ['groups', 'requests', 'status'],
+    paused: computed(() => running.value !== null),
     onError: (err) => {
       bandError.value = err instanceof ApiError ? err.message : 'The groups could not be loaded.';
     },
@@ -111,16 +115,25 @@ const { refresh } = useLive(
       return;
     }
     const top = summaries.value[0]?.id ?? 0;
+    const heldLimit = Math.min(summaries.value.length, maxHeldCheck);
     const [above, held] = await Promise.all([
       listRequests({ group, after: top, limit: pageSize }, sig),
-      changed.includes('groups') ? listRequests({ group, before: top + 1, limit: Math.min(summaries.value.length, 1000) }, sig) : null,
+      changed.includes('groups') ? listRequests({ group, before: top + 1, limit: heldLimit }, sig) : null,
     ]);
-    if (gen !== generation) return;
+    if (gen !== generation) {
+      // The list changed meanwhile; ask again for the list as it is now.
+      refresh();
+      return;
+    }
     waiting.value = above.requests;
     waitingMore.value = above.nextBefore !== null;
     if (held) {
+      // The answer covers the list down to its last ID when it is full;
+      // anything older was not checked and stays.
       const keep = new Set(held.requests.map((r) => r.id));
-      summaries.value = summaries.value.filter((r) => keep.has(r.id));
+      const last = held.requests.at(-1)?.id;
+      const floor = held.requests.length === heldLimit && last !== undefined ? last : 0;
+      summaries.value = summaries.value.filter((r) => keep.has(r.id) || r.id < floor);
     }
     listError.value = '';
   },
@@ -144,27 +157,31 @@ watch(filter, () => {
 });
 
 function showWaiting() {
+  const gen = ++generation;
   if (waitingMore.value) {
     // More arrived than were counted: the list starts again at the top.
+    // The old list stays until the new one is there.
     const known = new Set(summaries.value.map((r) => r.id));
-    generation++;
-    summaries.value = [];
-    listed.value = true;
     void listRequests({ group: filter.value, limit: pageSize }, signal)
       .then((page) => {
+        if (gen !== generation) return;
         fresh.value = page.requests.filter((r) => !known.has(r.id)).map((r) => String(r.id));
         summaries.value = page.requests;
         nextBefore.value = page.nextBefore;
         waiting.value = [];
         waitingMore.value = false;
+        listError.value = '';
       })
       .catch((err: unknown) => {
+        if (gen !== generation || isAborted(err)) return;
         listError.value = err instanceof ApiError ? err.message : 'The requests could not be loaded.';
       });
     return;
   }
-  fresh.value = waiting.value.map((r) => String(r.id));
-  summaries.value = [...waiting.value, ...summaries.value];
+  const known = new Set(summaries.value.map((r) => r.id));
+  const taken = waiting.value.filter((r) => !known.has(r.id));
+  fresh.value = taken.map((r) => String(r.id));
+  summaries.value = [...taken, ...summaries.value];
   waiting.value = [];
 }
 
@@ -178,7 +195,7 @@ watch(
 async function loadOlder(selectNext = false) {
   if (loadingOlder.value || nextBefore.value === null) return;
   loadingOlder.value = true;
-  const gen = generation;
+  const gen = ++generation;
   try {
     const page = await listRequests({ group: filter.value, before: nextBefore.value, limit: pageSize }, signal);
     if (gen !== generation) return;

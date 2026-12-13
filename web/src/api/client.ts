@@ -610,6 +610,11 @@ export async function getBody(id: number, decoded: boolean, max: number, signal?
     }
     throw new ApiError('network', 'The server cannot be reached. Check the connection.');
   }
+  // A range of an empty body cannot be satisfied; the server says so with
+  // the size 0, which is an empty body, not an error.
+  if (res.status === 416 && /^bytes \*\/0$/.test(res.headers.get('Content-Range') ?? '')) {
+    return { bytes: new Uint8Array(), total: 0 };
+  }
   if (res.status !== 200 && res.status !== 206) {
     let data: unknown;
     if (/^application\/json\b/i.test(res.headers.get('Content-Type') ?? '')) {

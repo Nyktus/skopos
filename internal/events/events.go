@@ -21,7 +21,10 @@ import (
 type Kind uint8
 
 // The kinds of data that change. Groups covers everything a change of the
-// groups touches, the requests a deleted group took with it included.
+// groups through the API touches, the requests a deleted group took with it
+// included. The counts of a capture window and its stop at the limit change
+// with every stored request and come with Requests, so that a view of the
+// list is not read again for each of them.
 const (
 	Requests Kind = 1 << iota
 	Groups

@@ -13,6 +13,10 @@ import { segments, size } from './bytes';
 // The length of a page of the list of requests.
 export const pageSize = 100;
 
+// The most requests one list request asks for, the limit of the API; a
+// check of the requests the list holds covers at most this many.
+export const maxHeldCheck = 1000;
+
 // The preview of a body: no more is loaded for the detail of a request.
 export const previewBytes = 64 * 1024;
 

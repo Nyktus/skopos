@@ -4,6 +4,7 @@ SPDX-License-Identifier: Apache-2.0
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { size } from '../lib/bytes';
 import { clock } from '../lib/time';
 import type { RequestSlip } from '../model';
@@ -60,6 +61,14 @@ watch(
 );
 
 const links = new Map<string, HTMLElement>();
+const router = useRouter();
+const route = useRoute();
+
+// The link of a slip keeps the query of the page, such as the group filter,
+// so that a request opened in a new tab shows the same list around it.
+function hrefOf(id: string): string {
+  return router.resolve({ name: 'request', params: { id }, query: route.query }).href;
+}
 
 function setLink(el: unknown, id: string) {
   if (el instanceof HTMLElement) links.set(id, el);
@@ -135,7 +144,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           :ref="(el) => setLink(el, r.id)"
           class="slip"
           :class="{ 'slip--fresh': fresh?.includes(r.id) }"
-          :href="`/requests/${r.id}`"
+          :href="hrefOf(r.id)"
           :aria-current="selected === r.id ? 'true' : undefined"
           @click.exact.prevent="emit('select', r.id, 'click')"
         >

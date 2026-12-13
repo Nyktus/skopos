@@ -82,6 +82,11 @@ async function setMode(want: boolean) {
   decoded.value = want;
   bodyError.value = '';
   if (!want || decodedPart.value) return;
+  // An empty decoded body needs no request.
+  if (c.body.decodedSize === 0) {
+    decodedPart.value = { bytes: new Uint8Array(), total: 0 };
+    return;
+  }
   bodyCtrl?.abort();
   const ctrl = new AbortController();
   bodyCtrl = ctrl;

@@ -41,7 +41,7 @@ Package `internal/api` serves the JSON API under `/api/` on the UI listener. The
 
 ## Live updates
 
-`GET /api/events` keeps the response open and sends an event named `change` whenever data changed, with the kinds as a JSON array: `requests` (new requests are stored), `groups` (a group changed; this covers the requests a deleted group took with it) and `status` (stored bytes or counts of requests that were not recorded). An event carries no data of its own and never a byte of a captured request: the client reads the data through the endpoints above. The stream reads nothing from the store, so it never holds a read transaction open.
+`GET /api/events` keeps the response open and sends an event named `change` whenever data changed, with the kinds as a JSON array: `requests` (new requests are stored), `groups` (a group was changed through the API, including the requests a deleted group took with it; the counts of a capture window and a stop at its limit come with `requests`, because they change with every stored request) and `status` (stored bytes or counts of requests that were not recorded). An event carries no data of its own and never a byte of a captured request: the client reads the data through the endpoints above. The stream reads nothing from the store, so it never holds a read transaction open.
 
 - In one process, the capture role reports every batch it wrote and the group service every change. Separate processes will report through the database; the stream stays the same.
 - A stream sends at most one event per second. The first change after a quiet second goes out at once; later ones are merged into the next event, so that a stream that cannot keep up costs no memory and a busy capture listener does not flood the UI with reads.
