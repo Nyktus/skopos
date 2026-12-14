@@ -158,6 +158,14 @@ const helloSummary = computed(() => {
     .join(' · ');
 });
 
+// breakable cuts a raw form of JA4 or a registry name after each comma and
+// underscore, where a long line may break, so that no line starts with a
+// separator and a long name fills its first line. Both come from the server,
+// never from captured bytes.
+function breakable(form: string): string[] {
+  return form.split(/(?<=[,_])/);
+}
+
 function hex(code: number): string {
   return `0x${code.toString(16).padStart(4, '0')}`;
 }
@@ -258,14 +266,16 @@ function onTabKey(event: KeyboardEvent, i: number) {
         <div v-if="request.tls">
           <dt>ALPN offered</dt><dd class="mono">
             <template v-if="request.tls.alpn">
-              <span
+              <!-- The separator is text, so that a copied list keeps it. -->
+              <template
                 v-for="(p, i) in request.tls.alpn"
                 :key="i"
-                class="detail__alpn"
-              ><ByteText
-                :bytes="p"
-                :max-chars="40"
-              /></span>
+              >
+                <span v-if="i > 0">{{ ', ' }}</span><span class="detail__alpn"><ByteText
+                  :bytes="p"
+                  :max-chars="40"
+                /></span>
+              </template>
             </template>
             <template v-else>
               none
@@ -317,7 +327,10 @@ function onTabKey(event: KeyboardEvent, i: number) {
         <dl class="detail__forms">
           <div>
             <dt>ja4_r</dt><dd class="mono">
-              {{ hello.ja4R }}
+              <span
+                v-for="(part, i) in breakable(hello.ja4R)"
+                :key="i"
+              >{{ part }}<wbr></span>
             </dd>
           </div>
           <div>
@@ -327,7 +340,10 @@ function onTabKey(event: KeyboardEvent, i: number) {
           </div>
           <div>
             <dt>ja4_ro</dt><dd class="mono">
-              {{ hello.ja4RO }}
+              <span
+                v-for="(part, i) in breakable(hello.ja4RO)"
+                :key="i"
+              >{{ part }}<wbr></span>
             </dd>
           </div>
         </dl>
@@ -352,10 +368,14 @@ function onTabKey(event: KeyboardEvent, i: number) {
               <li
                 v-for="(c, i) in l.codes"
                 :key="i"
+                class="mono"
                 :class="{ 'detail__code--grease': c.grease }"
               >
                 <!-- A space of its own, so that a copied list keeps code and name apart. -->
-                <span class="mono">{{ hex(c.code) }}</span>{{ ' ' }}<span>{{ c.grease ? 'GREASE' : (c.name ?? '') }}</span>
+                {{ hex(c.code) }} <span
+                  v-for="(part, j) in breakable(c.grease ? 'GREASE' : (c.name ?? ''))"
+                  :key="j"
+                >{{ part }}<wbr></span>
               </li>
             </ol>
           </section>
@@ -693,9 +713,6 @@ function onTabKey(event: KeyboardEvent, i: number) {
   color: var(--ink-2);
 }
 
-.detail__alpn + .detail__alpn::before {
-  content: ", ";
-}
 
 .detail__ja4 {
   color: var(--turquoise-ink);
@@ -765,8 +782,11 @@ function onTabKey(event: KeyboardEvent, i: number) {
 }
 
 /* Text flow, not flex: the space between code and name stays a character
-   that a copied selection keeps. */
+   that a copied selection keeps. A long name wraps under itself, past the
+   code and its space: seven characters of the monospaced face. */
 .detail__codes li {
+  padding-left: 7ch;
+  text-indent: -7ch;
   overflow-wrap: anywhere;
 }
 

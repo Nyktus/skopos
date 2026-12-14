@@ -421,6 +421,8 @@ describe('RequestDetailView', () => {
     expect(meta).toContain(markup);
     expect(w.find('.detail__meta img').exists()).toBe(false);
     expect(w.findAll('.detail__alpn')).toHaveLength(2);
+    // The separator is text: a copied list keeps it.
+    expect(w.find('.detail__meta').element.textContent).toMatch(/h2, \S/);
     // A bidirectional control in a protocol is shown as a marker.
     expect(w.findAll('.detail__alpn')[1]?.text()).not.toContain('\u202e');
 
@@ -470,10 +472,15 @@ describe('RequestDetailView', () => {
     expect(link.attributes('href')).toBe(`/requests/1?ja4=${fp}`);
     const hello = w.find('.detail__hello');
     expect(hello.find('summary').text()).toBe('ClientHello: 3 cipher suites · 1 extension · 0 signature algorithms');
-    expect(hello.text()).toContain('t13d1516h2_1301_0005');
+    // The raw forms keep their exact text and may break after a separator.
+    const forms = hello.findAll('.detail__forms dd');
+    expect(forms[0]?.element.textContent?.trim()).toBe('t13d1516h2_1301_0005');
+    expect(forms[2]?.element.textContent?.trim()).toBe('t13d1516h2_1301_0000,0005');
+    expect(forms[2]?.findAll('wbr')).toHaveLength(4);
     const ciphers = hello.findAll('section')[0]?.findAll('li') ?? [];
-    expect(ciphers.map((li) => li.text())).toEqual(['0x1a1a GREASE', '0x1301 TLS_AES_128_GCM_SHA256', '0xff85']);
+    expect(ciphers.map((li) => li.element.textContent?.trim())).toEqual(['0x1a1a GREASE', '0x1301 TLS_AES_128_GCM_SHA256', '0xff85']);
     expect(ciphers[0]?.classes()).toContain('detail__code--grease');
+    expect(ciphers[1]?.findAll('wbr').length).toBeGreaterThan(1);
     expect(hello.findAll('section')[2]?.text()).toContain('none');
   });
 

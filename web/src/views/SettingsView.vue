@@ -136,7 +136,7 @@ function onJA4(event: Event) {
 <style scoped>
 .settings__error,
 .settings__empty {
-  padding: var(--space-3) var(--space-6);
+  padding: var(--space-3) 0;
 }
 
 .settings__error {
@@ -151,7 +151,8 @@ function onJA4(event: Event) {
 .settings__list {
   display: grid;
   gap: var(--space-5);
-  padding: var(--space-4) var(--space-6) var(--space-6);
+  /* The sheet has its own margins; the list lines up with the title. */
+  padding-top: var(--space-2);
   max-width: 72ch;
 }
 
