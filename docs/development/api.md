@@ -13,13 +13,14 @@ Package `internal/api` serves the JSON API under `/api/` on the UI listener. The
 
 - Every answer but a download of captured bytes is `application/json`, errors of downloads included, with `<`, `>`, `&`, U+2028 and U+2029 escaped. Errors have the form `{"error":{"code":"…","message":"…"}}`. Messages are fixed sentences and never repeat the input, so that a client can show them as they are.
 - Members are in `snake_case`. Times are RFC 3339 in UTC with microseconds, the precision of the store.
-- A change to the groups that the store accepted, but the capture role in the process did not take over, is a success: the answer carries `"capture_updated": false`, and the log says why. The change stays.
+- A change to the groups or the settings that the store accepted, but the capture role in the process did not take over, is a success: the answer carries `"capture_updated": false`, and the log says why. The change stays.
 
 ## Captured bytes
 
 - Every value that comes from a captured request is Base64 in JSON, never text, so that the UI decides how to show each byte. `null` means that Skopos could not read the value.
 - Structure derived from the raw bytes (request line, header fields, query parameters, cookies, chunks) is sent as offsets `[start, end)` into the raw bytes. Only values that are not a piece of the raw bytes are sent as Base64 of their own: a folded header value joined, a percent-decoded query parameter, a cookie of a folded `Cookie` field.
 - `tls` in a request is `null` for plain HTTP, and otherwise holds `version` and `cipher_suite` as numbers with `version_name` and `cipher_suite_name` as crypto/tls names them, and `server_name` (SNI) as Base64, `null` if the client sent none. Lists cut the server name like the other values. The detail adds `alpn`, the application protocols the client offered, each Base64, in its order; `null` without TLS or without the extension.
+- `tls.ja4` is the JA4 fingerprint of the ClientHello, which Skopos computed, `null` when the setting was off. The detail adds `client_hello`, `null` without a fingerprint: the other forms of JA4 (`ja4_r` sorted and not hashed, `ja4_o` in the order of the client and hashed, `ja4_ro` in that order and not hashed) and the lists the fingerprint was computed from, in the order of the client: `cipher_suites`, `extensions` and `signature_schemes`, each entry with its `code`, its `name` (`null` for one Skopos does not know) and `grease` for the values that RFC 8701 reserves and JA4 ignores. Part a of the other forms comes from the stored fingerprint, because the versions of the ClientHello are not kept.
 - The body is not part of the detail of a request, because it can be large. `GET /api/requests/{id}/body` serves the stored bytes and `…/body/decoded` the decoded data of a chunked body, both as `application/octet-stream` with `Content-Disposition: attachment` and support for ranges.
 - A body is framed as `net/http` framed it: `Transfer-Encoding` means chunked and overrides `Content-Length`, except before HTTP/1.1, where `net/http` ignores it.
 - Anomalies are structural oddities that the parser and the chunk decoder see on the way, such as bare line feeds in the head or in the framing of a chunked body, folded lines, duplicate `Host` or `Content-Length` fields, `Content-Length` together with `Transfer-Encoding`, and `Transfer-Encoding` in a request before HTTP/1.1. Each has a code, the part it points into, at most 100 ranges and a count. Findings of the analysis are a separate list, described below.
@@ -50,7 +51,7 @@ Package `internal/api` serves the JSON API under `/api/` on the UI listener. The
 ## Lists, search and filters
 
 - A summary in a list carries the codes of findings and anomalies that the analysis after writing stored (`findings`, `anomalies`, each code once, sorted) and `analyzed`, which says that they come from the analysis of this build. Before the analysis reached a request, both lists are empty and `analyzed` is false.
-- The filters of the list and their rules are in [search.md](search.md). Each parameter may appear once; an unknown one, a term that is not text of 3 to 256 bytes, a time that is not RFC 3339, a size that is not a canonical decimal, and a code of other characters than `a`–`z`, digits and `_` are refused with `400` and a fixed sentence that names the parameter, never its value.
+- The filters of the list and their rules are in [search.md](search.md). Each parameter may appear once; an unknown one, a term that is not text of 3 to 256 bytes, a time that is not RFC 3339, a size that is not a canonical decimal, and a code of other characters than `a`–`z`, digits and `_`, and a `ja4` not in the form of a fingerprint are refused with `400` and a fixed sentence that names the parameter, never its value.
 - `GET /api/requests/{id}/matches?q=` returns the places of a term in the head (`in: "head"`), the first 64 KiB of the body (`body`) and of the decoded data of a chunked body (`body_decoded`): at most 200 ranges, and `count` for all of them. The places do not overlap. The UI frames them, so that it never searches captured bytes itself.
 
 ## Endpoints
@@ -63,13 +64,14 @@ Package `internal/api` serves the JSON API under `/api/` on the UI listener. The
 | PUT | `/api/groups/order` | New order, `{"ids":[…]}` naming every group once |
 | POST | `/api/groups/{id}/start`, `/stop` | Start or stop one group |
 | POST | `/api/groups/start-all`, `/stop-all` | Start or stop every group |
-| GET | `/api/requests?group=&before=&after=&limit=` and the filters | Captured requests, newest first; `after` lists only newer ones, `next_before` continues the list. Filters: `q`, `method`, `since`, `until`, `body_min`, `body_max`, `finding`, `anomaly` (see [search.md](search.md)) |
+| GET | `/api/requests?group=&before=&after=&limit=` and the filters | Captured requests, newest first; `after` lists only newer ones, `next_before` continues the list. Filters: `q`, `method`, `since`, `until`, `body_min`, `body_max`, `finding`, `anomaly`, `ja4` (see [search.md](search.md)) |
 | GET | `/api/requests/{id}` | One request: summary, head, trailing bytes, structure, anomalies, findings, exports |
 | GET | `/api/requests/{id}/body`, `/body/decoded` | The body as stored, or decoded |
 | GET | `/api/requests/{id}/matches?q=` | Where a search term occurs in the parts the search covers |
 | GET | `/api/requests/{id}/raw` | Every byte Skopos kept of the request, as it arrived |
 | GET | `/api/requests/{id}/har` | The request as a HAR 1.2 file |
 | GET | `/api/status` | Stored bytes, bytes on their way to the store, the limit, the counts of requests that were not recorded, and the requests that wait for the analysis after writing (`index`, `null` without it in the process) |
+| GET, PUT | `/api/settings` | The settings of the instance: `{"ja4": true}`. PUT requires every setting, so that a client that does not know a newer one cannot turn it off by leaving it out, and answers with `settings` and `capture_updated` |
 | GET | `/api/events` | A stream of Server-Sent Events that says which kinds of data changed |
 
 ## Live updates

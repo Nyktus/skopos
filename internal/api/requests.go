@@ -16,6 +16,7 @@ import (
 
 	"github.com/Koebes26/skopos/internal/analysis"
 	"github.com/Koebes26/skopos/internal/export"
+	"github.com/Koebes26/skopos/internal/ja4"
 	"github.com/Koebes26/skopos/internal/rawhttp"
 	"github.com/Koebes26/skopos/internal/search"
 	"github.com/Koebes26/skopos/internal/store"
@@ -56,24 +57,30 @@ type summaryJSON struct {
 
 // tlsJSON is the TLS connection of a request. Version and cipher suite are
 // the code points with the names crypto/tls gives them; the server name is
-// Base64, null if the client sent none.
+// Base64, null if the client sent none. JA4 is the fingerprint of the
+// ClientHello, which Skopos computed; null when it did not.
 type tlsJSON struct {
-	Version         uint16 `json:"version"`
-	VersionName     string `json:"version_name"`
-	CipherSuite     uint16 `json:"cipher_suite"`
-	CipherSuiteName string `json:"cipher_suite_name"`
-	ServerName      []byte `json:"server_name"`
+	Version         uint16  `json:"version"`
+	VersionName     string  `json:"version_name"`
+	CipherSuite     uint16  `json:"cipher_suite"`
+	CipherSuiteName string  `json:"cipher_suite_name"`
+	ServerName      []byte  `json:"server_name"`
+	JA4             *string `json:"ja4"`
 }
 
 func tlsOf(t *store.TLS) *tlsJSON {
 	if t == nil {
 		return nil
 	}
-	return &tlsJSON{
+	out := &tlsJSON{
 		Version: t.Version, VersionName: tls.VersionName(t.Version),
 		CipherSuite: t.CipherSuite, CipherSuiteName: tls.CipherSuiteName(t.CipherSuite),
 		ServerName: t.ServerName,
 	}
+	if t.JA4 != "" {
+		out.JA4 = &t.JA4
+	}
+	return out
 }
 
 func summaryOf(s store.RequestSummary) summaryJSON {
@@ -188,11 +195,19 @@ func filterOf(q url.Values) (store.RequestFilter, string) {
 			*dst = v[0]
 		}
 	}
+	if v, ok := q["ja4"]; ok {
+		if !ja4.Valid(v[0]) {
+			return f, "ja4 must be a fingerprint such as t13d1516h2_8daaf6152771_e5627efa2ab1"
+		}
+		f.JA4 = v[0]
+	}
 	return f, ""
 }
 
 // listParams are the parameters of the list of requests.
-var listParams = []string{"group", "before", "after", "limit", "q", "method", "since", "until", "body_min", "body_max", "finding", "anomaly"}
+var listParams = []string{
+	"group", "before", "after", "limit", "q", "method", "since", "until", "body_min", "body_max", "finding", "anomaly", "ja4",
+}
 
 // parseSize reads a size in the canonical decimal form of 0 to 2^53-1.
 func parseSize(s string) (int64, bool) {

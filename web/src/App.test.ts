@@ -27,11 +27,13 @@ describe('App', () => {
     expect(links).toEqual([
       ['Requests', '/'],
       ['Groups', '/groups'],
+      ['Settings', '/settings'],
     ]);
   });
 
   it('shows the view of the path', async () => {
     expect((await mountAt('/groups')).find('main h1').text()).toBe('Groups');
+    expect((await mountAt('/settings')).find('main h1').text()).toBe('Settings');
     const request = await mountAt('/requests/7');
     await flushPromises();
     expect(request.find('main h1').text()).toBe('Request 7');

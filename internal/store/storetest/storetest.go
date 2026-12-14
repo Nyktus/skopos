@@ -197,6 +197,9 @@ func Run(t *testing.T, f Factory) {
 		{"TrailingBounds", testTrailingBounds},
 		{"TLS", testTLS},
 		{"TLSBounds", testTLSBounds},
+		{"JA4", testJA4},
+		{"JA4Bounds", testJA4Bounds},
+		{"Settings", testSettings},
 		{"BatchIsAtomic", testBatchIsAtomic},
 		{"ListRequests", testListRequests},
 		{"ListBoundsValues", testListBoundsValues},
@@ -615,6 +618,7 @@ func requestEqual(t *testing.T, got, want store.Request) {
 	if !alpnEqual(got.ALPN, want.ALPN) {
 		t.Errorf("alpn = %q, want %q", got.ALPN, want.ALPN)
 	}
+	helloEqual(t, got.Hello, want.Hello)
 	for name, pair := range map[string][2][]byte{
 		"proto": {g.Proto, w.Proto}, "method": {g.Method, w.Method}, "target": {g.Target, w.Target}, "path": {g.Path, w.Path},
 		"host": {g.Host, w.Host}, "head": {got.Head, want.Head}, "body": {got.Body, want.Body},
@@ -1122,9 +1126,23 @@ func tlsEqual(t *testing.T, got, want *store.TLS) {
 	case got == nil && want == nil:
 	case got == nil || want == nil:
 		t.Errorf("tls = %+v, want %+v", got, want)
-	case got.Version != want.Version || got.CipherSuite != want.CipherSuite ||
+	case got.Version != want.Version || got.CipherSuite != want.CipherSuite || got.JA4 != want.JA4 ||
 		!bytes.Equal(got.ServerName, want.ServerName) || (got.ServerName == nil) != (want.ServerName == nil):
 		t.Errorf("tls = %+v, want %+v", *got, *want)
+	}
+}
+
+// helloEqual compares the lists of two ClientHellos; an empty list and a
+// nil list are the same.
+func helloEqual(t *testing.T, got, want *store.ClientHello) {
+	t.Helper()
+	switch {
+	case got == nil && want == nil:
+	case got == nil || want == nil:
+		t.Errorf("hello = %+v, want %+v", got, want)
+	case !slices.Equal(got.CipherSuites, want.CipherSuites) || !slices.Equal(got.Extensions, want.Extensions) ||
+		!slices.Equal(got.SignatureSchemes, want.SignatureSchemes):
+		t.Errorf("hello = %+v, want %+v", *got, *want)
 	}
 }
 
@@ -1215,5 +1233,141 @@ func testTLSBounds(e *env) {
 	exact.ALPN = [][]byte{[]byte("h2")}
 	if ids := e.write(store.Batch{Requests: []store.Request{exact}}); ids[0] == 0 {
 		t.Error("request with the maximum of TLS bytes was not stored")
+	}
+}
+
+// ja4Req returns a request over TLS with a fingerprint and its lists.
+func ja4Req(w store.Window, at time.Time, n int, fp string) store.Request {
+	r := Req(w, at, n)
+	r.TLS = &store.TLS{Version: 0x0304, CipherSuite: 0x1301, JA4: fp}
+	r.Hello = &store.ClientHello{
+		// GREASE values, code points no one assigned and the largest
+		// value are kept as sent, in their order.
+		CipherSuites:     []uint16{0x1a1a, 0x1301, 0xffff, 0x0000, 0x00ff},
+		Extensions:       []uint16{0x0000, 0x0010, 0xfe0d, 0x2a2a},
+		SignatureSchemes: []uint16{0x0804, 0x0403},
+	}
+	return r
+}
+
+func testJA4(e *env) {
+	t := e.t
+	g := e.create("/a")
+	w := e.start(g.ID)
+	const fpA, fpB = "t13d1516h2_8daaf6152771_e5627efa2ab1", "t12i0201H2_000000000000_000000000000"
+
+	a := ja4Req(w, e.clock.Now(), 1, fpA)
+	// Empty lists stay lists: the ClientHello had none of them.
+	b := ja4Req(w, e.clock.Now(), 2, fpB)
+	b.Hello = &store.ClientHello{CipherSuites: []uint16{}, Extensions: []uint16{}, SignatureSchemes: []uint16{}}
+	// Over TLS, but the fingerprint was not computed.
+	off := Req(w, e.clock.Now(), 3)
+	off.TLS = &store.TLS{Version: 0x0303, CipherSuite: 0xc02f}
+	a2 := ja4Req(w, e.clock.Now(), 4, fpA)
+	plain := Req(w, e.clock.Now(), 5)
+	reqs := []store.Request{a, b, off, a2, plain}
+	ids := e.write(store.Batch{Requests: reqs})
+
+	for i, want := range reqs {
+		got, err := e.s.Request(e.ctx(), ids[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		want.ID = ids[i]
+		requestEqual(t, got, want)
+		if want.Hello != nil && (got.Hello.CipherSuites == nil || got.Hello.Extensions == nil || got.Hello.SignatureSchemes == nil) {
+			t.Errorf("request %d: an empty list came back as nil: %+v", i, *got.Hello)
+		}
+	}
+
+	// Lists carry the fingerprint, not the lists it comes from.
+	list := e.list(store.RequestFilter{Limit: 10})
+	if len(list) != len(reqs) || list[1].TLS == nil || list[1].TLS.JA4 != fpA || list[2].TLS.JA4 != "" {
+		t.Errorf("list = %+v", list)
+	}
+
+	for fp, want := range map[string][]int64{fpA: {ids[3], ids[0]}, fpB: {ids[1]}, "t13d0000h2_000000000000_000000000000": nil} {
+		got := e.list(store.RequestFilter{Limit: 10, JA4: fp})
+		var gotIDs []int64
+		for _, r := range got {
+			gotIDs = append(gotIDs, r.ID)
+		}
+		if !slices.Equal(gotIDs, want) {
+			t.Errorf("filter %s = %v, want %v", fp, gotIDs, want)
+		}
+	}
+	// The filter combines with the others.
+	if got := e.list(store.RequestFilter{Limit: 10, JA4: fpA, BeforeID: ids[3]}); len(got) != 1 || got[0].ID != ids[0] {
+		t.Errorf("filter with before = %+v", got)
+	}
+
+	want := int64(0)
+	for _, r := range reqs {
+		want += int64(len(r.Head)) + r.TLSBytes()
+	}
+	if n := e.storedBytes(); n != want {
+		t.Errorf("stored bytes = %d, want %d with the fingerprints and their lists", n, want)
+	}
+
+	for _, fp := range []string{"x", "t13d1516h2_8daaf6152771_e5627efa2ab1' OR '1'='1", "T13d1516h2_8daaf6152771_e5627efa2ab1"} {
+		_, err := e.s.Requests(e.ctx(), store.RequestFilter{Limit: 10, JA4: fp})
+		wantErr(t, err, store.ErrInvalid, "filter "+fp)
+	}
+}
+
+func testJA4Bounds(e *env) {
+	t := e.t
+	g := e.create("/a")
+	w := e.start(g.ID)
+	const fp = "t13d1516h2_8daaf6152771_e5627efa2ab1"
+	bad := map[string]func(*store.Request){
+		"lists without TLS":         func(r *store.Request) { r.TLS = nil },
+		"fingerprint without lists": func(r *store.Request) { r.Hello = nil },
+		"lists without fingerprint": func(r *store.Request) { r.TLS.JA4 = "" },
+		"fingerprint of another form": func(r *store.Request) {
+			r.TLS.JA4 = "t13d1516h2_8daaf6152771_e5627efa2ab1\x00"
+		},
+		"fingerprint with markup": func(r *store.Request) { r.TLS.JA4 = "<b>3d1516h2_8daaf6152771_e5627efa2ab1" },
+		"more than the ClientHello holds": func(r *store.Request) {
+			r.Hello.CipherSuites = make([]uint16, store.MaxTLSBytes/2)
+		},
+	}
+	for name, mutate := range bad {
+		r := ja4Req(w, e.clock.Now(), 1, fp)
+		mutate(&r)
+		_, err := e.s.WriteBatch(e.ctx(), store.Batch{Requests: []store.Request{r}})
+		wantErr(t, err, store.ErrInvalid, name)
+	}
+	exact := ja4Req(w, e.clock.Now(), 2, fp)
+	exact.TLS.ServerName = []byte("ss")
+	exact.Hello.CipherSuites = make([]uint16, (store.MaxTLSBytes-len(fp)-2-2*6)/2)
+	if exact.TLSBytes() != store.MaxTLSBytes {
+		t.Fatalf("test request keeps %d bytes of its ClientHello, want %d", exact.TLSBytes(), store.MaxTLSBytes)
+	}
+	if ids := e.write(store.Batch{Requests: []store.Request{exact}}); ids[0] == 0 {
+		t.Error("request with the maximum of TLS bytes was not stored")
+	}
+}
+
+func testSettings(e *env) {
+	t := e.t
+	got, err := e.s.Settings(e.ctx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.JA4 {
+		t.Errorf("defaults = %+v, want JA4 on", got)
+	}
+	for _, want := range []store.Settings{{JA4: false}, {JA4: false}, {JA4: true}} {
+		out, err := e.s.UpdateSettings(e.ctx(), want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out != want {
+			t.Errorf("update returned %+v, want %+v", out, want)
+		}
+		if got, err := e.s.Settings(e.ctx()); err != nil || got != want {
+			t.Errorf("settings = %+v, %v, want %+v", got, err, want)
+		}
 	}
 }

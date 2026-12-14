@@ -1,6 +1,6 @@
 # Search
 
-The list of captured requests can be searched for text and filtered by group, method, time, body size and the codes of findings and anomalies. Everything runs on the server: the web UI sends the term as typed and shows what the server found, and it never searches captured bytes itself (see [secure-coding.md](secure-coding.md)).
+The list of captured requests can be searched for text and filtered by group, method, time, body size, the codes of findings and anomalies and the JA4 fingerprint. Everything runs on the server: the web UI sends the term as typed and shows what the server found, and it never searches captured bytes itself (see [secure-coding.md](secure-coding.md)).
 
 ## What the search finds
 
@@ -27,5 +27,6 @@ Package `internal/search` holds these rules: `ParseTerm` checks a term, `Text` d
 | `since`, `until` | Time of arrival in RFC 3339, `since` included, `until` not |
 | `body_min`, `body_max` | Real size of the body in bytes, both included |
 | `finding`, `anomaly` | A code the analysis stored for the request |
+| `ja4` | The JA4 fingerprint of the ClientHello, exactly, such as `t13d1516h2_8daaf6152771_e5627efa2ab1`. Requests without a fingerprint never match. |
 
 Every condition that is set must hold. Each parameter may appear once, and an unknown parameter is refused, so that a typo never widens a list unnoticed.

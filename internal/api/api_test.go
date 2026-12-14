@@ -34,6 +34,9 @@ type env struct {
 	st      store.Store
 	h       http.Handler
 	reloads atomic.Int64
+	// settingsReloads counts the changes of the settings that the capture
+	// role was told of.
+	settingsReloads atomic.Int64
 	// failReload makes the capture role refuse the next changes.
 	failReload atomic.Bool
 	pending    int64
@@ -63,6 +66,13 @@ func newEnv(t *testing.T) *env {
 		Usage: func(ctx context.Context) (int64, *int64, error) {
 			n, err := st.StoredBytes(ctx)
 			return n, &e.pending, err
+		},
+		SettingsChanged: func(context.Context) error {
+			e.settingsReloads.Add(1)
+			if e.failReload.Load() {
+				return errors.New("reload failed")
+			}
+			return nil
 		},
 	})
 	return e
@@ -751,6 +761,9 @@ func TestEveryRouteBehindTheUIChecks(t *testing.T) {
 		{http.MethodGet, fmt.Sprintf("/api/requests/%d/har", id)},
 		{http.MethodGet, "/api/requests?q=get&finding=xss"},
 		{http.MethodGet, "/api/status"},
+		{http.MethodGet, "/api/settings"},
+		{http.MethodPut, "/api/settings"},
+		{http.MethodGet, "/api/requests?ja4=t13d1516h2_8daaf6152771_e5627efa2ab1"},
 		{http.MethodGet, "/api/nope"},
 		// Last, so that the group exists for the others.
 		{http.MethodDelete, fmt.Sprintf("/api/groups/%d", g.ID)},

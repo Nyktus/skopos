@@ -4,6 +4,7 @@ SPDX-License-Identifier: Apache-2.0
 -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import { RouterLink } from 'vue-router';
 import { clipboardText, plainText, size } from '../lib/bytes';
 import { stamp } from '../lib/time';
 import type { RequestDetail } from '../model';
@@ -134,6 +135,33 @@ const canCopyBody = computed(() => (props.request.bodyView.decoded ? props.reque
 
 const head = computed(() => props.request.raw.subarray(0, props.request.headEnd));
 
+// The fingerprint links to the list of every request with the same one,
+// with this request still open beside it.
+const ja4Link = computed(() => {
+  const fp = props.request.tls?.ja4;
+  return fp ? { name: 'request', params: { id: props.request.id }, query: { ja4: fp } } : null;
+});
+const hello = computed(() => props.request.tls?.clientHello ?? null);
+const helloLists = computed(() => {
+  const h = hello.value;
+  if (!h) return [];
+  return [
+    { title: 'Cipher suites', codes: h.cipherSuites },
+    { title: 'Extensions', codes: h.extensions },
+    { title: 'Signature algorithms', codes: h.signatureSchemes },
+  ];
+});
+const helloSummary = computed(() => {
+  const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  return helloLists.value
+    .map((l, i) => count(l.codes.length, ['cipher suite', 'extension', 'signature algorithm'][i] ?? '', ['cipher suites', 'extensions', 'signature algorithms'][i] ?? ''))
+    .join(' · ');
+});
+
+function hex(code: number): string {
+  return `0x${code.toString(16).padStart(4, '0')}`;
+}
+
 const encoder = new TextEncoder();
 // What the search of the list found in this request. The server counts
 // every place in the head and the first 64 KiB of the body, as received and
@@ -244,6 +272,19 @@ function onTabKey(event: KeyboardEvent, i: number) {
             </template>
           </dd>
         </div>
+        <div v-if="request.tls">
+          <dt>JA4</dt><dd class="mono">
+            <RouterLink
+              v-if="ja4Link && request.tls.ja4"
+              :to="ja4Link"
+              class="detail__ja4"
+              title="List every request with this fingerprint"
+            >{{ request.tls.ja4 }}</RouterLink>
+            <template v-else>
+              not computed
+            </template>
+          </dd>
+        </div>
         <div v-if="request.decodedPath">
           <dt>Path, decoded</dt><dd class="mono">
             <ByteText
@@ -268,6 +309,58 @@ function onTabKey(event: KeyboardEvent, i: number) {
           </dd>
         </div>
       </dl>
+      <details
+        v-if="hello"
+        class="detail__hello"
+      >
+        <summary>ClientHello: {{ helloSummary }}</summary>
+        <dl class="detail__forms">
+          <div>
+            <dt>ja4_r</dt><dd class="mono">
+              {{ hello.ja4R }}
+            </dd>
+          </div>
+          <div>
+            <dt>ja4_o</dt><dd class="mono">
+              {{ hello.ja4O }}
+            </dd>
+          </div>
+          <div>
+            <dt>ja4_ro</dt><dd class="mono">
+              {{ hello.ja4RO }}
+            </dd>
+          </div>
+        </dl>
+        <p class="detail__hello-note">
+          In the order the client sent them. GREASE values are placeholders that clients send at random; JA4 leaves them out.
+        </p>
+        <div class="detail__codes">
+          <section
+            v-for="l in helloLists"
+            :key="l.title"
+          >
+            <h2 class="detail__codes-title">
+              {{ l.title }}
+            </h2>
+            <p
+              v-if="!l.codes.length"
+              class="detail__hello-note"
+            >
+              none
+            </p>
+            <ol v-else>
+              <li
+                v-for="(c, i) in l.codes"
+                :key="i"
+                :class="{ 'detail__code--grease': c.grease }"
+              >
+                <!-- A space of its own, so that a copied list keeps code and name apart. -->
+                <span class="mono">{{ hex(c.code) }}</span>{{ ' ' }}<span>{{ c.grease ? 'GREASE' : (c.name ?? '') }}</span>
+              </li>
+            </ol>
+          </section>
+        </div>
+      </details>
       <ul
         v-if="request.notes.length"
         class="detail__notes"
@@ -602,6 +695,83 @@ function onTabKey(event: KeyboardEvent, i: number) {
 
 .detail__alpn + .detail__alpn::before {
   content: ", ";
+}
+
+.detail__ja4 {
+  color: var(--turquoise-ink);
+  text-underline-offset: 0.2em;
+}
+
+.detail__hello {
+  margin-top: var(--space-2);
+  font-size: var(--size-small);
+  color: var(--ink-2);
+}
+
+.detail__hello summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.detail__forms {
+  display: grid;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+}
+
+.detail__forms > div {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.detail__forms dt {
+  flex: none;
+  min-width: 7ch;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+/* The raw forms run to hundreds of characters without a space. */
+.detail__forms dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.detail__hello-note {
+  margin-top: var(--space-2);
+  color: var(--ink-3);
+}
+
+.detail__codes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.detail__codes-title {
+  font-size: var(--size-small);
+  font-weight: 600;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.detail__codes ol {
+  list-style: none;
+  margin: var(--space-1) 0 0;
+  padding: 0;
+}
+
+/* Text flow, not flex: the space between code and name stays a character
+   that a copied selection keeps. */
+.detail__codes li {
+  overflow-wrap: anywhere;
+}
+
+.detail__code--grease {
+  color: var(--ink-3);
 }
 
 .detail__meta > div {

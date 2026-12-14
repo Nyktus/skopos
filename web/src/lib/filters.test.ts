@@ -16,7 +16,11 @@ suite('filters', () => {
       bodyMax: 1024,
       finding: 'xss',
       anomaly: 'bare_lf',
+      ja4: '',
     });
+    const fp = 't13d1516h2_8daaf6152771_e5627efa2ab1';
+    expect(filterOf({ ja4: fp }).ja4).toBe(fp);
+    for (const ja4 of [`${fp}'`, 'x', fp.toUpperCase(), [fp, fp]]) expect(filterOf({ ja4 }).ja4).toBe('');
     const bad = filterOf({ group: '0', body_min: '-1', body_max: '01', q: ['a', 'b'] });
     expect(bad.group).toBeNull();
     expect(bad.bodyMin).toBeNull();
@@ -33,12 +37,15 @@ suite('filters', () => {
       body_min: '0',
     });
     expect(queryOf({}, { group: '1' })).toEqual({});
+    expect(queryOf({ ja4: 't13d1516h2_8daaf6152771_e5627efa2ab1' }, { ja4: 'old' })).toEqual({ ja4: 't13d1516h2_8daaf6152771_e5627efa2ab1' });
   });
 
   it('tells what narrows the list and what needs the analysis', () => {
     expect(filtered({ group: 1 })).toBe(false);
     expect(filtered({ bodyMax: 0 })).toBe(true);
     expect(filtered({ method: 'GET' })).toBe(true);
+    expect(filtered({ ja4: 't13d1516h2_8daaf6152771_e5627efa2ab1' })).toBe(true);
+    expect(usesAnalysis({ ja4: 't13d1516h2_8daaf6152771_e5627efa2ab1' })).toBe(false);
     expect(usesAnalysis({ method: 'GET', bodyMin: 1 })).toBe(false);
     for (const f of [{ q: 'abc' }, { finding: 'xss' }, { anomaly: 'bare_lf' }]) expect(usesAnalysis(f)).toBe(true);
   });

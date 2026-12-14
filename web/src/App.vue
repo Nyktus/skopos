@@ -64,6 +64,11 @@ useLive(
         class="shell__link"
         :class="{ 'shell__link--active': route.meta.area === 'groups' }"
       >Groups</RouterLink>
+      <RouterLink
+        :to="{ name: 'settings' }"
+        class="shell__link"
+        :class="{ 'shell__link--active': route.meta.area === 'settings' }"
+      >Settings</RouterLink>
     </nav>
     <p
       v-if="!sample"

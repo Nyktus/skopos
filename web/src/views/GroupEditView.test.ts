@@ -267,6 +267,6 @@ describe('GroupEditView', () => {
   it('keeps the groups link active on the pages of a group', async () => {
     server(apiGroup({ id: 3 }));
     const { w } = await at('/groups/3');
-    expect(w.findAll('nav a').map((a) => a.classes('shell__link--active'))).toEqual([false, true]);
+    expect(w.findAll('nav a').map((a) => a.classes('shell__link--active'))).toEqual([false, true, false]);
   });
 });

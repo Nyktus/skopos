@@ -4,6 +4,8 @@
 // The shapes the components show. They are made for display: captured values
 // stay bytes until ByteText shows them, and nothing here is markup.
 
+import type { ClientHello } from './api/client';
+
 export type GroupState = 'running' | 'stopped' | 'limit';
 
 export interface GroupView {
@@ -77,13 +79,16 @@ export interface RequestDetail {
   received: string;
   peer: string;
   // The TLS connection: version and cipher suite as the server names them,
-  // the server name and the offered protocols as the client sent them.
-  // null for plain HTTP.
+  // the server name and the offered protocols as the client sent them, and
+  // the JA4 fingerprint with what the ClientHello offered, which the server
+  // computed; both null when the setting was off. null for plain HTTP.
   tls: {
     version: string;
     cipher: string;
     serverName: Uint8Array | null;
     alpn: Uint8Array[] | null;
+    ja4: string | null;
+    clientHello: ClientHello | null;
   } | null;
   group: string;
   method: Uint8Array | null;

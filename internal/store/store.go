@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Koebes26/skopos/internal/ja4"
 	"github.com/Koebes26/skopos/internal/search"
 )
 
@@ -49,9 +50,12 @@ const (
 	MaxListValueBytes = 1024
 	// MaxTrailingBytes bounds the bytes kept after the end of a request.
 	MaxTrailingBytes = 4 << 10
-	// MaxTLSBytes bounds the server name and the offered application
-	// protocols of a request together. Both come from the ClientHello,
-	// which crypto/tls reads up to 64 KiB, so that they are kept whole.
+	// MaxTLSBytes bounds what a request keeps of its ClientHello
+	// (Request.TLSBytes). All of it comes from one ClientHello, which
+	// crypto/tls reads up to 64 KiB, and takes no more room in the store
+	// than on the wire, so that it is kept whole: the fingerprint, which
+	// the ClientHello does not hold, is shorter than the fixed fields of
+	// a ClientHello that the store does not keep.
 	MaxTLSBytes = 64 << 10
 )
 
@@ -221,6 +225,17 @@ type Request struct {
 	// ClientHello, in its order, as received; nil without TLS or without
 	// the extension. Lists leave it out.
 	ALPN [][]byte
+	// Hello holds the lists of the ClientHello that TLS.JA4 was computed
+	// from; nil when it was not computed. Lists leave it out.
+	Hello *ClientHello
+}
+
+// ClientHello holds lists of the ClientHello of a request, in the order
+// the client sent them, GREASE values included.
+type ClientHello struct {
+	CipherSuites     []uint16
+	Extensions       []uint16
+	SignatureSchemes []uint16
 }
 
 // TLS describes the TLS connection of a captured request. Version and
@@ -231,21 +246,35 @@ type TLS struct {
 	// ServerName is the server name (SNI) the client sent, as received;
 	// nil if it sent none.
 	ServerName []byte
+	// JA4 is the fingerprint of the ClientHello, "" when it was not
+	// computed: the setting was off when the request arrived.
+	JA4 string
 }
 
-// TLSBytes returns the bytes of r that come from its ClientHello: the
-// server name and the offered application protocols, each protocol with
-// the byte of its length, as it is stored. They count towards the stored
-// bytes.
+// TLSBytes returns the bytes r keeps of its ClientHello: the server name,
+// the offered application protocols, each with the byte of its length, the
+// fingerprint and the lists of Hello, two bytes a value, as they are
+// stored. They count towards the stored bytes.
 func (r *Request) TLSBytes() int64 {
 	var n int64
 	if r.TLS != nil {
-		n += int64(len(r.TLS.ServerName))
+		n += int64(len(r.TLS.ServerName)) + int64(len(r.TLS.JA4))
 	}
 	for _, p := range r.ALPN {
 		n += 1 + int64(len(p))
 	}
+	if h := r.Hello; h != nil {
+		n += 2 * int64(len(h.CipherSuites)+len(h.Extensions)+len(h.SignatureSchemes))
+	}
 	return n
+}
+
+// Settings are the settings of the instance that analysts change in the
+// web UI.
+type Settings struct {
+	// JA4 computes and keeps the fingerprint of the ClientHello, and the
+	// lists it is computed from, for each request that arrives over TLS.
+	JA4 bool
 }
 
 // DropReason says why a request was not recorded.
@@ -344,6 +373,9 @@ type RequestFilter struct {
 	// Finding and Anomaly restrict the list to requests for which the
 	// analysis stored this code; empty means any.
 	Finding, Anomaly string
+	// JA4 restricts the list to requests with exactly this fingerprint;
+	// empty means any.
+	JA4 string
 }
 
 // Bounds of an IndexEntry.
@@ -434,6 +466,12 @@ type Store interface {
 	// database. The capture role bounds this sum.
 	StoredBytes(ctx context.Context) (int64, error)
 
+	// Settings returns the settings of the instance. A new store has the
+	// defaults: JA4 on.
+	Settings(ctx context.Context) (Settings, error)
+	// UpdateSettings replaces the settings and returns them as stored.
+	UpdateSettings(ctx context.Context, s Settings) (Settings, error)
+
 	// Close releases the store. Calls after Close fail.
 	Close() error
 }
@@ -456,6 +494,8 @@ func (f RequestFilter) Check() error {
 		return fmt.Errorf("%w: body sizes must not be negative", ErrInvalid)
 	case f.Finding != "" && !ValidCode(f.Finding), f.Anomaly != "" && !ValidCode(f.Anomaly):
 		return fmt.Errorf("%w: codes must be letters a to z, digits and underscores", ErrInvalid)
+	case f.JA4 != "" && !ja4.Valid(f.JA4):
+		return fmt.Errorf("%w: JA4 must be a fingerprint such as t13d1516h2_8daaf6152771_e5627efa2ab1", ErrInvalid)
 	}
 	return nil
 }

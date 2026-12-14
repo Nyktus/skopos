@@ -92,9 +92,9 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 	// role feeds it after every batch and the group service after every
 	// change.
 	hub := events.NewHub(events.DefaultMaxStreams)
-	// changed tells the capture role of changes to the groups; nil without
-	// the role in this process.
-	var changed func(context.Context) error
+	// changed and settingsChanged tell the capture role of changes to the
+	// groups and to the settings; nil without the role in this process.
+	var changed, settingsChanged func(context.Context) error
 	usage := func(ctx context.Context) (int64, *int64, error) {
 		n, err := st.StoredBytes(ctx)
 		return n, nil, err
@@ -168,7 +168,7 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 		if cerr != nil {
 			return cerr
 		}
-		changed = capt.Changed
+		changed, settingsChanged = capt.Changed, capt.SettingsChanged
 		usage = func(context.Context) (int64, *int64, error) {
 			stored, pending := capt.Usage()
 			return stored, &pending, nil
@@ -211,7 +211,7 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 		opts := ui.Options{Hosts: cfg.UI.Hosts, API: api.Handler(api.Options{
 			Store: st, Groups: group.NewService(st, publish), Usage: usage,
 			StorageLimit: cfg.MaxStorageBytes, Logger: logger,
-			Events: hub.Handler(events.StreamOptions{}), IndexPending: idx.Pending,
+			Events: hub.Handler(events.StreamOptions{}), IndexPending: idx.Pending, SettingsChanged: settingsChanged,
 		}), Files: web.Dist()}
 		if cfg.SignInRequired() {
 			throttle := auth.NewThrottle(auth.DefaultBurst, auth.DefaultInterval, auth.DefaultMaxEntries, time.Now)

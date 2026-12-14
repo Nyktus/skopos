@@ -11,6 +11,7 @@ import {
   getBody,
   getMatches,
   getRequest,
+  getSettings,
   getStatus,
   harPath,
   listRequests,
@@ -23,6 +24,7 @@ import {
   stopGroup,
   toBase64,
   updateGroup,
+  updateSettings,
   type GroupSettings,
 } from './client';
 
@@ -248,7 +250,7 @@ describe('Base64', () => {
     const enc = new TextEncoder();
     fakeApi(() =>
       json(200, apiDetail('GET / HTTP/1.1\r\n\r\n', {
-        request: { tls: { version: 769, version_name: 'TLS 1.0', cipher_suite: 10, cipher_suite_name: 'TLS_RSA_WITH_3DES_EDE_CBC_SHA', server_name: btoa('<b>x</b>') } },
+        request: { tls: { version: 769, version_name: 'TLS 1.0', cipher_suite: 10, cipher_suite_name: 'TLS_RSA_WITH_3DES_EDE_CBC_SHA', server_name: btoa('<b>x</b>'), ja4: null } },
         alpn: [enc.encode('h2'), new Uint8Array([0, 0xff])],
       })),
     );
@@ -264,6 +266,46 @@ describe('Base64', () => {
 
     fakeApi(() => json(200, apiDetail('GET / HTTP/1.1\r\n\r\n', { request: { tls: { version: 'TLS 1.3' } } })));
     expect((await failure(getRequest(4))).kind).toBe('invalid');
+  });
+
+  it('reads the JA4 fingerprint and the ClientHello, and refuses a fingerprint of another form', async () => {
+    const fp = 't13d1516h2_8daaf6152771_e5627efa2ab1';
+    const tls = (ja4: unknown) => ({ version: 772, version_name: 'TLS 1.3', cipher_suite: 4865, cipher_suite_name: 'TLS_AES_128_GCM_SHA256', server_name: null, ja4 });
+    const clientHello = {
+      ja4_r: 't13d1516h2_1301_0005',
+      ja4_o: 't13d1516h2_acb858a92679_18f69afefd3d',
+      ja4_ro: 't13d1516h2_1301_0000,0005',
+      cipher_suites: [{ code: 0x1a1a, name: null, grease: true }, { code: 0x1301, name: 'TLS_AES_128_GCM_SHA256', grease: false }],
+      extensions: [{ code: 0, name: 'server_name', grease: false }],
+      signature_schemes: [],
+    };
+    fakeApi(() => json(200, apiDetail('GET / HTTP/1.1\r\n\r\n', { request: { tls: tls(fp) }, clientHello })));
+    const c = await getRequest(4);
+    expect(c.request.tls?.ja4).toBe(fp);
+    expect(c.clientHello?.ja4R).toBe('t13d1516h2_1301_0005');
+    expect(c.clientHello?.cipherSuites).toEqual([{ code: 0x1a1a, name: null, grease: true }, { code: 0x1301, name: 'TLS_AES_128_GCM_SHA256', grease: false }]);
+    expect(c.clientHello?.signatureSchemes).toEqual([]);
+
+    for (const bad of ['<b>13d1516h2_8daaf6152771_e5627efa2ab1', `${fp} `, fp.toUpperCase(), '', 7]) {
+      fakeApi(() => json(200, apiDetail('GET / HTTP/1.1\r\n\r\n', { request: { tls: tls(bad) } })));
+      expect((await failure(getRequest(4))).kind).toBe('invalid');
+    }
+    fakeApi(() => json(200, apiDetail('GET / HTTP/1.1\r\n\r\n', { request: { tls: tls(fp) }, clientHello: { ...clientHello, extensions: [{ code: 65536, name: null, grease: false }] } })));
+    expect((await failure(getRequest(4))).kind).toBe('invalid');
+  });
+
+  it('filters the list by a fingerprint and reads and saves the settings', async () => {
+    const fp = 't13d1516h2_8daaf6152771_e5627efa2ab1';
+    const { calls } = fakeApi((c) => {
+      if (c.url.startsWith('/api/requests')) return json(200, { requests: [], next_before: null });
+      if (c.method === 'PUT') return json(200, { settings: { ja4: false }, capture_updated: false });
+      return json(200, { ja4: true });
+    });
+    await listRequests({ ja4: fp });
+    expect(calls[0]?.url).toBe(`/api/requests?ja4=${fp}`);
+    expect(await getSettings()).toEqual({ ja4: true });
+    expect(await updateSettings({ ja4: false })).toEqual({ value: { ja4: false }, captureUpdated: false });
+    expect(calls[2]).toMatchObject({ method: 'PUT', url: '/api/settings', body: '{"ja4":false}' });
   });
 
   it('reads the exports, the command as bytes, and refuses a refusal of another shape', async () => {

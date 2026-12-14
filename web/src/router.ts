@@ -6,6 +6,7 @@ import GroupEditView from './views/GroupEditView.vue';
 import GroupsView from './views/GroupsView.vue';
 import NotFoundView from './views/NotFoundView.vue';
 import RequestsView from './views/RequestsView.vue';
+import SettingsView from './views/SettingsView.vue';
 
 // Paths in the address bar, so that an analyst can link to a captured
 // request and the back button works. The server answers every path without
@@ -13,7 +14,7 @@ import RequestsView from './views/RequestsView.vue';
 declare module 'vue-router' {
   interface RouteMeta {
     // The link in the header that stays active on the page.
-    area?: 'requests' | 'groups';
+    area?: 'requests' | 'groups' | 'settings';
     // The page shows synthetic data and asks the API for nothing.
     sample?: boolean;
     // The page asks for /api/status itself, together with what it shows.
@@ -40,6 +41,7 @@ export function createAppRouter(history: RouterHistory = createWebHistory()) {
       // button leaves the form and a link opens it.
       { path: '/groups/new', name: 'group-new', component: GroupEditView, meta: { area: 'groups', perPath: true } },
       { path: '/groups/:id([1-9]\\d*)', name: 'group', component: GroupEditView, props: true, meta: { area: 'groups', perPath: true } },
+      { path: '/settings', name: 'settings', component: SettingsView, meta: { area: 'settings' } },
       // The pattern page shows every component with synthetic data. It is
       // part of development builds only; the production build drops it.
       ...(import.meta.env.DEV ? [{ path: '/patterns', name: 'patterns', component: () => import('./views/PatternsView.vue'), meta: { sample: true } }] : []),

@@ -77,15 +77,29 @@ CREATE TABLE requests (
     tls_cipher      INTEGER CHECK (tls_cipher BETWEEN 0 AND 65535),
     tls_server_name BLOB    CHECK (length(tls_server_name) >= 1),
     tls_alpn        BLOB    CHECK (length(tls_alpn) >= 2),
+    -- The JA4 fingerprint of the ClientHello and the lists it is computed
+    -- from: cipher suites, extensions and signature algorithms, each value
+    -- as two bytes in network order, in the order the client sent them,
+    -- GREASE values included. All NULL when the fingerprint was not
+    -- computed; a list can be empty.
+    tls_ja4               TEXT CHECK (length(tls_ja4) = 36 AND tls_ja4 NOT GLOB '*[^0-9A-Za-z_]*'),
+    tls_cipher_suites     BLOB CHECK (length(tls_cipher_suites) % 2 = 0),
+    tls_extensions        BLOB CHECK (length(tls_extensions) % 2 = 0),
+    tls_signature_schemes BLOB CHECK (length(tls_signature_schemes) % 2 = 0),
     CHECK ((tls_version IS NULL) = (tls_cipher IS NULL)),
-    CHECK (tls_version IS NOT NULL OR (tls_server_name IS NULL AND tls_alpn IS NULL)),
-    CHECK (coalesce(length(tls_server_name), 0) + coalesce(length(tls_alpn), 0) <= 65536),
+    CHECK (tls_version IS NOT NULL OR (tls_server_name IS NULL AND tls_alpn IS NULL AND tls_ja4 IS NULL)),
+    CHECK ((tls_ja4 IS NULL) = (tls_cipher_suites IS NULL) AND (tls_ja4 IS NULL) = (tls_extensions IS NULL)
+           AND (tls_ja4 IS NULL) = (tls_signature_schemes IS NULL)),
+    CHECK (coalesce(length(tls_server_name), 0) + coalesce(length(tls_alpn), 0) + coalesce(length(tls_ja4), 0)
+           + coalesce(length(tls_cipher_suites), 0) + coalesce(length(tls_extensions), 0)
+           + coalesce(length(tls_signature_schemes), 0) <= 65536),
     -- The window must belong to the group.
     FOREIGN KEY (window_id, group_id) REFERENCES capture_windows (id, group_id) ON DELETE CASCADE
 ) STRICT;
 
 CREATE INDEX requests_group ON requests (group_id, id);
 CREATE INDEX requests_window ON requests (window_id);
+CREATE INDEX requests_ja4 ON requests (tls_ja4, id) WHERE tls_ja4 IS NOT NULL;
 
 -- Bodies and trailing bytes live apart, so that lists of requests never read
 -- them. A row exists when either is not empty.
@@ -144,3 +158,11 @@ CREATE TABLE drop_counters (
 
 CREATE UNIQUE INDEX drop_counters_key ON drop_counters (reason, coalesce(group_id, 0));
 CREATE INDEX drop_counters_group ON drop_counters (group_id);
+
+-- The settings of the instance: one row, one typed column per setting.
+CREATE TABLE settings (
+    id  INTEGER PRIMARY KEY CHECK (id = 1),
+    ja4 INTEGER NOT NULL DEFAULT 1 CHECK (ja4 IN (0, 1))
+) STRICT;
+
+INSERT INTO settings (id) VALUES (1);

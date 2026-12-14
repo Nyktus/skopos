@@ -73,6 +73,11 @@ The header loads `/api/status` on every page but the requests and groups pages, 
 - Leaving the form with changes asks first, also when going straight to another group; reloading or closing the tab asks through the browser. The form is built anew for every path, so that it never shows the settings of another group.
 - Groups are reordered by dragging, by the arrow keys on a handle, or by the buttons to move a group up and down, which need neither dragging nor a keyboard. Buttons that wait for a change in flight are marked with `aria-disabled` and do nothing, instead of being disabled, because a disabled button loses the keyboard focus.
 
+## Settings and the ClientHello
+
+- The settings page saves a change as soon as it is made and sends every setting, because the server refuses a change that leaves one out. The checkbox shows what the server stored, not what was clicked, and goes back when the server refuses.
+- The JA4 fingerprint in the detail links to the list of every request with the same fingerprint (filter `ja4`), with the request still open. The ClientHello below it lists the cipher suites, extensions and signature algorithms in the order the client sent them, with the names the server knows and GREASE values marked. A fingerprint and the names come from the server, never from captured bytes; the client refuses a fingerprint that is not of its form.
+
 ## Commands
 
 | Command | Purpose |

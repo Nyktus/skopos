@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { LocationQuery, LocationQueryRaw } from 'vue-router';
-import type { RequestFilter } from '../api/client';
+import { isJA4, type RequestFilter } from '../api/client';
 
 // The filter of the list of requests lives in the address, so that a link
 // opens the same list. The names in the address are those of the API. The
@@ -10,7 +10,7 @@ import type { RequestFilter } from '../api/client';
 // search, so that no captured byte is ever searched in the browser.
 
 // The names of the filter in the address, besides the group.
-export const filterKeys = ['q', 'method', 'since', 'until', 'body_min', 'body_max', 'finding', 'anomaly'] as const;
+export const filterKeys = ['q', 'method', 'since', 'until', 'body_min', 'body_max', 'finding', 'anomaly', 'ja4'] as const;
 
 function one(v: LocationQuery[string] | undefined): string {
   return typeof v === 'string' ? v : '';
@@ -50,6 +50,7 @@ export function filterOf(query: LocationQuery): RequestFilter {
     bodyMax: decimal(one(query.body_max), 0),
     finding: one(query.finding),
     anomaly: one(query.anomaly),
+    ja4: isJA4(one(query.ja4)) ? one(query.ja4) : '',
   };
 }
 
@@ -67,12 +68,13 @@ export function queryOf(f: RequestFilter, keep: LocationQuery): LocationQueryRaw
   if (f.bodyMax != null) query.body_max = String(f.bodyMax);
   if (f.finding) query.finding = f.finding;
   if (f.anomaly) query.anomaly = f.anomaly;
+  if (f.ja4) query.ja4 = f.ja4;
   return query;
 }
 
 // filtered tells whether anything but the group narrows the list.
 export function filtered(f: RequestFilter): boolean {
-  return Boolean(f.q || f.method || f.since || f.until || f.bodyMin != null || f.bodyMax != null || f.finding || f.anomaly);
+  return Boolean(f.q || f.method || f.since || f.until || f.bodyMin != null || f.bodyMax != null || f.finding || f.anomaly || f.ja4);
 }
 
 // usesAnalysis tells whether the filter needs the analysis after writing,
@@ -117,5 +119,6 @@ export function describe(f: RequestFilter, words: { group: (id: number) => strin
   else if (f.bodyMax != null) parts.push({ text: `body of at most ${bytes(f.bodyMax)}` });
   if (f.finding) parts.push({ text: `finding: ${words.finding(f.finding)}` });
   if (f.anomaly) parts.push({ text: `anomaly: ${words.anomaly(f.anomaly)}` });
+  if (f.ja4) parts.push({ text: 'JA4', value: f.ja4 });
   return parts;
 }

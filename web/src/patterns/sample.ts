@@ -126,7 +126,43 @@ export const detail: RequestDetail = {
   id: '1042',
   received: '2026-12-12T14:06:58.208311Z',
   peer: '198.51.100.23:51544',
-  tls: { version: 'TLS 1.3', cipher: 'TLS_AES_128_GCM_SHA256', serverName: utf8('shop.example.net'), alpn: [utf8('h2'), utf8('http/1.1')] },
+  tls: {
+    version: 'TLS 1.3',
+    cipher: 'TLS_AES_128_GCM_SHA256',
+    serverName: utf8('shop.example.net'),
+    alpn: [utf8('h2'), utf8('http/1.1')],
+    // The example of the JA4 specification.
+    ja4: 't13d1516h2_8daaf6152771_e5627efa2ab1',
+    clientHello: {
+      ja4R:
+        't13d1516h2_002f,0035,009c,009d,1301,1302,1303,c013,c014,c02b,c02c,c02f,c030,cca8,cca9_' +
+        '0005,000a,000b,000d,0012,0015,0017,001b,0023,002b,002d,0033,4469,ff01_0403,0804,0401,0503,0805,0501,0806,0601',
+      ja4O: 't13d1516h2_acb858a92679_18f69afefd3d',
+      ja4RO:
+        't13d1516h2_1301,1302,1303,c02b,c02f,c02c,c030,cca9,cca8,c013,c014,009c,009d,002f,0035_' +
+        '0000,0017,ff01,000a,000b,0023,0010,0005,000d,0012,0033,002d,002b,001b,4469,0015_0403,0804,0401,0503,0805,0501,0806,0601',
+      cipherSuites: [
+        { code: 0x1a1a, name: null, grease: true },
+        { code: 0x1301, name: 'TLS_AES_128_GCM_SHA256', grease: false },
+        { code: 0x1302, name: 'TLS_AES_256_GCM_SHA384', grease: false },
+        { code: 0x1303, name: 'TLS_CHACHA20_POLY1305_SHA256', grease: false },
+        { code: 0xc02b, name: 'TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256', grease: false },
+        { code: 0x009c, name: 'TLS_RSA_WITH_AES_128_GCM_SHA256', grease: false },
+        { code: 0x002f, name: 'TLS_RSA_WITH_AES_128_CBC_SHA', grease: false },
+      ],
+      extensions: [
+        { code: 0x2a2a, name: null, grease: true },
+        { code: 0x0000, name: 'server_name', grease: false },
+        { code: 0x0017, name: 'extended_master_secret', grease: false },
+        { code: 0x0010, name: 'application_layer_protocol_negotiation', grease: false },
+        { code: 0x4469, name: null, grease: false },
+      ],
+      signatureSchemes: [
+        { code: 0x0403, name: 'ecdsa_secp256r1_sha256', grease: false },
+        { code: 0x0804, name: 'rsa_pss_rsae_sha256', grease: false },
+      ],
+    },
+  },
   group: '/api',
   method: utf8('POST'),
   target: utf8('/api/v1/login'),

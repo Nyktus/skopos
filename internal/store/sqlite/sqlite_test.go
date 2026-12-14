@@ -325,51 +325,73 @@ func TestSchemaConstraints(t *testing.T) {
 	}
 	insertRequest := `INSERT INTO requests (group_id, window_id, received_at, peer_addr, head, head_size,
 		body_size, body_size_exact, body_stored, parse_error, response_status) VALUES (?, ?, 1, 'p', ?, ?, ?, 1, ?, ?, ?)`
+	const fp = "t13d1516h2_8daaf6152771_e5627efa2ab1"
+	setJA4 := `UPDATE requests SET tls_version = 772, tls_cipher = 4865, tls_ja4 = ?, tls_cipher_suites = ?,
+		tls_extensions = ?, tls_signature_schemes = ? WHERE id = ?`
+	setJA4Plain := `UPDATE requests SET tls_ja4 = ?, tls_cipher_suites = ?, tls_extensions = ?, tls_signature_schemes = ?
+		WHERE id = ?`
+	list := []byte{0x13, 0x01}
 	for name, tc := range map[string]struct {
 		stmt string
 		args []any
 	}{
-		"captured over limit":     {"UPDATE capture_windows SET captured = capture_limit + 1 WHERE id = ?", []any{w.ID}},
-		"negative captured":       {"UPDATE capture_windows SET captured = -1 WHERE id = ?", []any{w.ID}},
-		"second open window":      {"INSERT INTO capture_windows (group_id, started_at, capture_limit) VALUES (?, 1, 5)", []any{g.ID}},
-		"reason without stop":     {"UPDATE capture_windows SET stop_reason = 'manual' WHERE id = ?", []any{w.ID}},
-		"stop without reason":     {"UPDATE capture_windows SET stopped_at = 1 WHERE id = ?", []any{w.ID}},
-		"unknown stop reason":     {"UPDATE capture_windows SET stopped_at = 1, stop_reason = 'other' WHERE id = ?", []any{w.ID}},
-		"window limit 0":          {"INSERT INTO capture_windows (group_id, started_at, stopped_at, stop_reason, capture_limit) VALUES (?, 1, 2, 'manual', 0)", []any{g.ID}},
-		"group limit 0":           {"UPDATE groups SET capture_limit = 0", nil},
-		"group limit over max":    {"UPDATE groups SET capture_limit = 10001", nil},
-		"negative position":       {"UPDATE groups SET position = -1", nil},
-		"empty prefix":            {"UPDATE groups SET path_prefix = ''", nil},
-		"status 199":              {"UPDATE groups SET response_status = 199", nil},
-		"unknown responder":       {"UPDATE groups SET responder = 'openapi'", nil},
-		"response body too large": {"UPDATE groups SET response_body = zeroblob(65537)", nil},
-		"text in a blob column":   {"UPDATE groups SET response_body = 'text'", nil},
-		"head larger than size":   {insertRequest, []any{g.ID, w.ID, []byte("abc"), 2, 0, 0, nil, nil}},
-		"stored more than size":   {insertRequest, []any{g.ID, w.ID, []byte("a"), 1, 1, 2, nil, nil}},
-		"empty parse error":       {insertRequest, []any{g.ID, w.ID, []byte("a"), 1, 0, 0, "", nil}},
-		"response status 99":      {insertRequest, []any{g.ID, w.ID, []byte("a"), 1, 0, 0, nil, 99}},
-		"window of other group":   {insertRequest, []any{g.ID + 1, w.ID, []byte("a"), 1, 0, 0, nil, nil}},
-		"drop without group":      {"INSERT INTO drop_counters VALUES ('group_stopped', NULL, 1, 1)", nil},
-		"no group with group":     {"INSERT INTO drop_counters VALUES ('no_group', ?, 1, 1)", []any{g.ID}},
-		"drop count 0":            {"INSERT INTO drop_counters VALUES ('no_group', NULL, 0, 1)", nil},
-		"unknown drop reason":     {"INSERT INTO drop_counters VALUES ('other', NULL, 1, 1)", nil},
-		"negative trailing size":  {"UPDATE requests SET trailing_size = -1 WHERE id = ?", []any{rid}},
-		"trailing too long":       {"INSERT INTO request_bodies VALUES (?, x'', zeroblob(4097))", []any{rid}},
-		"connection with group":   {"INSERT INTO drop_counters VALUES ('connection_limit', ?, 1, 1)", []any{g.ID}},
-		"malformed with group":    {"INSERT INTO drop_counters VALUES ('malformed', ?, 1, 1)", []any{g.ID}},
-		"incomplete with group":   {"INSERT INTO drop_counters VALUES ('incomplete', ?, 1, 1)", []any{g.ID}},
-		"store error no group":    {"INSERT INTO drop_counters VALUES ('store_error', NULL, 1, 1)", nil},
-		"index version 0":         {"INSERT INTO request_index VALUES (?, 0)", []any{rid}},
-		"index of no request":     {"INSERT INTO request_index VALUES (?, 1)", []any{rid + 100}},
-		"code without index":      {"INSERT INTO request_codes VALUES (?, 'finding', 'xss')", []any{rid + 100}},
-		"code of unknown kind":    {"INSERT INTO request_codes VALUES (?, 'other', 'xss')", []any{rid}},
-		"code with upper case":    {"INSERT INTO request_codes VALUES (?, 'finding', 'XSS')", []any{rid}},
-		"code with a quote":       {"INSERT INTO request_codes VALUES (?, 'finding', 'a''b')", []any{rid}},
-		"empty code":              {"INSERT INTO request_codes VALUES (?, 'finding', '')", []any{rid}},
+		"captured over limit":          {"UPDATE capture_windows SET captured = capture_limit + 1 WHERE id = ?", []any{w.ID}},
+		"negative captured":            {"UPDATE capture_windows SET captured = -1 WHERE id = ?", []any{w.ID}},
+		"second open window":           {"INSERT INTO capture_windows (group_id, started_at, capture_limit) VALUES (?, 1, 5)", []any{g.ID}},
+		"reason without stop":          {"UPDATE capture_windows SET stop_reason = 'manual' WHERE id = ?", []any{w.ID}},
+		"stop without reason":          {"UPDATE capture_windows SET stopped_at = 1 WHERE id = ?", []any{w.ID}},
+		"unknown stop reason":          {"UPDATE capture_windows SET stopped_at = 1, stop_reason = 'other' WHERE id = ?", []any{w.ID}},
+		"window limit 0":               {"INSERT INTO capture_windows (group_id, started_at, stopped_at, stop_reason, capture_limit) VALUES (?, 1, 2, 'manual', 0)", []any{g.ID}},
+		"group limit 0":                {"UPDATE groups SET capture_limit = 0", nil},
+		"group limit over max":         {"UPDATE groups SET capture_limit = 10001", nil},
+		"negative position":            {"UPDATE groups SET position = -1", nil},
+		"empty prefix":                 {"UPDATE groups SET path_prefix = ''", nil},
+		"status 199":                   {"UPDATE groups SET response_status = 199", nil},
+		"unknown responder":            {"UPDATE groups SET responder = 'openapi'", nil},
+		"response body too large":      {"UPDATE groups SET response_body = zeroblob(65537)", nil},
+		"text in a blob column":        {"UPDATE groups SET response_body = 'text'", nil},
+		"head larger than size":        {insertRequest, []any{g.ID, w.ID, []byte("abc"), 2, 0, 0, nil, nil}},
+		"stored more than size":        {insertRequest, []any{g.ID, w.ID, []byte("a"), 1, 1, 2, nil, nil}},
+		"empty parse error":            {insertRequest, []any{g.ID, w.ID, []byte("a"), 1, 0, 0, "", nil}},
+		"response status 99":           {insertRequest, []any{g.ID, w.ID, []byte("a"), 1, 0, 0, nil, 99}},
+		"window of other group":        {insertRequest, []any{g.ID + 1, w.ID, []byte("a"), 1, 0, 0, nil, nil}},
+		"drop without group":           {"INSERT INTO drop_counters VALUES ('group_stopped', NULL, 1, 1)", nil},
+		"no group with group":          {"INSERT INTO drop_counters VALUES ('no_group', ?, 1, 1)", []any{g.ID}},
+		"drop count 0":                 {"INSERT INTO drop_counters VALUES ('no_group', NULL, 0, 1)", nil},
+		"unknown drop reason":          {"INSERT INTO drop_counters VALUES ('other', NULL, 1, 1)", nil},
+		"negative trailing size":       {"UPDATE requests SET trailing_size = -1 WHERE id = ?", []any{rid}},
+		"trailing too long":            {"INSERT INTO request_bodies VALUES (?, x'', zeroblob(4097))", []any{rid}},
+		"connection with group":        {"INSERT INTO drop_counters VALUES ('connection_limit', ?, 1, 1)", []any{g.ID}},
+		"malformed with group":         {"INSERT INTO drop_counters VALUES ('malformed', ?, 1, 1)", []any{g.ID}},
+		"incomplete with group":        {"INSERT INTO drop_counters VALUES ('incomplete', ?, 1, 1)", []any{g.ID}},
+		"store error no group":         {"INSERT INTO drop_counters VALUES ('store_error', NULL, 1, 1)", nil},
+		"index version 0":              {"INSERT INTO request_index VALUES (?, 0)", []any{rid}},
+		"index of no request":          {"INSERT INTO request_index VALUES (?, 1)", []any{rid + 100}},
+		"code without index":           {"INSERT INTO request_codes VALUES (?, 'finding', 'xss')", []any{rid + 100}},
+		"code of unknown kind":         {"INSERT INTO request_codes VALUES (?, 'other', 'xss')", []any{rid}},
+		"code with upper case":         {"INSERT INTO request_codes VALUES (?, 'finding', 'XSS')", []any{rid}},
+		"code with a quote":            {"INSERT INTO request_codes VALUES (?, 'finding', 'a''b')", []any{rid}},
+		"empty code":                   {"INSERT INTO request_codes VALUES (?, 'finding', '')", []any{rid}},
+		"ja4 without TLS":              {setJA4Plain, []any{fp, list, list, list, rid}},
+		"ja4 too short":                {setJA4, []any{fp[:35], list, list, list, rid}},
+		"ja4 with a quote":             {setJA4, []any{fp[:35] + "'", list, list, list, rid}},
+		"ja4 with NUL":                 {setJA4, []any{fp[:35] + "\x00", list, list, list, rid}},
+		"ja4 as a blob":                {setJA4, []any{[]byte(fp), list, list, list, rid}},
+		"ja4 without lists":            {setJA4, []any{fp, nil, nil, nil, rid}},
+		"ja4 without one list":         {setJA4, []any{fp, list, list, nil, rid}},
+		"lists without ja4":            {setJA4, []any{nil, list, list, list, rid}},
+		"list of odd length":           {setJA4, []any{fp, []byte{1, 2, 3}, list, list, rid}},
+		"ClientHello too large":        {setJA4, []any{fp, make([]byte, 65500), list, list, rid}},
+		"ClientHello too large in sum": {setJA4, []any{fp, make([]byte, 32768), list, make([]byte, 32768), rid}},
+		"second settings row":          {"INSERT INTO settings (id) VALUES (2)", nil},
+		"settings ja4 2":               {"UPDATE settings SET ja4 = 2", nil},
 	} {
 		if _, err := s.w.ExecContext(ctx, tc.stmt, tc.args...); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+	if _, err := s.w.ExecContext(ctx, setJA4, fp, list, []byte{}, list, rid); err != nil {
+		t.Errorf("valid fingerprint with an empty list: %v", err)
 	}
 	if _, err := s.w.ExecContext(ctx, "INSERT INTO drop_counters VALUES ('no_group', NULL, 1, 1)"); err != nil {
 		t.Fatal(err)

@@ -458,7 +458,16 @@ export function detailOf(
     id: String(r.id),
     received: r.receivedAt,
     peer: r.peerAddr,
-    tls: r.tls ? { version: r.tls.versionName, cipher: r.tls.cipherSuiteName, serverName: r.tls.serverName, alpn: c.alpn } : null,
+    tls: r.tls
+      ? {
+          version: r.tls.versionName,
+          cipher: r.tls.cipherSuiteName,
+          serverName: r.tls.serverName,
+          alpn: c.alpn,
+          ja4: r.tls.ja4,
+          clientHello: c.clientHello,
+        }
+      : null,
     group,
     method: span(c.parsed.method),
     target: span(c.parsed.target),

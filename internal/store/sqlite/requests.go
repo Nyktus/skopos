@@ -6,11 +6,13 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/Koebes26/skopos/internal/ja4"
 	"github.com/Koebes26/skopos/internal/store"
 )
 
@@ -99,7 +101,7 @@ func insertRequest(ctx context.Context, tx *sql.Tx, r *store.Request) (int64, er
 		return 0, err
 	}
 
-	var parseError, status, tlsVersion, tlsCipher, serverName, alpn any
+	var parseError, status, tlsVersion, tlsCipher, serverName, alpn, fingerprint, ciphers, exts, sigs any
 	if r.ParseError != "" {
 		parseError = r.ParseError
 	}
@@ -111,17 +113,25 @@ func insertRequest(ctx context.Context, tx *sql.Tx, r *store.Request) (int64, er
 		if r.ALPN != nil {
 			alpn = encodeALPN(r.ALPN)
 		}
+		if r.Hello != nil {
+			fingerprint = r.TLS.JA4
+			ciphers = encodeCodes(r.Hello.CipherSuites)
+			exts = encodeCodes(r.Hello.Extensions)
+			sigs = encodeCodes(r.Hello.SignatureSchemes)
+		}
 	}
 	var id int64
 	if err := tx.QueryRowContext(ctx, `INSERT INTO requests
 		(group_id, window_id, received_at, peer_addr, proto, method, target, path, host, head, head_size,
 		 body_size, body_size_exact, body_stored, trailing_size, parse_error, response_status,
-		 tls_version, tls_cipher, tls_server_name, tls_alpn)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		 tls_version, tls_cipher, tls_server_name, tls_alpn,
+		 tls_ja4, tls_cipher_suites, tls_extensions, tls_signature_schemes)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 		r.GroupID, r.WindowID, at, r.PeerAddr,
 		nullBlob(r.Proto), nullBlob(r.Method), nullBlob(r.Target), nullBlob(r.Path), nullBlob(r.Host),
 		blob(r.Head), r.HeadSize, r.BodySize, r.BodySizeExact, len(r.Body), r.TrailingSize,
-		parseError, status, tlsVersion, tlsCipher, serverName, alpn).Scan(&id); err != nil {
+		parseError, status, tlsVersion, tlsCipher, serverName, alpn,
+		fingerprint, ciphers, exts, sigs).Scan(&id); err != nil {
 		return 0, err
 	}
 	if len(r.Body) > 0 || len(r.Trailing) > 0 {
@@ -160,10 +170,38 @@ func checkRequest(r *store.Request) error {
 		return fmt.Errorf("%w: a server name must not be empty; nil means none", store.ErrInvalid)
 	case r.ALPN != nil && !validALPN(r.ALPN):
 		return fmt.Errorf("%w: application protocols must be 1 or more, each of 1 to 255 bytes", store.ErrInvalid)
+	case r.TLS == nil && r.Hello != nil:
+		return fmt.Errorf("%w: the lists of a ClientHello need TLS", store.ErrInvalid)
+	case r.TLS != nil && (r.TLS.JA4 == "") != (r.Hello == nil):
+		return fmt.Errorf("%w: a fingerprint needs the lists of its ClientHello, and the lists a fingerprint", store.ErrInvalid)
+	case r.TLS != nil && r.TLS.JA4 != "" && !ja4.Valid(r.TLS.JA4):
+		return fmt.Errorf("%w: the fingerprint is not in the form of JA4", store.ErrInvalid)
 	case r.TLSBytes() > store.MaxTLSBytes:
-		return fmt.Errorf("%w: server name and application protocols must not exceed %d bytes", store.ErrInvalid, store.MaxTLSBytes)
+		return fmt.Errorf("%w: what a request keeps of its ClientHello must not exceed %d bytes", store.ErrInvalid, store.MaxTLSBytes)
 	}
 	return nil
+}
+
+// encodeCodes writes 16-bit code points as two bytes each, in network order.
+// An empty list is an empty BLOB, never NULL.
+func encodeCodes(codes []uint16) []byte {
+	b := make([]byte, 0, 2*len(codes))
+	for _, c := range codes {
+		b = binary.BigEndian.AppendUint16(b, c)
+	}
+	return b
+}
+
+// decodeCodes reads what encodeCodes wrote.
+func decodeCodes(b []byte) ([]uint16, error) {
+	if len(b)%2 != 0 {
+		return nil, errors.New("stored code points are not a valid list")
+	}
+	codes := make([]uint16, len(b)/2)
+	for i := range codes {
+		codes[i] = binary.BigEndian.Uint16(b[2*i:])
+	}
+	return codes, nil
 }
 
 // validALPN reports whether protos can be stored as a protocol name list of
@@ -276,11 +314,11 @@ var (
 	summaryColumns = `r.id, r.group_id, r.window_id, r.received_at, r.peer_addr,
 	r.proto, r.method, r.target, r.path, r.host, r.head_size, r.body_size, r.body_size_exact,
 	r.body_stored, r.trailing_size, r.parse_error, r.response_status,
-	r.tls_version, r.tls_cipher, r.tls_server_name, 0, ` + indexColumns
+	r.tls_version, r.tls_cipher, r.tls_server_name, r.tls_ja4, 0, ` + indexColumns
 	listColumns = fmt.Sprintf(`r.id, r.group_id, r.window_id, r.received_at, r.peer_addr,
 	%[2]s, %[3]s, %[4]s, %[5]s, %[6]s,
 	r.head_size, r.body_size, r.body_size_exact, r.body_stored, r.trailing_size, r.parse_error, r.response_status,
-	r.tls_version, r.tls_cipher, %[7]s,
+	r.tls_version, r.tls_cipher, %[7]s, r.tls_ja4,
 	max(coalesce(length(r.proto), 0), coalesce(length(r.method), 0), coalesce(length(r.target), 0),
 	    coalesce(length(r.path), 0), coalesce(length(r.host), 0), coalesce(length(r.tls_server_name), 0)) > %[1]d, `+indexColumns,
 		store.MaxListValueBytes, cut("r.proto"), cut("r.method"), cut("r.target"), cut("r.path"), cut("r.host"),
@@ -297,10 +335,11 @@ func cut(col string) string {
 // Request returns a captured request with its raw bytes.
 func (s *Store) Request(ctx context.Context, id int64) (store.Request, error) {
 	var r store.Request
-	var alpn []byte
-	row := s.r.QueryRowContext(ctx, "SELECT "+summaryColumns+`, r.head, b.body, b.trailing, r.tls_alpn
+	var alpn, ciphers, exts, sigs []byte
+	row := s.r.QueryRowContext(ctx, "SELECT "+summaryColumns+`, r.head, b.body, b.trailing, r.tls_alpn,
+		r.tls_cipher_suites, r.tls_extensions, r.tls_signature_schemes
 		FROM requests r LEFT JOIN request_bodies b ON b.request_id = r.id WHERE r.id = ?`, id)
-	err := scanSummary(row, &r.RequestSummary, &r.Head, &r.Body, &r.Trailing, &alpn)
+	err := scanSummary(row, &r.RequestSummary, &r.Head, &r.Body, &r.Trailing, &alpn, &ciphers, &exts, &sigs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, store.ErrNotFound
 	}
@@ -309,6 +348,19 @@ func (s *Store) Request(ctx context.Context, id int64) (store.Request, error) {
 	}
 	if r.ALPN, err = decodeALPN(alpn); err != nil {
 		return r, err
+	}
+	if ciphers != nil {
+		h := &store.ClientHello{}
+		if h.CipherSuites, err = decodeCodes(ciphers); err != nil {
+			return r, err
+		}
+		if h.Extensions, err = decodeCodes(exts); err != nil {
+			return r, err
+		}
+		if h.SignatureSchemes, err = decodeCodes(sigs); err != nil {
+			return r, err
+		}
+		r.Hello = h
 	}
 	if r.Body == nil {
 		r.Body = []byte{}
@@ -363,6 +415,9 @@ func listQuery(f *store.RequestFilter) (string, []any) {
 	if f.Anomaly != "" {
 		add("r.id IN (SELECT request_id FROM request_codes WHERE kind = 'anomaly' AND code = ?)", f.Anomaly)
 	}
+	if f.JA4 != "" {
+		add("r.tls_ja4 = ?", f.JA4)
+	}
 	q := "SELECT " + listColumns + " FROM requests r "
 	if len(where) > 0 {
 		q += "WHERE " + strings.Join(where, " AND ") + " "
@@ -409,12 +464,13 @@ func scanSummary(sc scanner, r *store.RequestSummary, extra ...any) error {
 		tlsVersion sql.NullInt64
 		tlsCipher  sql.NullInt64
 		serverName []byte
+		ja4        sql.NullString
 		codes      sql.NullString
 	)
 	dest := append([]any{
 		&r.ID, &r.GroupID, &r.WindowID, &received, &r.PeerAddr,
 		&r.Proto, &r.Method, &r.Target, &r.Path, &r.Host, &r.HeadSize, &r.BodySize, &r.BodySizeExact,
-		&r.BodyStored, &r.TrailingSize, &parseError, &status, &tlsVersion, &tlsCipher, &serverName,
+		&r.BodyStored, &r.TrailingSize, &parseError, &status, &tlsVersion, &tlsCipher, &serverName, &ja4,
 		&r.Shortened, &r.IndexVersion, &codes,
 	}, extra...)
 	if err := sc.Scan(dest...); err != nil {
@@ -424,7 +480,7 @@ func scanSummary(sc scanner, r *store.RequestSummary, extra ...any) error {
 		// The schema bounds both to 16 bits.
 		r.TLS = &store.TLS{
 			Version: uint16(tlsVersion.Int64), CipherSuite: uint16(tlsCipher.Int64), //nolint:gosec // G115: bounded by the schema
-			ServerName: serverName,
+			ServerName: serverName, JA4: ja4.String,
 		}
 	}
 	r.ReceivedAt = fromMicros(received)
@@ -484,7 +540,9 @@ func (s *Store) Drops(ctx context.Context) ([]store.Drop, error) {
 func (s *Store) StoredBytes(ctx context.Context) (int64, error) {
 	var n int64
 	err := s.r.QueryRowContext(ctx, `SELECT
-		(SELECT coalesce(sum(length(head) + coalesce(length(tls_server_name), 0) + coalesce(length(tls_alpn), 0)), 0)
+		(SELECT coalesce(sum(length(head) + coalesce(length(tls_server_name), 0) + coalesce(length(tls_alpn), 0)
+		    + coalesce(length(tls_ja4), 0) + coalesce(length(tls_cipher_suites), 0) + coalesce(length(tls_extensions), 0)
+		    + coalesce(length(tls_signature_schemes), 0)), 0)
 		 FROM requests) +
 		(SELECT coalesce(sum(length(body) + length(trailing)), 0) FROM request_bodies)`).Scan(&n)
 	return n, err

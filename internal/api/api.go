@@ -53,6 +53,9 @@ type Options struct {
 	// IndexPending returns how many requests wait for the analysis that
 	// the filters and the search use; nil without it in this process.
 	IndexPending func(context.Context) (int64, error)
+	// SettingsChanged runs after the settings changed, so that the capture
+	// role takes them over; nil without the role in this process.
+	SettingsChanged func(context.Context) error
 }
 
 type api struct {
@@ -62,7 +65,8 @@ type api struct {
 	limit  int64
 	logger *slog.Logger
 
-	indexPending func(context.Context) (int64, error)
+	indexPending    func(context.Context) (int64, error)
+	settingsChanged func(context.Context) error
 }
 
 // Handler returns the handler of every path under /api/.
@@ -72,7 +76,7 @@ func Handler(opts Options) http.Handler {
 	}
 	a := &api{
 		st: opts.Store, groups: opts.Groups, usage: opts.Usage, limit: opts.StorageLimit, logger: opts.Logger,
-		indexPending: opts.IndexPending,
+		indexPending: opts.IndexPending, settingsChanged: opts.SettingsChanged,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/groups", a.listGroups)
@@ -93,6 +97,8 @@ func Handler(opts Options) http.Handler {
 	mux.HandleFunc("GET /api/requests/{id}/raw", a.getRaw)
 	mux.HandleFunc("GET /api/requests/{id}/har", a.getHAR)
 	mux.HandleFunc("GET /api/status", a.status)
+	mux.HandleFunc("GET /api/settings", a.getSettings)
+	mux.HandleFunc("PUT /api/settings", a.updateSettings)
 	if opts.Events != nil {
 		mux.Handle("GET /api/events", opts.Events)
 	}

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/Koebes26/skopos/internal/group"
@@ -71,6 +72,11 @@ type Server struct {
 	tls    *tls.Config
 	// handshake bounds what a TLS handshake writes.
 	handshake time.Duration
+	// ja4 is the setting of the same name: whether the fingerprint of a
+	// ClientHello is computed. A handshake reads it once; a change applies
+	// to the connections that start their handshake after it.
+	ja4 *atomic.Bool
+	st  store.Store
 }
 
 // NewServer builds the capture role on st. router decides about each
@@ -92,6 +98,12 @@ func NewServer(ctx context.Context, st store.Store, router *group.Router, opts O
 	if err != nil {
 		return nil, err
 	}
+	settings, err := st.Settings(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("capture: read the settings: %w", err)
+	}
+	fingerprint := new(atomic.Bool)
+	fingerprint.Store(settings.JA4)
 	h := &handler{router: router, rec: rec, usage: usage, drops: drops, maxBody: opts.MaxBodyBytes, maxRead: opts.MaxReadBytes, now: now}
 	srv := httpx.NewServer(h, httpx.Limits{
 		MaxHeaderBytes:    opts.MaxHeaderBytes,
@@ -110,7 +122,7 @@ func NewServer(ctx context.Context, st store.Store, router *group.Router, opts O
 		HTTP: srv, router: router, rec: rec, drops: drops, usage: usage,
 		limits: connLimits{head: opts.MaxHeaderBytes + opts.HeaderSlack, body: opts.MaxBodyBytes},
 		slots:  make(chan struct{}, opts.MaxConnections), reject: h.recordRejected, now: now,
-		tls: tlsConfig(opts.TLS), handshake: opts.ReadHeaderTimeout,
+		tls: tlsConfig(opts.TLS, fingerprint), handshake: opts.ReadHeaderTimeout, ja4: fingerprint, st: st,
 	}, nil
 }
 
@@ -124,7 +136,10 @@ func NewServer(ctx context.Context, st store.Store, router *group.Router, opts O
 //     alert. What it offered is recorded.
 //   - Without session tickets, every connection makes a full handshake,
 //     so that every ClientHello shows what the client offers.
-func tlsConfig(o *TLSOptions) *tls.Config {
+//   - While fingerprint is set, the JA4 fingerprint of the first
+//     ClientHello is computed, before crypto/tls picks a version, but only
+//     what a request is recorded with is kept.
+func tlsConfig(o *TLSOptions, fingerprint *atomic.Bool) *tls.Config {
 	if o == nil {
 		return nil
 	}
@@ -133,6 +148,13 @@ func tlsConfig(o *TLSOptions) *tls.Config {
 		MaxVersion:             tls.VersionTLS13,
 		CipherSuites:           tlsca.CipherSuites(),
 		SessionTicketsDisabled: true,
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			if rc, ok := hello.Conn.(*rawConn); ok && fingerprint.Load() {
+				rc.owner.noteFingerprint(hello)
+			}
+			// nil keeps this configuration.
+			return nil, nil
+		},
 		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 			if rc, ok := hello.Conn.(*rawConn); ok {
 				rc.owner.noteHello(hello)
@@ -181,6 +203,17 @@ func (s *Server) Changed(ctx context.Context) error {
 	if err := s.rec.Resync(ctx); err != nil {
 		return fmt.Errorf("capture: %w", err)
 	}
+	return nil
+}
+
+// SettingsChanged brings the capture role up to date after the settings
+// changed: it reads them from the store.
+func (s *Server) SettingsChanged(ctx context.Context) error {
+	settings, err := s.st.Settings(ctx)
+	if err != nil {
+		return fmt.Errorf("capture: read the settings: %w", err)
+	}
+	s.ja4.Store(settings.JA4)
 	return nil
 }
 

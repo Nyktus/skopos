@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Koebes26/skopos/internal/capture"
+	"github.com/Koebes26/skopos/internal/ja4"
 	"github.com/Koebes26/skopos/internal/store"
 )
 
@@ -229,8 +230,14 @@ func TestTLSBytesCount(t *testing.T) {
 		t.Fatalf("%d requests", len(reqs))
 	}
 	// The server name and the protocols count, each protocol with the
-	// byte of its length.
-	want := int64(len(head) + len("sni.example") + 1 + len("http/1.1"))
+	// byte of its length, and the fingerprint with its lists, two bytes a
+	// value.
+	h := reqs[0].Hello
+	if h == nil || reqs[0].TLS.JA4 == "" {
+		t.Fatalf("no fingerprint: %+v", reqs[0].TLS)
+	}
+	want := int64(len(head)+len("sni.example")+1+len("http/1.1")+ja4.Size) +
+		2*int64(len(h.CipherSuites)+len(h.Extensions)+len(h.SignatureSchemes))
 	if stored, pending := e.srv.Usage(); stored != want || pending != 0 {
 		t.Errorf("usage = %d stored, %d pending; want %d", stored, pending, want)
 	}

@@ -412,7 +412,7 @@ describe('RequestDetailView', () => {
     const w = mount(RequestDetailView, {
       props: {
         request: detailOfRaw(raw, {
-          tls: { version: 'TLS 1.0', cipher: 'TLS_RSA_WITH_RC4_128_SHA', serverName: utf8(markup), alpn: [utf8('h2'), utf8('\u202ehttp')] },
+          tls: { version: 'TLS 1.0', cipher: 'TLS_RSA_WITH_RC4_128_SHA', serverName: utf8(markup), alpn: [utf8('h2'), utf8('\u202ehttp')], ja4: null, clientHello: null },
         }),
       },
     });
@@ -424,11 +424,57 @@ describe('RequestDetailView', () => {
     // A bidirectional control in a protocol is shown as a marker.
     expect(w.findAll('.detail__alpn')[1]?.text()).not.toContain('\u202e');
 
-    await w.setProps({ request: detailOfRaw(raw, { tls: { version: 'TLS 1.3', cipher: 'TLS_AES_128_GCM_SHA256', serverName: null, alpn: null } }) });
+    expect(w.find('.detail__meta').text()).toContain('not computed');
+    expect(w.find('.detail__hello').exists()).toBe(false);
+
+    await w.setProps({ request: detailOfRaw(raw, { tls: { version: 'TLS 1.3', cipher: 'TLS_AES_128_GCM_SHA256', serverName: null, alpn: null, ja4: null, clientHello: null } }) });
     expect(w.find('.detail__meta').text()).toContain('none sent');
 
     await w.setProps({ request: detailOfRaw(raw) });
     expect(w.find('.detail__meta').text()).not.toContain('TLS');
+  });
+
+  it('links the JA4 fingerprint to its list and shows the ClientHello in the order of the client', async () => {
+    const { default: RequestDetailView } = await import('./RequestDetailView.vue');
+    const raw = utf8('GET / HTTP/1.1\r\nHost: a\r\n\r\n');
+    const fp = 't13d1516h2_8daaf6152771_e5627efa2ab1';
+    const router = createAppRouter(createMemoryHistory());
+    const w = mount(RequestDetailView, {
+      props: {
+        request: detailOfRaw(raw, {
+          tls: {
+            version: 'TLS 1.3',
+            cipher: 'TLS_AES_128_GCM_SHA256',
+            serverName: null,
+            alpn: null,
+            ja4: fp,
+            clientHello: {
+              ja4R: 't13d1516h2_1301_0005',
+              ja4O: 't13d1516h2_acb858a92679_18f69afefd3d',
+              ja4RO: 't13d1516h2_1301_0000,0005',
+              cipherSuites: [
+                { code: 0x1a1a, name: null, grease: true },
+                { code: 0x1301, name: 'TLS_AES_128_GCM_SHA256', grease: false },
+                { code: 0xff85, name: null, grease: false },
+              ],
+              extensions: [{ code: 0x0000, name: 'server_name', grease: false }],
+              signatureSchemes: [],
+            },
+          },
+        }),
+      },
+      global: { plugins: [router] },
+    });
+    const link = w.find('a.detail__ja4');
+    expect(link.text()).toBe(fp);
+    expect(link.attributes('href')).toBe(`/requests/1?ja4=${fp}`);
+    const hello = w.find('.detail__hello');
+    expect(hello.find('summary').text()).toBe('ClientHello: 3 cipher suites · 1 extension · 0 signature algorithms');
+    expect(hello.text()).toContain('t13d1516h2_1301_0005');
+    const ciphers = hello.findAll('section')[0]?.findAll('li') ?? [];
+    expect(ciphers.map((li) => li.text())).toEqual(['0x1a1a GREASE', '0x1301 TLS_AES_128_GCM_SHA256', '0xff85']);
+    expect(ciphers[0]?.classes()).toContain('detail__code--grease');
+    expect(hello.findAll('section')[2]?.text()).toContain('none');
   });
 
   it('copies a curl command only when every character in it is visible', async () => {

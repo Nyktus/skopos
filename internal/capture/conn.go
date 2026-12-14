@@ -8,11 +8,13 @@ import (
 	"context"
 	"crypto/tls"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/Koebes26/skopos/internal/group"
+	"github.com/Koebes26/skopos/internal/ja4"
 	"github.com/Koebes26/skopos/internal/store"
 )
 
@@ -86,6 +88,11 @@ type Conn struct {
 	// extension.
 	serverName string
 	alpn       [][]byte
+	// fingerprint and hello are the JA4 fingerprint of the first
+	// ClientHello and the lists it was computed from; "" and nil when it
+	// was not computed.
+	fingerprint string
+	hello       *store.ClientHello
 
 	tracking     bool
 	finished     bool
@@ -201,20 +208,69 @@ func (c *Conn) noteHello(hello *tls.ClientHelloInfo) {
 	c.mu.Unlock()
 }
 
-// tlsInfo returns the TLS details of the connection, nil and nil without
-// TLS. It must run after the handshake, as it does once a request was read.
-func (c *Conn) tlsInfo() (*store.TLS, [][]byte) {
+// noteFingerprint computes the JA4 fingerprint of a ClientHello and keeps
+// it with the lists it was computed from. It runs from
+// tls.Config.GetConfigForClient, which sees only the first ClientHello of a
+// connection: after a HelloRetryRequest, the client sends a second one with
+// other extensions, and a fingerprint of that one would not match what
+// other tools compute.
+func (c *Conn) noteFingerprint(hello *tls.ClientHelloInfo) {
+	h := &ja4.Hello{
+		Lists: ja4.Lists{
+			CipherSuites:     slices.Clone(hello.CipherSuites),
+			Extensions:       slices.Clone(hello.Extensions),
+			SignatureSchemes: make([]uint16, len(hello.SignatureSchemes)),
+		},
+		Versions: hello.SupportedVersions,
+	}
+	for i, s := range hello.SignatureSchemes {
+		h.SignatureSchemes[i] = uint16(s)
+	}
+	if len(hello.SupportedProtos) > 0 {
+		h.ALPN = []byte(hello.SupportedProtos[0])
+	}
+	fp := ja4.Fingerprint(h)
+	c.mu.Lock()
+	c.fingerprint = fp
+	c.hello = &store.ClientHello{
+		CipherSuites: h.CipherSuites, Extensions: h.Extensions, SignatureSchemes: h.SignatureSchemes,
+	}
+	c.mu.Unlock()
+}
+
+// tlsDetails are the TLS details of a request, as the store keeps them.
+type tlsDetails struct {
+	info  *store.TLS
+	alpn  [][]byte
+	hello *store.ClientHello
+}
+
+// apply puts the details into r.
+func (d *tlsDetails) apply(r *store.Request) {
+	r.TLS, r.ALPN, r.Hello = d.info, d.alpn, d.hello
+}
+
+// bytes returns what the details take in the store.
+func (d *tlsDetails) bytes() int64 {
+	var r store.Request
+	d.apply(&r)
+	return r.TLSBytes()
+}
+
+// tlsInfo returns the TLS details of the connection, none without TLS. It
+// must run after the handshake, as it does once a request was read.
+func (c *Conn) tlsInfo() tlsDetails {
 	if c.tls == nil {
-		return nil, nil
+		return tlsDetails{}
 	}
 	cs := c.tls.ConnectionState()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	info := &store.TLS{Version: cs.Version, CipherSuite: cs.CipherSuite}
+	info := &store.TLS{Version: cs.Version, CipherSuite: cs.CipherSuite, JA4: c.fingerprint}
 	if c.serverName != "" {
 		info.ServerName = []byte(c.serverName)
 	}
-	return info, c.alpn
+	return tlsDetails{info: info, alpn: c.alpn, hello: c.hello}
 }
 
 // rawConn is the TCP connection below a TLS connection. It counts the bytes

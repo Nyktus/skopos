@@ -42,6 +42,7 @@ function captured(head: Uint8Array, over: Partial<CapturedRequest> = {}, sum: Pa
     head,
     trailing: new Uint8Array(),
     alpn: null,
+    clientHello: null,
     parsed: {
       complete: true,
       end: head.length,

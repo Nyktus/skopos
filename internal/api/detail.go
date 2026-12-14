@@ -33,11 +33,14 @@ type detailJSON struct {
 	// ALPN holds the application protocols the client offered in its
 	// ClientHello, each Base64, in its order; null without TLS or without
 	// the extension.
-	ALPN      [][]byte      `json:"alpn"`
-	Parsed    parsedJSON    `json:"parsed"`
-	Body      bodyJSON      `json:"body"`
-	Anomalies []anomalyJSON `json:"anomalies"`
-	Findings  []findingJSON `json:"findings"`
+	ALPN [][]byte `json:"alpn"`
+	// ClientHello holds the lists the fingerprint was computed from; null
+	// when it was not computed.
+	ClientHello *clientHelloJSON `json:"client_hello"`
+	Parsed      parsedJSON       `json:"parsed"`
+	Body        bodyJSON         `json:"body"`
+	Anomalies   []anomalyJSON    `json:"anomalies"`
+	Findings    []findingJSON    `json:"findings"`
 	// FindingsDropped counts the findings beyond the limit of the analysis.
 	FindingsDropped int `json:"findings_dropped"`
 	// Export says whether the request can be exported as a curl command
@@ -189,6 +192,8 @@ func detailOf(req store.Request) detailJSON {
 		Trailing: nonNil(req.Trailing),
 		ALPN:     req.ALPN,
 		Parsed:   parsedOf(&h),
+
+		ClientHello: clientHelloOf(&req),
 	}
 	var chunked *rawhttp.Chunked
 	d.Body, chunked = bodyOf(req.Body, &h)

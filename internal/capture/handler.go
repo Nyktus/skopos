@@ -116,8 +116,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// request can become, before the body is read: a request turned away
 	// here has read nothing more than one that matched no group, and has
 	// had no "100 Continue".
-	tlsInfo, alpn := c.tlsInfo()
-	reserved := int64(headEnd) + h.bodyBound(r) + store.MaxTrailingBytes + tlsBytes(tlsInfo, alpn)
+	tlsInfo := c.tlsInfo()
+	reserved := int64(headEnd) + h.bodyBound(r) + store.MaxTrailingBytes + tlsInfo.bytes()
 	if !h.usage.Reserve(reserved) {
 		h.turnAway(w, &d, store.DropStorageFull)
 		return
@@ -134,7 +134,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	req := newRequest(rec, &d, code, c.scheme)
 	req.PeerAddr = r.RemoteAddr
-	req.TLS, req.ALPN = tlsInfo, alpn
+	tlsInfo.apply(&req)
 	if req.ReceivedAt.IsZero() {
 		req.ReceivedAt = h.now()
 	}
@@ -186,7 +186,8 @@ func (h *handler) recordRejected(c *Conn) {
 	rec, headSize := splitRejected(rj, head.End)
 	req := newRequest(rec, &d, ErrRequestRejected, c.scheme)
 	// net/http read the head, so the handshake is complete.
-	req.TLS, req.ALPN = c.tlsInfo()
+	tlsInfo := c.tlsInfo()
+	tlsInfo.apply(&req)
 	// Without its empty line, the head is everything that arrived, of
 	// which the first bytes are kept.
 	req.HeadSize = headSize
@@ -259,12 +260,6 @@ func newRequest(rec recording, d *group.Decision, code string, scheme group.Sche
 		Body:     fit(rec.body),
 		Trailing: fit(rec.trailing),
 	}
-}
-
-// tlsBytes returns the bytes the TLS details of a request take in the store.
-func tlsBytes(info *store.TLS, alpn [][]byte) int64 {
-	r := store.Request{RequestSummary: store.RequestSummary{TLS: info}, ALPN: alpn}
-	return r.TLSBytes()
 }
 
 // fit returns b without spare capacity, never nil. A buffer that grew while

@@ -34,7 +34,7 @@ Basic authentication sends the credentials with every request. Outside loopback,
 
 ## TLS of the capture role
 
-The HTTPS capture listener terminates TLS itself, with a certificate authority (CA) of its own, and records each request after decryption together with its TLS details: version, cipher suite, server name (SNI) and the application protocols (ALPN) the client offered.
+The HTTPS capture listener terminates TLS itself, with a certificate authority (CA) of its own, and records each request after decryption together with its TLS details: version, cipher suite, server name (SNI), the application protocols (ALPN) the client offered and, while the setting is on, the JA4 fingerprint of the ClientHello with the cipher suites, extensions and signature algorithms it comes from. The setting is on the Settings page of the web UI, on by default, and applies to new connections without a restart.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -68,10 +68,10 @@ Captured requests go to the store through a queue, so that an answer never waits
 | Variable | Default | Range | Meaning |
 |---|---|---|---|
 | `SKOPOS_QUEUE_SIZE` | `1000` | 1 to 1000000 | Requests that wait for the store. |
-| `SKOPOS_QUEUE_MAX_BYTES` | `67108864` | 1048576 to 4294967296 | Bytes of requests that wait for the store. Must hold at least one request of the largest size: header limit plus 4 KiB, body limit, 4 KiB of trailing bytes and, with the HTTPS listener, 64 KiB for the server name and protocols of the ClientHello. |
-| `SKOPOS_MAX_STORAGE_BYTES` | `1073741824` | 1048576 to 1099511627776 | Captured bytes the store keeps: heads, stored bodies, trailing bytes and the server names and protocols of ClientHellos. The database file is larger, by its own structure, its write-ahead log and the index of the search, which can reach several times the text it indexes (see below). When the limit is reached, new requests are counted as `storage_full`; groups keep running, and nothing is deleted on its own. Delete groups to make room. |
+| `SKOPOS_QUEUE_MAX_BYTES` | `67108864` | 1048576 to 4294967296 | Bytes of requests that wait for the store. Must hold at least one request of the largest size: header limit plus 4 KiB, body limit, 4 KiB of trailing bytes and, with the HTTPS listener, 64 KiB for what a request keeps of its ClientHello. |
+| `SKOPOS_MAX_STORAGE_BYTES` | `1073741824` | 1048576 to 1099511627776 | Captured bytes the store keeps: heads, stored bodies, trailing bytes and what requests keep of their ClientHello (server name, protocols, JA4 fingerprint and its lists). The database file is larger, by its own structure, its write-ahead log and the index of the search, which can reach several times the text it indexes (see below). When the limit is reached, new requests are counted as `storage_full`; groups keep running, and nothing is deleted on its own. Delete groups to make room. |
 
-A request is admitted when its largest possible size fits: its head, its body up to the stored limit (or its `Content-Length`, if smaller), 4 KiB of trailing bytes and its server name and protocols. Once admitted, it counts with its real size.
+A request is admitted when its largest possible size fits: its head, its body up to the stored limit (or its `Content-Length`, if smaller), 4 KiB of trailing bytes and what it keeps of its ClientHello. Once admitted, it counts with its real size.
 
 The search indexes the text of every head and of the first 64 KiB of every body (and of its decoded chunks). Its index does not count towards `SKOPOS_MAX_STORAGE_BYTES`. Text in requests makes an index of about one to two times its size; random printable characters, the worst case a sender can choose, make about seven times. Plan the disk of the data directory for up to eight times `SKOPOS_MAX_STORAGE_BYTES` when hostile senders can fill the store.
 

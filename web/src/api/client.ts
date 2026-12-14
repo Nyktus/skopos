@@ -92,13 +92,36 @@ export interface RequestSummary {
 }
 
 // The TLS connection of a request. The names come from the server; the
-// server name is bytes as the client sent them, null if it sent none.
+// server name is bytes as the client sent them, null if it sent none. ja4 is
+// the fingerprint of the ClientHello, which the server computed; null when
+// the setting was off.
 export interface TLSInfo {
   version: number;
   versionName: string;
   cipherSuite: number;
   cipherSuiteName: string;
   serverName: Uint8Array | null;
+  ja4: string | null;
+}
+
+// A code point of a TLS registry with the name the server knows for it,
+// null for one it does not. grease marks the values that clients send at
+// random (RFC 8701), which JA4 ignores.
+export interface TLSCode {
+  code: number;
+  name: string | null;
+  grease: boolean;
+}
+
+// What a request kept of its ClientHello beyond the fingerprint: the other
+// forms of JA4 and the lists in the order of the client.
+export interface ClientHello {
+  ja4R: string;
+  ja4O: string;
+  ja4RO: string;
+  cipherSuites: TLSCode[];
+  extensions: TLSCode[];
+  signatureSchemes: TLSCode[];
 }
 
 export interface RequestPage {
@@ -188,6 +211,8 @@ export interface CapturedRequest {
   // The application protocols the client offered (ALPN), in its order;
   // null without TLS or without the extension.
   alpn: Uint8Array[] | null;
+  // null when the fingerprint was not computed.
+  clientHello: ClientHello | null;
   parsed: {
     complete: boolean;
     end: number;
@@ -440,6 +465,40 @@ function readTLS(v: unknown): TLSInfo {
     cipherSuite: int(o.cipher_suite),
     cipherSuiteName: str(o.cipher_suite_name),
     serverName: nullable(o.server_name, bytesOf),
+    ja4: nullable(o.ja4, ja4Of),
+  };
+}
+
+// A fingerprint is computed by the server, never captured text, and has a
+// fixed form; anything else is not one.
+const ja4Form = /^[tqd][0-9a-z]{2}[di]\d{4}[0-9A-Za-z]{2}_[0-9a-f]{12}_[0-9a-f]{12}$/;
+
+export function isJA4(s: string): boolean {
+  return ja4Form.test(s);
+}
+
+function ja4Of(v: unknown): string {
+  const s = str(v);
+  if (!isJA4(s)) shape();
+  return s;
+}
+
+function readTLSCode(v: unknown): TLSCode {
+  const o = obj(v);
+  const code = int(o.code);
+  if (code > 0xffff) shape();
+  return { code, name: nullable(o.name, str), grease: bool(o.grease) };
+}
+
+function readClientHello(v: unknown): ClientHello {
+  const o = obj(v);
+  return {
+    ja4R: str(o.ja4_r),
+    ja4O: str(o.ja4_o),
+    ja4RO: str(o.ja4_ro),
+    cipherSuites: list(o.cipher_suites, readTLSCode),
+    extensions: list(o.extensions, readTLSCode),
+    signatureSchemes: list(o.signature_schemes, readTLSCode),
   };
 }
 
@@ -478,6 +537,7 @@ function readCaptured(v: unknown): CapturedRequest {
     head: bytesOf(o.head),
     trailing: bytesOf(o.trailing),
     alpn: nullable(o.alpn, (a) => list(a, bytesOf)),
+    clientHello: nullable(o.client_hello, readClientHello),
     parsed: {
       complete: bool(p.complete),
       end: int(p.end),
@@ -692,6 +752,8 @@ export interface RequestFilter {
   bodyMax?: number | null;
   finding?: string;
   anomaly?: string;
+  // A JA4 fingerprint, exactly.
+  ja4?: string;
 }
 
 export interface RequestQuery extends RequestFilter {
@@ -713,6 +775,7 @@ export async function listRequests(q: RequestQuery = {}, signal?: AbortSignal): 
     ['until', q.until],
     ['finding', q.finding],
     ['anomaly', q.anomaly],
+    ['ja4', q.ja4],
   ] as const) {
     if (value) params.set(name, value);
   }
@@ -846,3 +909,24 @@ export async function getStatus(signal?: AbortSignal): Promise<Status> {
 
 // The hint for a change the capture role did not take over.
 export const captureStaleNote = 'Saved, but capturing did not take the change over. The server log says why; the next change of a group tries again.';
+
+// The settings of the instance.
+export interface Settings {
+  // Compute and keep the JA4 fingerprint of each ClientHello.
+  ja4: boolean;
+}
+
+function readSettings(v: unknown): Settings {
+  return { ja4: bool(obj(v).ja4) };
+}
+
+export async function getSettings(signal?: AbortSignal): Promise<Settings> {
+  return readSettings(await call('GET', '/api/settings', signal));
+}
+
+// updateSettings sends every setting: the server refuses a change that
+// leaves one out.
+export async function updateSettings(s: Settings, signal?: AbortSignal): Promise<Changed<Settings>> {
+  const o = obj(await call('PUT', '/api/settings', signal, { ja4: s.ja4 }));
+  return { value: readSettings(o.settings), captureUpdated: bool(o.capture_updated) };
+}
