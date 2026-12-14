@@ -146,16 +146,26 @@ const clientLink = computed(() => {
   const c = props.request.client;
   return c ? { name: 'request', params: { id: props.request.id }, query: { client: c } } : null;
 });
+// The address of the connection and its port apart, so that only the
+// address links to the list: the filter is by address, not by connection.
+// net/http writes a peer as "address:port", IPv6 in brackets.
+const peerParts = computed(() => {
+  const p = props.request.peer;
+  const cut = p.lastIndexOf(':');
+  if (cut <= 0) return { address: p, port: '' };
+  return { address: p.slice(0, cut), port: p.slice(cut) };
+});
 // Why a trusted proxy's report gave no client, in fixed words.
 const proxyProblem = computed(() => {
   const p = props.request.proxy;
   if (!p?.problem) return '';
+  // The field follows the words, so they do not name it again.
   const words: Record<string, string> = {
-    missing: `none: the proxy sent no ${p.header}`,
-    invalid: `none: an entry of ${p.header} is no address`,
-    hidden: 'hidden: the proxy named none, or "unknown"',
-    repeated: `none: ${p.header} came more than once or held a list`,
-    too_many: `none: more than 32 trusted proxies in ${p.header}`,
+    missing: 'none: the field is missing',
+    invalid: 'none: an entry is no address',
+    hidden: 'hidden: the entry is "unknown" or an obfuscated name',
+    repeated: 'none: the field came more than once or held a list',
+    too_many: 'none: more than 32 trusted proxies in a row',
     incomplete: 'none: the head was not read whole, so the field of the proxy may be missing',
   };
   return words[p.problem] ?? 'none';
@@ -274,7 +284,7 @@ function onTabKey(event: KeyboardEvent, i: number) {
               :to="clientLink"
               class="detail__link detail__peer"
               title="List every request from this address"
-            >{{ request.peer }}</RouterLink>
+            >{{ peerParts.address }}</RouterLink><span v-if="clientLink && !request.proxy">{{ peerParts.port }}</span>
             <template v-else>
               {{ request.peer }}
             </template>

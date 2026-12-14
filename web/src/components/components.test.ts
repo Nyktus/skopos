@@ -497,6 +497,13 @@ describe('RequestDetailView', () => {
     expect(meta().text()).toContain('Connection');
     expect(meta().text()).not.toContain('per proxy');
     expect(w.find('a.detail__peer').attributes('href')).toBe('/requests/1?client=192.0.2.1');
+    // Only the address links: the filter is by address, not by connection.
+    expect(w.find('a.detail__peer').text()).toBe('192.0.2.1');
+    expect(meta().text()).toContain('192.0.2.1:1');
+    await w.setProps({ request: detailOfRaw(raw, { peer: '[2001:db8::1]:443', client: '2001:db8::1' }) });
+    expect(w.find('a.detail__peer').text()).toBe('[2001:db8::1]');
+    expect(w.find('a.detail__peer').attributes('href')).toBe('/requests/1?client=2001:db8::1');
+    expect(meta().text()).toContain('[2001:db8::1]:443');
 
     await w.setProps({
       request: detailOfRaw(raw, {
@@ -521,7 +528,7 @@ describe('RequestDetailView', () => {
       request: detailOfRaw(raw, { peer: '10.0.0.5:4711', client: null, proxy: { header: 'forwarded', problem: 'hidden', proto: null, host: null } }),
     });
     expect(w.find('a.detail__client').exists()).toBe(false);
-    expect(meta().text()).toContain('hidden: the proxy named none');
+    expect(meta().text()).toContain('hidden: the entry is "unknown" or an obfuscated name · forwarded');
     expect(meta().text()).not.toContain('Scheme, per proxy');
 
     await w.setProps({

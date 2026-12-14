@@ -298,7 +298,8 @@ export function detailFor(s: RequestSlip): RequestDetail {
   if (s.id === detail.id) return detail;
   if (s.id === malformed.id) return malformed;
   const line = new Uint8Array([...(s.method ?? []), 0x20, ...(s.target ?? []), ...utf8(' HTTP/1.1')]);
-  const built = head(['', 'Host: example.net', ''], {});
+  // Behind the trusted proxy of the sample, with the fields it believed.
+  const built = head(['', 'Host: example.net', 'X-Forwarded-For: 203.0.113.77', 'X-Forwarded-Proto: https', 'X-Forwarded-Host: shop.example.net', ''], {});
   const raw = new Uint8Array([...line, ...built.bytes.subarray(0)]);
   // The first line of the template was empty; it becomes the request line.
   const lines = built.lines.map((l, i) =>
