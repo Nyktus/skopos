@@ -13,10 +13,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/Koebes26/skopos/internal/forwarded"
 	"github.com/Koebes26/skopos/internal/ja4"
 	"github.com/Koebes26/skopos/internal/search"
 )
@@ -164,9 +167,17 @@ type RequestSummary struct {
 	ReceivedAt time.Time
 	// PeerAddr is the address of the direct peer, formatted by Skopos.
 	PeerAddr string
-	Proto    []byte
-	Method   []byte
-	Target   []byte
+	// ClientAddr is the IP address of the client as Skopos believed it when
+	// the request arrived: what a trusted proxy reported (see Proxy),
+	// otherwise the address of the direct peer. It is empty when a trusted
+	// proxy reported no client, and when the peer has no IP address.
+	ClientAddr string
+	// Proxy is what a trusted proxy reported; nil when the direct peer was
+	// not one, so that every forwarding header is captured data only.
+	Proxy  *Proxy
+	Proto  []byte
+	Method []byte
+	Target []byte
 	// Path is the path that the request was matched by: decoded from
 	// Target, but not cleaned. It is nil when Target has no path.
 	Path []byte
@@ -228,6 +239,55 @@ type Request struct {
 	// Hello holds the lists of the ClientHello that TLS.JA4 was computed
 	// from; nil when it was not computed. Lists leave it out.
 	Hello *ClientHello
+}
+
+// Proxy is what a trusted proxy reported about the client of a request,
+// as package forwarded read it when the request arrived.
+type Proxy struct {
+	// Header is the lower-case name of the field that was believed.
+	Header string
+	// Problem says why no client address was read, empty when one was.
+	Problem string
+	// Proto is "http", "https" or empty when the proxy reported no valid
+	// scheme.
+	Proto string
+	// Host is the host the proxy reported, empty for none.
+	Host string
+}
+
+// Check reports a value the store does not accept, wrapped in ErrInvalid.
+func (p *Proxy) Check(clientAddr string) error {
+	switch {
+	case p.Header == "" || len(p.Header) > 64 || strings.ToLower(p.Header) != p.Header || !ValidText(p.Header) ||
+		strings.ContainsFunc(p.Header, func(r rune) bool { return r <= ' ' || r >= 0x7f }):
+		return fmt.Errorf("%w: the proxy header must be a lower-case field name", ErrInvalid)
+	case p.Problem != "" && !slices.Contains(forwarded.Problems, p.Problem):
+		return fmt.Errorf("%w: unknown proxy problem %q", ErrInvalid, p.Problem)
+	case (p.Problem == "") != (clientAddr != ""):
+		return fmt.Errorf("%w: a proxy reports a client or a problem", ErrInvalid)
+	case p.Proto != "" && p.Proto != "http" && p.Proto != "https":
+		return fmt.Errorf("%w: the scheme of a proxy must be http or https", ErrInvalid)
+	case len(p.Host) > forwarded.MaxHostBytes || strings.ContainsFunc(p.Host, notHostChar):
+		return fmt.Errorf("%w: the host of a proxy must be a host name or address of at most %d bytes", ErrInvalid, forwarded.MaxHostBytes)
+	}
+	return nil
+}
+
+// notHostChar reports a character that a host of a proxy report never
+// holds: anything but ASCII letters, digits and "._:[]-".
+func notHostChar(r rune) bool {
+	switch {
+	case 'a' <= r && r <= 'z', 'A' <= r && r <= 'Z', '0' <= r && r <= '9':
+		return false
+	}
+	return !strings.ContainsRune("._:[]-", r)
+}
+
+// ValidClientAddr reports whether s is an IP address in the form Skopos
+// writes it: without a zone, IPv4 not mapped into IPv6.
+func ValidClientAddr(s string) bool {
+	a, err := netip.ParseAddr(s)
+	return err == nil && a.Zone() == "" && !a.Is4In6() && a.String() == s
 }
 
 // ClientHello holds lists of the ClientHello of a request, in the order
@@ -376,6 +436,9 @@ type RequestFilter struct {
 	// JA4 restricts the list to requests with exactly this fingerprint;
 	// empty means any.
 	JA4 string
+	// Client restricts the list to requests whose ClientAddr is this
+	// address, in the form of ValidClientAddr; empty means any.
+	Client string
 }
 
 // Bounds of an IndexEntry.
@@ -496,6 +559,8 @@ func (f RequestFilter) Check() error {
 		return fmt.Errorf("%w: codes must be letters a to z, digits and underscores", ErrInvalid)
 	case f.JA4 != "" && !ja4.Valid(f.JA4):
 		return fmt.Errorf("%w: JA4 must be a fingerprint such as t13d1516h2_8daaf6152771_e5627efa2ab1", ErrInvalid)
+	case f.Client != "" && !ValidClientAddr(f.Client):
+		return fmt.Errorf("%w: client must be an IP address such as 192.0.2.1", ErrInvalid)
 	}
 	return nil
 }

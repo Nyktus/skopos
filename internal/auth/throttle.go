@@ -125,15 +125,21 @@ func (t *Throttle) refill(b *bucket, now time.Time) {
 }
 
 // ClientKey returns the address range that the throttle counts as one
-// client: the IPv4 address, or the /64 network of an IPv6 address, because
-// one IPv6 host usually controls a whole /64. ok is false if remoteAddr is
-// not an IP address with a port.
+// client for the peer net/http gives as remoteAddr, as AddrKey does. ok is
+// false if remoteAddr is not an IP address with a port.
 func ClientKey(remoteAddr string) (netip.Prefix, bool) {
 	ap, err := netip.ParseAddrPort(remoteAddr)
 	if err != nil {
 		return netip.Prefix{}, false
 	}
-	ip := ap.Addr().Unmap().WithZone("")
+	return AddrKey(ap.Addr())
+}
+
+// AddrKey returns the address range that the throttle counts as one client:
+// the IPv4 address, or the /64 network of an IPv6 address, because one IPv6
+// host usually controls a whole /64.
+func AddrKey(a netip.Addr) (netip.Prefix, bool) {
+	ip := a.Unmap().WithZone("")
 	bits := 32
 	if ip.Is6() {
 		bits = 64

@@ -376,6 +376,9 @@ function detailOfRaw(raw: Uint8Array, over: Partial<RequestDetail> = {}): Reques
     id: '1',
     received: '2026-12-12T14:06:58.208311Z',
     peer: '192.0.2.1:1',
+    // Without an address, the detail has no link and needs no router.
+    client: null,
+    proxy: null,
     tls: null,
     group: '/',
     method: utf8('GET'),
@@ -482,6 +485,41 @@ describe('RequestDetailView', () => {
     expect(ciphers[0]?.classes()).toContain('detail__code--grease');
     expect(ciphers[1]?.findAll('wbr').length).toBeGreaterThan(1);
     expect(hello.findAll('section')[2]?.text()).toContain('none');
+  });
+
+  it('shows the connection and, apart from it, what a trusted proxy reported', async () => {
+    const { default: RequestDetailView } = await import('./RequestDetailView.vue');
+    const raw = utf8('GET / HTTP/1.1\r\nHost: a\r\n\r\n');
+    const router = createAppRouter(createMemoryHistory());
+    const w = mount(RequestDetailView, { props: { request: detailOfRaw(raw, { client: '192.0.2.1' }) }, global: { plugins: [router] } });
+    // Without a proxy, the peer links to every request from its address.
+    const meta = () => w.find('.detail__meta');
+    expect(meta().text()).toContain('Connection');
+    expect(meta().text()).not.toContain('per proxy');
+    expect(w.find('a.detail__peer').attributes('href')).toBe('/requests/1?client=192.0.2.1');
+
+    await w.setProps({
+      request: detailOfRaw(raw, {
+        peer: '10.0.0.5:4711',
+        client: '203.0.113.9',
+        proxy: { header: 'x-forwarded-for', problem: null, proto: 'https', host: 'shop.example' },
+      }),
+    });
+    expect(w.find('a.detail__peer').exists()).toBe(false);
+    expect(meta().text()).toContain('10.0.0.5:4711');
+    const client = w.find('a.detail__client');
+    expect(client.text()).toBe('203.0.113.9');
+    expect(client.attributes('href')).toBe('/requests/1?client=203.0.113.9');
+    expect(meta().text()).toContain('x-forwarded-for');
+    expect(meta().text()).toContain('Scheme, per proxy');
+    expect(meta().text()).toContain('Host, per proxy');
+
+    await w.setProps({
+      request: detailOfRaw(raw, { peer: '10.0.0.5:4711', client: null, proxy: { header: 'forwarded', problem: 'hidden', proto: null, host: null } }),
+    });
+    expect(w.find('a.detail__client').exists()).toBe(false);
+    expect(meta().text()).toContain('hidden: the proxy named none');
+    expect(meta().text()).not.toContain('Scheme, per proxy');
   });
 
   it('copies a curl command only when every character in it is visible', async () => {

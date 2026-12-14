@@ -14,7 +14,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,6 +24,7 @@ import (
 
 	"github.com/Koebes26/skopos/internal/analysis"
 	"github.com/Koebes26/skopos/internal/auth"
+	"github.com/Koebes26/skopos/internal/forwarded"
 	"github.com/Koebes26/skopos/internal/group"
 	"github.com/Koebes26/skopos/internal/rawhttp"
 	"github.com/Koebes26/skopos/internal/store"
@@ -67,6 +70,11 @@ func newEnv(t *testing.T) *env {
 			n, err := st.StoredBytes(ctx)
 			return n, &e.pending, err
 		},
+		CaptureProxies: &forwarded.Trust{
+			Ranges: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("2001:db8::/32")},
+			Header: forwarded.Forwarded,
+		},
+		UIProxies: &forwarded.Trust{Header: forwarded.XForwardedFor},
 		SettingsChanged: func(context.Context) error {
 			e.settingsReloads.Add(1)
 			if e.failReload.Load() {
@@ -740,7 +748,7 @@ func TestEveryRouteBehindTheUIChecks(t *testing.T) {
 	w, _ := e.st.StartGroup(t.Context(), g.ID)
 	id := e.writeRequests(w, "GET / HTTP/1.1\r\n\r\n")[0]
 	throttle := auth.NewThrottle(1000, time.Second, 10, time.Now)
-	basic := auth.NewBasic("admin", "correct horse battery", throttle, slog.New(slog.DiscardHandler))
+	basic := auth.NewBasic("admin", "correct horse battery", throttle, nil, slog.New(slog.DiscardHandler))
 	h := ui.Handler(ui.Options{Hosts: []string{"localhost"}, SignIn: basic.Middleware, API: e.h})
 
 	routes := []struct{ method, path string }{
@@ -764,6 +772,7 @@ func TestEveryRouteBehindTheUIChecks(t *testing.T) {
 		{http.MethodGet, "/api/settings"},
 		{http.MethodPut, "/api/settings"},
 		{http.MethodGet, "/api/requests?ja4=t13d1516h2_8daaf6152771_e5627efa2ab1"},
+		{http.MethodGet, "/api/requests?client=192.0.2.1"},
 		{http.MethodGet, "/api/nope"},
 		// Last, so that the group exists for the others.
 		{http.MethodDelete, fmt.Sprintf("/api/groups/%d", g.ID)},
@@ -1095,3 +1104,56 @@ func TestTLSDetails(t *testing.T) {
 		t.Errorf("list %+v", page.Requests)
 	}
 }
+
+func TestClientAndProxy(t *testing.T) {
+	e := newEnv(t)
+	g := e.createGroup("/a")
+	w, _ := e.st.StartGroup(t.Context(), g.ID)
+	direct := request(w, []byte("GET / HTTP/1.1\r\nX-Forwarded-For: 203.0.113.9\r\n\r\n"), nil)
+	direct.ClientAddr = "192.0.2.1"
+	believed := request(w, []byte("GET / HTTP/1.1\r\nForwarded: for=\"[2001:db8::17]\";proto=https\r\n\r\n"), nil)
+	believed.PeerAddr, believed.ClientAddr = "10.0.0.5:4711", "2001:db8::17"
+	believed.Proxy = &store.Proxy{Header: "forwarded", Proto: "https"}
+	hidden := request(w, []byte("GET / HTTP/1.1\r\nForwarded: for=unknown\r\n\r\n"), nil)
+	hidden.PeerAddr = "10.0.0.5:4712"
+	hidden.Proxy = &store.Proxy{Header: "forwarded", Problem: "hidden"}
+	ids, err := e.st.WriteBatch(t.Context(), store.Batch{Requests: []store.Request{direct, believed, hidden}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	d, raw := e.detail(ids[0])
+	if d.Request.ClientAddr == nil || *d.Request.ClientAddr != "192.0.2.1" || d.Request.Proxy != nil || !strings.Contains(raw, `"proxy":null`) {
+		t.Errorf("direct: client %v proxy %+v", d.Request.ClientAddr, d.Request.Proxy)
+	}
+	d, _ = e.detail(ids[1])
+	if p := d.Request.Proxy; p == nil || p.Header != "forwarded" || p.Problem != nil || p.Proto == nil || *p.Proto != "https" ||
+		p.Host != nil || *d.Request.ClientAddr != "2001:db8::17" {
+		t.Errorf("believed: client %v proxy %+v", d.Request.ClientAddr, p)
+	}
+	if !slices.Contains(d.Export.Curl.Notes, "proxy_scheme") {
+		t.Errorf("curl notes %v", d.Export.Curl.Notes)
+	}
+	d, raw = e.detail(ids[2])
+	if p := d.Request.Proxy; p == nil || p.Problem == nil || *p.Problem != "hidden" || d.Request.ClientAddr != nil ||
+		!strings.Contains(raw, `"client_addr":null`) {
+		t.Errorf("hidden: client %v proxy %+v", d.Request.ClientAddr, p)
+	}
+
+	for query, want := range map[string][]int64{
+		"client=192.0.2.1":                     {ids[0]},
+		"client=2001:DB8:0::17":                {ids[1]},
+		"client=%3A%3Affff%3A192.0.2.1":        {ids[0]},
+		"client=10.0.0.5":                      {},
+		"client=192.0.2.1&group=" + itoa(g.ID): {ids[0]},
+	} {
+		if got := e.listIDs(query); !slices.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", query, got, want)
+		}
+	}
+	for _, q := range []string{"client=", "client=example.com", "client=fe80::1%25eth0", "client=192.0.2.1/32", "client=1&client=2"} {
+		e.wantError(http.StatusBadRequest, "invalid", http.MethodGet, "/api/requests?"+q, "")
+	}
+}
+
+func itoa(n int64) string { return strconv.FormatInt(n, 10) }

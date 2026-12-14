@@ -102,6 +102,13 @@ func insertRequest(ctx context.Context, tx *sql.Tx, r *store.Request) (int64, er
 	}
 
 	var parseError, status, tlsVersion, tlsCipher, serverName, alpn, fingerprint, ciphers, exts, sigs any
+	var clientAddr, proxyHeader, proxyProblem, proxyProto, proxyHost any
+	if r.ClientAddr != "" {
+		clientAddr = r.ClientAddr
+	}
+	if p := r.Proxy; p != nil {
+		proxyHeader, proxyProblem, proxyProto, proxyHost = p.Header, nullText(p.Problem), nullText(p.Proto), nullText(p.Host)
+	}
 	if r.ParseError != "" {
 		parseError = r.ParseError
 	}
@@ -122,12 +129,14 @@ func insertRequest(ctx context.Context, tx *sql.Tx, r *store.Request) (int64, er
 	}
 	var id int64
 	if err := tx.QueryRowContext(ctx, `INSERT INTO requests
-		(group_id, window_id, received_at, peer_addr, proto, method, target, path, host, head, head_size,
+		(group_id, window_id, received_at, peer_addr, client_addr,
+		 proxy_header, proxy_problem, proxy_proto, proxy_host,
+		 proto, method, target, path, host, head, head_size,
 		 body_size, body_size_exact, body_stored, trailing_size, parse_error, response_status,
 		 tls_version, tls_cipher, tls_server_name, tls_alpn,
 		 tls_ja4, tls_cipher_suites, tls_extensions, tls_signature_schemes)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-		r.GroupID, r.WindowID, at, r.PeerAddr,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		r.GroupID, r.WindowID, at, r.PeerAddr, clientAddr, proxyHeader, proxyProblem, proxyProto, proxyHost,
 		nullBlob(r.Proto), nullBlob(r.Method), nullBlob(r.Target), nullBlob(r.Path), nullBlob(r.Host),
 		blob(r.Head), r.HeadSize, r.BodySize, r.BodySizeExact, len(r.Body), r.TrailingSize,
 		parseError, status, tlsVersion, tlsCipher, serverName, alpn,
@@ -154,6 +163,10 @@ func checkRequest(r *store.Request) error {
 		return fmt.Errorf("%w: time of arrival is required", store.ErrInvalid)
 	case r.PeerAddr == "" || len(r.PeerAddr) > 128 || !store.ValidText(r.PeerAddr):
 		return fmt.Errorf("%w: peer address must be text of 1 to 128 bytes", store.ErrInvalid)
+	case r.ClientAddr != "" && !store.ValidClientAddr(r.ClientAddr):
+		return fmt.Errorf("%w: client address must be an IP address as Skopos writes it", store.ErrInvalid)
+	case r.Proxy != nil && r.Proxy.Check(r.ClientAddr) != nil:
+		return r.Proxy.Check(r.ClientAddr)
 	case r.HeadSize < int64(len(r.Head)):
 		return fmt.Errorf("%w: head size is smaller than the stored head", store.ErrInvalid)
 	case r.BodySize < int64(len(r.Body)):
@@ -312,10 +325,12 @@ var (
 	indexColumns = `coalesce((SELECT i.version FROM request_index i WHERE i.request_id = r.id), 0),
 	(SELECT group_concat(c.kind || ':' || c.code, ',') FROM request_codes c WHERE c.request_id = r.id)`
 	summaryColumns = `r.id, r.group_id, r.window_id, r.received_at, r.peer_addr,
+	r.client_addr, r.proxy_header, r.proxy_problem, r.proxy_proto, r.proxy_host,
 	r.proto, r.method, r.target, r.path, r.host, r.head_size, r.body_size, r.body_size_exact,
 	r.body_stored, r.trailing_size, r.parse_error, r.response_status,
 	r.tls_version, r.tls_cipher, r.tls_server_name, r.tls_ja4, 0, ` + indexColumns
 	listColumns = fmt.Sprintf(`r.id, r.group_id, r.window_id, r.received_at, r.peer_addr,
+	r.client_addr, r.proxy_header, r.proxy_problem, r.proxy_proto, r.proxy_host,
 	%[2]s, %[3]s, %[4]s, %[5]s, %[6]s,
 	r.head_size, r.body_size, r.body_size_exact, r.body_stored, r.trailing_size, r.parse_error, r.response_status,
 	r.tls_version, r.tls_cipher, %[7]s, r.tls_ja4,
@@ -418,6 +433,9 @@ func listQuery(f *store.RequestFilter) (string, []any) {
 	if f.JA4 != "" {
 		add("r.tls_ja4 = ?", f.JA4)
 	}
+	if f.Client != "" {
+		add("r.client_addr = ?", f.Client)
+	}
 	q := "SELECT " + listColumns + " FROM requests r "
 	if len(where) > 0 {
 		q += "WHERE " + strings.Join(where, " AND ") + " "
@@ -466,9 +484,14 @@ func scanSummary(sc scanner, r *store.RequestSummary, extra ...any) error {
 		serverName []byte
 		ja4        sql.NullString
 		codes      sql.NullString
+		client     sql.NullString
+		header     sql.NullString
+		problem    sql.NullString
+		proto      sql.NullString
+		host       sql.NullString
 	)
 	dest := append([]any{
-		&r.ID, &r.GroupID, &r.WindowID, &received, &r.PeerAddr,
+		&r.ID, &r.GroupID, &r.WindowID, &received, &r.PeerAddr, &client, &header, &problem, &proto, &host,
 		&r.Proto, &r.Method, &r.Target, &r.Path, &r.Host, &r.HeadSize, &r.BodySize, &r.BodySizeExact,
 		&r.BodyStored, &r.TrailingSize, &parseError, &status, &tlsVersion, &tlsCipher, &serverName, &ja4,
 		&r.Shortened, &r.IndexVersion, &codes,
@@ -482,6 +505,10 @@ func scanSummary(sc scanner, r *store.RequestSummary, extra ...any) error {
 			Version: uint16(tlsVersion.Int64), CipherSuite: uint16(tlsCipher.Int64), //nolint:gosec // G115: bounded by the schema
 			ServerName: serverName, JA4: ja4.String,
 		}
+	}
+	r.ClientAddr = client.String
+	if header.Valid {
+		r.Proxy = &store.Proxy{Header: header.String, Problem: problem.String, Proto: proto.String, Host: host.String}
 	}
 	r.ReceivedAt = fromMicros(received)
 	r.ParseError = parseError.String

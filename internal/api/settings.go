@@ -8,12 +8,40 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/Koebes26/skopos/internal/forwarded"
 	"github.com/Koebes26/skopos/internal/store"
 )
 
-// settingsJSON are the settings of the instance.
+// settingsJSON are the settings of the instance. TrustedProxies come from
+// the environment and are shown only; a client cannot send them.
 type settingsJSON struct {
-	JA4 bool `json:"ja4"`
+	JA4            bool        `json:"ja4"`
+	TrustedProxies proxiesJSON `json:"trusted_proxies"`
+}
+
+// proxiesJSON are the trusted proxies of each role. Capture is null without
+// the capture role in this process.
+type proxiesJSON struct {
+	Capture *trustJSON `json:"capture"`
+	UI      *trustJSON `json:"ui"`
+}
+
+// trustJSON is the configuration of one role: no ranges means that no
+// forwarding header is believed.
+type trustJSON struct {
+	Ranges []string `json:"ranges"`
+	Header string   `json:"header"`
+}
+
+func trustOf(t *forwarded.Trust) *trustJSON {
+	if t == nil {
+		return nil
+	}
+	out := &trustJSON{Ranges: make([]string, 0, len(t.Ranges)), Header: t.Header}
+	for _, r := range t.Ranges {
+		out.Ranges = append(out.Ranges, r.String())
+	}
+	return out
 }
 
 // settingsInput are the settings a client sends. Every setting is
@@ -34,7 +62,7 @@ func (a *api) getSettings(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, err, "")
 		return
 	}
-	writeJSON(w, http.StatusOK, settingsJSON{JA4: s.JA4})
+	writeJSON(w, http.StatusOK, settingsJSON{JA4: s.JA4, TrustedProxies: a.proxies})
 }
 
 func (a *api) updateSettings(w http.ResponseWriter, r *http.Request) {
@@ -62,5 +90,5 @@ func (a *api) updateSettings(w http.ResponseWriter, r *http.Request) {
 			updated = false
 		}
 	}
-	writeJSON(w, http.StatusOK, changedSettings{Settings: settingsJSON{JA4: s.JA4}, CaptureUpdated: updated})
+	writeJSON(w, http.StatusOK, changedSettings{Settings: settingsJSON{JA4: s.JA4, TrustedProxies: a.proxies}, CaptureUpdated: updated})
 }

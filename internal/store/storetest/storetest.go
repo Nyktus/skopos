@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -199,6 +200,8 @@ func Run(t *testing.T, f Factory) {
 		{"TLSBounds", testTLSBounds},
 		{"JA4", testJA4},
 		{"JA4Bounds", testJA4Bounds},
+		{"Proxy", testProxy},
+		{"ProxyBounds", testProxyBounds},
 		{"Settings", testSettings},
 		{"BatchIsAtomic", testBatchIsAtomic},
 		{"ListRequests", testListRequests},
@@ -615,6 +618,9 @@ func requestEqual(t *testing.T, got, want store.Request) {
 		t.Errorf("summary = %+v\nwant      %+v", g, w)
 	}
 	tlsEqual(t, g.TLS, w.TLS)
+	if g.ClientAddr != w.ClientAddr || (g.Proxy == nil) != (w.Proxy == nil) || g.Proxy != nil && *g.Proxy != *w.Proxy {
+		t.Errorf("client %q, proxy %+v; want %q, %+v", g.ClientAddr, g.Proxy, w.ClientAddr, w.Proxy)
+	}
 	if !alpnEqual(got.ALPN, want.ALPN) {
 		t.Errorf("alpn = %q, want %q", got.ALPN, want.ALPN)
 	}
@@ -1233,6 +1239,92 @@ func testTLSBounds(e *env) {
 	exact.ALPN = [][]byte{[]byte("h2")}
 	if ids := e.write(store.Batch{Requests: []store.Request{exact}}); ids[0] == 0 {
 		t.Error("request with the maximum of TLS bytes was not stored")
+	}
+}
+
+func testProxy(e *env) {
+	t := e.t
+	g := e.create("/a")
+	w := e.start(g.ID)
+	direct := Req(w, e.clock.Now(), 1)
+	direct.ClientAddr = "192.0.2.1"
+	believed := Req(w, e.clock.Now(), 2)
+	believed.PeerAddr = "10.0.0.5:4711"
+	believed.ClientAddr = "2001:db8::17"
+	believed.Proxy = &store.Proxy{Header: "forwarded", Proto: "https", Host: "[2001:db8::1]:8443"}
+	unknown := Req(w, e.clock.Now(), 3)
+	unknown.PeerAddr = "10.0.0.5:4712"
+	unknown.Proxy = &store.Proxy{Header: "x-forwarded-for", Problem: "hidden", Host: "shop.example_1.net"}
+	sameClient := Req(w, e.clock.Now(), 4)
+	sameClient.PeerAddr = "10.0.0.6:1"
+	sameClient.ClientAddr = "192.0.2.1"
+	sameClient.Proxy = &store.Proxy{Header: "x-real-ip"}
+	noAddr := Req(w, e.clock.Now(), 5)
+	reqs := []store.Request{direct, believed, unknown, sameClient, noAddr}
+	ids := e.write(store.Batch{Requests: reqs})
+	for i, want := range reqs {
+		got, err := e.s.Request(e.ctx(), ids[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		want.ID = ids[i]
+		requestEqual(t, got, want)
+	}
+	list := e.list(store.RequestFilter{Limit: 10})
+	if len(list) != len(reqs) || list[3].ClientAddr != "2001:db8::17" || list[3].Proxy == nil || list[3].Proxy.Proto != "https" ||
+		list[4].Proxy != nil {
+		t.Errorf("list = %+v", list)
+	}
+	for client, want := range map[string][]int64{
+		"192.0.2.1": {ids[3], ids[0]}, "2001:db8::17": {ids[1]}, "10.0.0.5": nil,
+	} {
+		var got []int64
+		for _, r := range e.list(store.RequestFilter{Limit: 10, Client: client}) {
+			got = append(got, r.ID)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("filter %s = %v, want %v", client, got, want)
+		}
+	}
+	for _, c := range []string{"x", "::ffff:192.0.2.1", "2001:DB8::17", "192.0.2.1' OR '1'='1", "fe80::1%eth0"} {
+		_, err := e.s.Requests(e.ctx(), store.RequestFilter{Limit: 10, Client: c})
+		wantErr(t, err, store.ErrInvalid, "filter "+c)
+	}
+}
+
+func testProxyBounds(e *env) {
+	t := e.t
+	g := e.create("/a")
+	w := e.start(g.ID)
+	bad := map[string]func(*store.Request){
+		"client not an address":   func(r *store.Request) { r.ClientAddr = "example.com" },
+		"client with zone":        func(r *store.Request) { r.ClientAddr = "fe80::1%eth0" },
+		"client mapped":           func(r *store.Request) { r.ClientAddr = "::ffff:192.0.2.1" },
+		"client in capitals":      func(r *store.Request) { r.ClientAddr = "2001:DB8::1" },
+		"header empty":            func(r *store.Request) { r.Proxy.Header = "" },
+		"header in capitals":      func(r *store.Request) { r.Proxy.Header = "X-Forwarded-For" },
+		"header with space":       func(r *store.Request) { r.Proxy.Header = "x forwarded" },
+		"unknown problem":         func(r *store.Request) { r.Proxy.Problem = "spoofed"; r.ClientAddr = "" },
+		"problem and client":      func(r *store.Request) { r.Proxy.Problem = "missing" },
+		"neither problem nor one": func(r *store.Request) { r.ClientAddr = "" },
+		"other scheme":            func(r *store.Request) { r.Proxy.Proto = "ftp" },
+		"host with markup":        func(r *store.Request) { r.Proxy.Host = "<b>" },
+		"host with escape":        func(r *store.Request) { r.Proxy.Host = "a\x1b" },
+		"host too long":           func(r *store.Request) { r.Proxy.Host = strings.Repeat("a", 260) },
+	}
+	for name, mutate := range bad {
+		r := Req(w, e.clock.Now(), 1)
+		r.ClientAddr = "192.0.2.9"
+		r.Proxy = &store.Proxy{Header: "x-forwarded-for", Proto: "http", Host: "a.example"}
+		mutate(&r)
+		_, err := e.s.WriteBatch(e.ctx(), store.Batch{Requests: []store.Request{r}})
+		wantErr(t, err, store.ErrInvalid, name)
+	}
+	longest := Req(w, e.clock.Now(), 2)
+	longest.ClientAddr = "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+	longest.Proxy = &store.Proxy{Header: strings.Repeat("x", 64), Host: strings.Repeat("a", 253) + ":65535"}
+	if ids := e.write(store.Batch{Requests: []store.Request{longest}}); ids[0] == 0 {
+		t.Error("request with the longest proxy values was not stored")
 	}
 }
 

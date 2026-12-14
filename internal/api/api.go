@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Koebes26/skopos/internal/forwarded"
 	"github.com/Koebes26/skopos/internal/group"
 	"github.com/Koebes26/skopos/internal/store"
 )
@@ -56,6 +57,12 @@ type Options struct {
 	// SettingsChanged runs after the settings changed, so that the capture
 	// role takes them over; nil without the role in this process.
 	SettingsChanged func(context.Context) error
+	// CaptureProxies and UIProxies are the trusted proxies of each role in
+	// this process, which the settings show; CaptureProxies is nil without
+	// the capture role. They come from the environment and cannot be
+	// changed through the API.
+	CaptureProxies *forwarded.Trust
+	UIProxies      *forwarded.Trust
 }
 
 type api struct {
@@ -67,6 +74,7 @@ type api struct {
 
 	indexPending    func(context.Context) (int64, error)
 	settingsChanged func(context.Context) error
+	proxies         proxiesJSON
 }
 
 // Handler returns the handler of every path under /api/.
@@ -77,6 +85,7 @@ func Handler(opts Options) http.Handler {
 	a := &api{
 		st: opts.Store, groups: opts.Groups, usage: opts.Usage, limit: opts.StorageLimit, logger: opts.Logger,
 		indexPending: opts.IndexPending, settingsChanged: opts.SettingsChanged,
+		proxies: proxiesJSON{Capture: trustOf(opts.CaptureProxies), UI: trustOf(opts.UIProxies)},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/groups", a.listGroups)

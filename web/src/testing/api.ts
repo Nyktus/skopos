@@ -107,6 +107,8 @@ export function apiSummary(over: Record<string, unknown> = {}) {
     window_id: 7,
     received_at: '2026-12-12T14:06:58.208311Z',
     peer_addr: '192.0.2.10:51544',
+    client_addr: '192.0.2.10',
+    proxy: null,
     method: b64(bytesOf('GET')),
     target: b64(bytesOf('/x')),
     proto: b64(bytesOf('HTTP/1.1')),

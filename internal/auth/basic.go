@@ -12,8 +12,11 @@ import (
 	"crypto/subtle"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"time"
+
+	"github.com/Koebes26/skopos/internal/forwarded"
 )
 
 // Defaults for the throttle: ten attempts at once, then one every 30 seconds
@@ -31,13 +34,17 @@ type Basic struct {
 	user     [sha256.Size]byte
 	password [sha256.Size]byte
 	throttle *Throttle
+	proxies  *forwarded.Trust
 	logger   *slog.Logger
 }
 
 // NewBasic returns a check for the account user and password. Both are
 // stored as SHA-256 digests only, so that the comparison takes the same time
-// whatever the length of a guess.
-func NewBasic(user, password string, throttle *Throttle, logger *slog.Logger) *Basic {
+// whatever the length of a guess. The throttle counts failed attempts per
+// client: the address a trusted proxy of proxies reported, otherwise the
+// peer. Behind a proxy, all clients would otherwise share one count, and
+// anyone could lock the analysts out. proxies may be nil.
+func NewBasic(user, password string, throttle *Throttle, proxies *forwarded.Trust, logger *slog.Logger) *Basic {
 	if user == "" || password == "" || throttle == nil || logger == nil {
 		panic("auth: user, password, throttle and logger are required")
 	}
@@ -45,6 +52,7 @@ func NewBasic(user, password string, throttle *Throttle, logger *slog.Logger) *B
 		user:     sha256.Sum256([]byte(user)),
 		password: sha256.Sum256([]byte(password)),
 		throttle: throttle,
+		proxies:  proxies,
 		logger:   logger,
 	}
 }
@@ -59,7 +67,11 @@ func (b *Basic) Middleware(next http.Handler) http.Handler {
 			unauthorized(w)
 			return
 		}
-		client, ok := ClientKey(r.RemoteAddr)
+		addr, ok := b.proxies.ClientOf(r)
+		var client netip.Prefix
+		if ok {
+			client, ok = AddrKey(addr)
+		}
 		if !ok {
 			// Every connection of a TCP listener has an IP address. Fail
 			// closed if that ever changes.

@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -28,24 +29,31 @@ const DefaultListLimit = 100
 // summaryJSON is a captured request in a list. Values from the request are
 // Base64; null means that Skopos could not read the value.
 type summaryJSON struct {
-	ID             int64   `json:"id"`
-	GroupID        int64   `json:"group_id"`
-	WindowID       int64   `json:"window_id"`
-	ReceivedAt     apiTime `json:"received_at"`
-	PeerAddr       string  `json:"peer_addr"`
-	Method         []byte  `json:"method"`
-	Target         []byte  `json:"target"`
-	Proto          []byte  `json:"proto"`
-	Path           []byte  `json:"path"`
-	Host           []byte  `json:"host"`
-	Shortened      bool    `json:"shortened"`
-	HeadSize       int64   `json:"head_size"`
-	BodySize       int64   `json:"body_size"`
-	BodySizeExact  bool    `json:"body_size_exact"`
-	BodyStored     int64   `json:"body_stored"`
-	TrailingSize   int64   `json:"trailing_size"`
-	ParseError     string  `json:"parse_error"`
-	ResponseStatus int     `json:"response_status"`
+	ID         int64   `json:"id"`
+	GroupID    int64   `json:"group_id"`
+	WindowID   int64   `json:"window_id"`
+	ReceivedAt apiTime `json:"received_at"`
+	PeerAddr   string  `json:"peer_addr"`
+	// ClientAddr is the client as Skopos believed it: what a trusted
+	// proxy reported, otherwise the peer; null when a trusted proxy
+	// reported none.
+	ClientAddr *string `json:"client_addr"`
+	// Proxy is what a trusted proxy reported; null when the peer was not
+	// one, and every forwarding header is captured data only.
+	Proxy          *proxyJSON `json:"proxy"`
+	Method         []byte     `json:"method"`
+	Target         []byte     `json:"target"`
+	Proto          []byte     `json:"proto"`
+	Path           []byte     `json:"path"`
+	Host           []byte     `json:"host"`
+	Shortened      bool       `json:"shortened"`
+	HeadSize       int64      `json:"head_size"`
+	BodySize       int64      `json:"body_size"`
+	BodySizeExact  bool       `json:"body_size_exact"`
+	BodyStored     int64      `json:"body_stored"`
+	TrailingSize   int64      `json:"trailing_size"`
+	ParseError     string     `json:"parse_error"`
+	ResponseStatus int        `json:"response_status"`
 	// TLS describes the TLS connection; null for plain HTTP.
 	TLS *tlsJSON `json:"tls"`
 	// Analyzed reports that Findings and Anomalies come from the current
@@ -68,6 +76,31 @@ type tlsJSON struct {
 	JA4             *string `json:"ja4"`
 }
 
+// proxyJSON is what a trusted proxy reported. Every value is written by
+// Skopos: the header is the configured name, the problem a code, and the
+// host was checked to be a host name or address with a port.
+type proxyJSON struct {
+	Header  string  `json:"header"`
+	Problem *string `json:"problem"`
+	Proto   *string `json:"proto"`
+	Host    *string `json:"host"`
+}
+
+func proxyOf(p *store.Proxy) *proxyJSON {
+	if p == nil {
+		return nil
+	}
+	return &proxyJSON{Header: p.Header, Problem: nullable(p.Problem), Proto: nullable(p.Proto), Host: nullable(p.Host)}
+}
+
+// nullable writes an empty string as null.
+func nullable(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
 func tlsOf(t *store.TLS) *tlsJSON {
 	if t == nil {
 		return nil
@@ -87,7 +120,7 @@ func summaryOf(s store.RequestSummary) summaryJSON {
 	return summaryJSON{
 		TLS: tlsOf(s.TLS),
 		ID:  s.ID, GroupID: s.GroupID, WindowID: s.WindowID, ReceivedAt: timeOf(s.ReceivedAt),
-		PeerAddr: s.PeerAddr, Method: s.Method, Target: s.Target, Proto: s.Proto, Path: s.Path, Host: s.Host,
+		PeerAddr: s.PeerAddr, ClientAddr: nullable(s.ClientAddr), Proxy: proxyOf(s.Proxy), Method: s.Method, Target: s.Target, Proto: s.Proto, Path: s.Path, Host: s.Host,
 		Shortened: s.Shortened, HeadSize: s.HeadSize, BodySize: s.BodySize, BodySizeExact: s.BodySizeExact,
 		BodyStored: s.BodyStored, TrailingSize: s.TrailingSize, ParseError: s.ParseError, ResponseStatus: s.ResponseStatus,
 		Analyzed: s.IndexVersion == IndexVersion, Findings: nonNilCodes(s.Findings), Anomalies: nonNilCodes(s.Anomalies),
@@ -201,12 +234,22 @@ func filterOf(q url.Values) (store.RequestFilter, string) {
 		}
 		f.JA4 = v[0]
 	}
+	if v, ok := q["client"]; ok {
+		// Any spelling of an address finds it: the store keeps the one
+		// form Skopos writes.
+		a, err := netip.ParseAddr(v[0])
+		if err != nil || a.Zone() != "" {
+			return f, "client must be an IP address such as 192.0.2.1 or 2001:db8::1"
+		}
+		f.Client = a.Unmap().String()
+	}
 	return f, ""
 }
 
 // listParams are the parameters of the list of requests.
 var listParams = []string{
 	"group", "before", "after", "limit", "q", "method", "since", "until", "body_min", "body_max", "finding", "anomaly", "ja4",
+	"client",
 }
 
 // parseSize reads a size in the canonical decimal form of 0 to 2^53-1.

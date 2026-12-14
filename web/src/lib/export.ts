@@ -57,6 +57,10 @@ const noteWords: Record<string, Record<ExportForm, string>> = {
     curl: 'The request came over TLS with another server name (SNI), or with none; curl sends the host of the URL.',
     har: 'The request came over TLS with another server name (SNI), or with none; the file has no place for it.',
   },
+  proxy_scheme: {
+    curl: 'A trusted proxy reported another scheme than the connection to Skopos had; the URL keeps the scheme of the connection.',
+    har: 'A trusted proxy reported another scheme than the connection to Skopos had; the URL keeps the scheme of the connection.',
+  },
   host_placeholder: {
     curl: 'The request named no host that can stand in a URL, so the URL names host.invalid, which never resolves: put in the system to send it to.',
     har: 'The request named no host that can stand in a URL, so the URL names host.invalid.',

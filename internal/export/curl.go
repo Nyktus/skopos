@@ -112,6 +112,9 @@ func CurlCommand(in Input) Curl {
 	if in.serverNameDiffers(host) {
 		notes = append(notes, NoteServerName)
 	}
+	if in.proxySchemeDiffers() {
+		notes = append(notes, NoteProxyScheme)
+	}
 	hostSkipped, lengths := false, 0
 	for i := range h.Fields {
 		f := &h.Fields[i]

@@ -81,3 +81,44 @@ func TestValidCode(t *testing.T) {
 		}
 	}
 }
+
+// TestProxyCheck covers the checks in Go on their own; the schema has the
+// same rules as a second line, tested in package sqlite.
+func TestProxyCheck(t *testing.T) {
+	good := Proxy{Header: "x-forwarded-for", Proto: "https", Host: "[2001:db8::1]:8443"}
+	if err := good.Check("192.0.2.1"); err != nil {
+		t.Fatalf("valid report: %v", err)
+	}
+	if err := (&Proxy{Header: "forwarded", Problem: "too_many", Host: "shop.example_1.net"}).Check(""); err != nil {
+		t.Fatalf("valid report without client: %v", err)
+	}
+	for name, tc := range map[string]struct {
+		p      Proxy
+		client string
+	}{
+		"empty header":       {Proxy{}, "192.0.2.1"},
+		"header upper case":  {Proxy{Header: "X-Forwarded-For"}, "192.0.2.1"},
+		"header with space":  {Proxy{Header: "x forwarded"}, "192.0.2.1"},
+		"header too long":    {Proxy{Header: strings.Repeat("x", 65)}, "192.0.2.1"},
+		"header not ASCII":   {Proxy{Header: "x-forwarded-ä"}, "192.0.2.1"},
+		"unknown problem":    {Proxy{Header: "forwarded", Problem: "spoofed"}, ""},
+		"problem and client": {Proxy{Header: "forwarded", Problem: "missing"}, "192.0.2.1"},
+		"neither":            {Proxy{Header: "forwarded"}, ""},
+		"other scheme":       {Proxy{Header: "forwarded", Proto: "ftp"}, "192.0.2.1"},
+		"host with markup":   {Proxy{Header: "forwarded", Host: "<b>"}, "192.0.2.1"},
+		"host with space":    {Proxy{Header: "forwarded", Host: "a b"}, "192.0.2.1"},
+		"host too long":      {Proxy{Header: "forwarded", Host: strings.Repeat("a", 260)}, "192.0.2.1"},
+	} {
+		if err := tc.p.Check(tc.client); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v, want ErrInvalid", name, err)
+		}
+	}
+	for s, want := range map[string]bool{
+		"192.0.2.1": true, "2001:db8::1": true, "2001:DB8::1": false, "::ffff:192.0.2.1": false,
+		"fe80::1%eth0": false, "192.0.2.01": false, "": false, "example.com": false,
+	} {
+		if ValidClientAddr(s) != want {
+			t.Errorf("ValidClientAddr(%q) = %v", s, !want)
+		}
+	}
+}

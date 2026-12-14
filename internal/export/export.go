@@ -107,6 +107,10 @@ const (
 	// other than the host of the URL, or with none; a client sends the
 	// host of the URL.
 	NoteServerName = "server_name"
+	// NoteProxyScheme: a trusted proxy reported another scheme than the
+	// connection to Skopos had, such as https for a proxy that ended TLS;
+	// the URL keeps the scheme of the connection.
+	NoteProxyScheme = "proxy_scheme"
 )
 
 // Placeholder is the host of a URL when the request names none that can
@@ -183,6 +187,20 @@ func (in *Input) serverNameDiffers(host string) bool {
 		return t.ServerName != nil && string(t.ServerName) != ip.String()
 	}
 	return t.ServerName == nil || !strings.EqualFold(string(t.ServerName), name)
+}
+
+// proxySchemeDiffers reports whether a trusted proxy named a scheme other
+// than the one of the connection.
+func (in *Input) proxySchemeDiffers() bool {
+	p := in.Request.Proxy
+	if p == nil || p.Proto == "" {
+		return false
+	}
+	scheme := "http"
+	if in.Request.TLS != nil {
+		scheme = "https"
+	}
+	return p.Proto != scheme
 }
 
 // urlHost returns the host for a URL of the request and whether it is the

@@ -6,6 +6,7 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -16,6 +17,11 @@ func TestSettings(t *testing.T) {
 	e.want(http.StatusOK, http.MethodGet, "/api/settings", "", &got)
 	if !got.JA4 {
 		t.Errorf("defaults = %+v, want ja4 on", got)
+	}
+	if c, u := got.TrustedProxies.Capture, got.TrustedProxies.UI; c == nil || u == nil ||
+		!slices.Equal(c.Ranges, []string{"10.0.0.0/8", "2001:db8::/32"}) || c.Header != "forwarded" ||
+		u.Ranges == nil || len(u.Ranges) != 0 || u.Header != "x-forwarded-for" {
+		t.Errorf("trusted proxies = %+v", got.TrustedProxies)
 	}
 
 	var ch changedSettings
@@ -44,6 +50,9 @@ func TestSettings(t *testing.T) {
 
 func TestSettingsInput(t *testing.T) {
 	e := newEnv(t)
+	// The trusted proxies come from the environment only.
+	e.wantError(http.StatusBadRequest, "malformed_json", http.MethodPut, "/api/settings",
+		`{"ja4":true,"trusted_proxies":{"capture":{"ranges":["0.0.0.0/1"],"header":"x-forwarded-for"}}}`)
 	for _, body := range []string{`{"ja4":"true"}`, `{"ja4":1}`, `{"ja4":true,"ja4":false}`, `{"ja4":true,"other":1}`, `[true]`, `{"JA4":true}`} {
 		e.wantError(http.StatusBadRequest, "malformed_json", http.MethodPut, "/api/settings", body)
 	}

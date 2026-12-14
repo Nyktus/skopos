@@ -68,6 +68,12 @@ export interface RequestSummary {
   windowId: number;
   receivedAt: string;
   peerAddr: string;
+  // The client as Skopos believed it: what a trusted proxy reported,
+  // otherwise the peer; null when a trusted proxy reported none.
+  clientAddr: string | null;
+  // What a trusted proxy reported; null when the peer was not one, and every
+  // forwarding header is data only.
+  proxy: ProxyReport | null;
   method: Uint8Array | null;
   target: Uint8Array | null;
   proto: Uint8Array | null;
@@ -102,6 +108,16 @@ export interface TLSInfo {
   cipherSuiteName: string;
   serverName: Uint8Array | null;
   ja4: string | null;
+}
+
+// What a trusted proxy reported. Every value is written by the server: the
+// header is the configured field name, problem a code, proto http or https,
+// and host was checked to be a host name or address with a port.
+export interface ProxyReport {
+  header: string;
+  problem: string | null;
+  proto: 'http' | 'https' | null;
+  host: string | null;
 }
 
 // A code point of a TLS registry with the name the server knows for it,
@@ -437,6 +453,8 @@ function readSummary(v: unknown): RequestSummary {
     windowId: int(o.window_id),
     receivedAt: str(o.received_at),
     peerAddr: str(o.peer_addr),
+    clientAddr: nullable(o.client_addr, addrOf),
+    proxy: nullable(o.proxy, readProxy),
     method: nullable(o.method, bytesOf),
     target: nullable(o.target, bytesOf),
     proto: nullable(o.proto, bytesOf),
@@ -455,6 +473,32 @@ function readSummary(v: unknown): RequestSummary {
     findings: list(o.findings, str),
     anomalies: list(o.anomalies, str),
   };
+}
+
+// The forms the server writes; anything else is not from it. They are
+// shown as text, and an address goes into the query of a filter link.
+const addrForm = /^[0-9a-f.:]{2,39}$/;
+const fieldNameForm = /^[a-z0-9!#$%&'*+.^_`|~-]{1,64}$/;
+const proxyHostForm = /^[0-9A-Za-z._:[\]-]{1,259}$/;
+const proxyProblems = ['missing', 'invalid', 'hidden', 'repeated', 'too_many'];
+
+function addrOf(v: unknown): string {
+  const s = str(v);
+  if (!addrForm.test(s)) shape();
+  return s;
+}
+
+function readProxy(v: unknown): ProxyReport {
+  const o = obj(v);
+  const header = str(o.header);
+  const problem = nullable(o.problem, str);
+  const proto = nullable(o.proto, str);
+  const host = nullable(o.host, str);
+  if (!fieldNameForm.test(header) || (problem !== null && !proxyProblems.includes(problem)) ||
+    (proto !== null && proto !== 'http' && proto !== 'https') || (host !== null && !proxyHostForm.test(host))) {
+    shape();
+  }
+  return { header, problem, proto: proto as ProxyReport['proto'], host };
 }
 
 function readTLS(v: unknown): TLSInfo {
@@ -754,6 +798,8 @@ export interface RequestFilter {
   anomaly?: string;
   // A JA4 fingerprint, exactly.
   ja4?: string;
+  // The address of the client, as Skopos believed it.
+  client?: string;
 }
 
 export interface RequestQuery extends RequestFilter {
@@ -776,6 +822,7 @@ export async function listRequests(q: RequestQuery = {}, signal?: AbortSignal): 
     ['finding', q.finding],
     ['anomaly', q.anomaly],
     ['ja4', q.ja4],
+    ['client', q.client],
   ] as const) {
     if (value) params.set(name, value);
   }
@@ -914,10 +961,35 @@ export const captureStaleNote = 'Saved, but capturing did not take the change ov
 export interface Settings {
   // Compute and keep the JA4 fingerprint of each ClientHello.
   ja4: boolean;
+  // The trusted proxies of each role, from the environment of the server;
+  // shown only. capture is null without the capture role in the process.
+  trustedProxies: { capture: ProxyTrust | null; ui: ProxyTrust | null };
+}
+
+// The proxies a role believes: address ranges and the header that reports
+// the client. No ranges means that no forwarding header is believed.
+export interface ProxyTrust {
+  ranges: string[];
+  header: string;
+}
+
+const rangeForm = /^[0-9a-f.:]{2,39}\/\d{1,3}$/;
+
+function readTrust(v: unknown): ProxyTrust {
+  const o = obj(v);
+  const ranges = list(o.ranges, str);
+  const header = str(o.header);
+  if (!ranges.every((r) => rangeForm.test(r)) || !fieldNameForm.test(header)) shape();
+  return { ranges, header };
 }
 
 function readSettings(v: unknown): Settings {
-  return { ja4: bool(obj(v).ja4) };
+  const o = obj(v);
+  const t = obj(o.trusted_proxies);
+  return {
+    ja4: bool(o.ja4),
+    trustedProxies: { capture: nullable(t.capture, readTrust), ui: nullable(t.ui, readTrust) },
+  };
 }
 
 export async function getSettings(signal?: AbortSignal): Promise<Settings> {

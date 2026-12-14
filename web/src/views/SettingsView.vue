@@ -47,6 +47,13 @@ async function setJA4(on: boolean) {
   }
 }
 
+// The trusted proxies of each role, which come from the environment of the
+// server and are shown only. A role that is not in this process is left out.
+const roles = [
+  { key: 'capture', title: 'Capture', variable: 'SKOPOS_CAPTURE_TRUSTED_PROXIES' },
+  { key: 'ui', title: 'Web UI', variable: 'SKOPOS_UI_TRUSTED_PROXIES' },
+] as const;
+
 function onJA4(event: Event) {
   const box = event.target as HTMLInputElement;
   const on = box.checked;
@@ -129,6 +136,48 @@ function onJA4(event: Event) {
           </p>
         </div>
       </section>
+      <section
+        class="settings__group"
+        aria-labelledby="settings-proxies"
+      >
+        <h2
+          id="settings-proxies"
+          class="settings__group-title"
+        >
+          Trusted proxies
+        </h2>
+        <p class="settings__note">
+          Forwarding headers are believed only from these address ranges, and only the field named here. Every other
+          forwarding header is shown as data. They are set in the environment of the server and change with a restart.
+        </p>
+        <template
+          v-for="role in roles"
+          :key="role.key"
+        >
+          <dl
+            v-if="settings.trustedProxies[role.key]"
+            class="settings__item settings__item--plain"
+            :aria-label="`Trusted proxies of ${role.title}`"
+          >
+            <dt class="settings__label">
+              {{ role.title }}
+            </dt>
+            <dd
+              v-if="settings.trustedProxies[role.key]?.ranges.length"
+              class="settings__value"
+            >
+              <span class="mono">{{ settings.trustedProxies[role.key]?.ranges.join(', ') }}</span>
+              <span class="settings__hint-inline">client from <span class="mono">{{ settings.trustedProxies[role.key]?.header }}</span></span>
+            </dd>
+            <dd
+              v-else
+              class="settings__value"
+            >
+              None: every forwarding header is data. Set <span class="mono">{{ role.variable }}</span> to believe a proxy.
+            </dd>
+          </dl>
+        </template>
+      </section>
     </div>
   </section>
 </template>
@@ -188,6 +237,32 @@ function onJA4(event: Event) {
 
 .settings__label {
   font-weight: 600;
+}
+
+.settings__item--plain {
+  grid-template-columns: 8rem 1fr;
+  margin: 0;
+}
+
+.settings__item--plain + .settings__item--plain {
+  border-top: 0;
+}
+
+.settings__value {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.settings__hint-inline {
+  display: block;
+  font-size: var(--size-small);
+  color: var(--ink-2);
+}
+
+.settings__note {
+  margin-bottom: var(--space-2);
+  font-size: var(--size-small);
+  color: var(--ink-2);
 }
 
 .settings__hint {

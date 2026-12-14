@@ -51,6 +51,18 @@ CREATE TABLE requests (
     window_id       INTEGER NOT NULL,
     received_at     INTEGER NOT NULL,
     peer_addr       TEXT    NOT NULL,
+    -- The IP address of the client as Skopos believed it: what a trusted
+    -- proxy reported, otherwise the peer. NULL when a trusted proxy
+    -- reported none, or the peer had no IP address.
+    client_addr     TEXT    CHECK (length(client_addr) BETWEEN 2 AND 39 AND client_addr NOT GLOB '*[^0-9a-f.:]*'),
+    -- What a trusted proxy reported, all NULL when the peer was not one:
+    -- the field that was believed, why it gave no client, and the scheme
+    -- and host it named. Each is written by Skopos; the host is checked to
+    -- be a host name or address with a port.
+    proxy_header    TEXT    CHECK (length(proxy_header) BETWEEN 1 AND 64 AND proxy_header NOT GLOB '*[^a-z0-9!#$%&''*+.^_`|~-]*'),
+    proxy_problem   TEXT    CHECK (proxy_problem IN ('missing', 'invalid', 'hidden', 'repeated', 'too_many')),
+    proxy_proto     TEXT    CHECK (proxy_proto IN ('http', 'https')),
+    proxy_host      TEXT    CHECK (length(proxy_host) BETWEEN 1 AND 259 AND proxy_host NOT GLOB '*[^]0-9A-Za-z._:[-]*'),
     -- NULL: Skopos could not read the value; an empty BLOB is an empty value.
     proto           BLOB,
     method          BLOB,
@@ -86,6 +98,8 @@ CREATE TABLE requests (
     tls_cipher_suites     BLOB CHECK (length(tls_cipher_suites) % 2 = 0),
     tls_extensions        BLOB CHECK (length(tls_extensions) % 2 = 0),
     tls_signature_schemes BLOB CHECK (length(tls_signature_schemes) % 2 = 0),
+    CHECK (proxy_header IS NOT NULL OR (proxy_problem IS NULL AND proxy_proto IS NULL AND proxy_host IS NULL)),
+    CHECK (proxy_header IS NULL OR (proxy_problem IS NULL) = (client_addr IS NOT NULL)),
     CHECK ((tls_version IS NULL) = (tls_cipher IS NULL)),
     CHECK (tls_version IS NOT NULL OR (tls_server_name IS NULL AND tls_alpn IS NULL AND tls_ja4 IS NULL)),
     CHECK ((tls_ja4 IS NULL) = (tls_cipher_suites IS NULL) AND (tls_ja4 IS NULL) = (tls_extensions IS NULL)
@@ -100,6 +114,7 @@ CREATE TABLE requests (
 CREATE INDEX requests_group ON requests (group_id, id);
 CREATE INDEX requests_window ON requests (window_id);
 CREATE INDEX requests_ja4 ON requests (tls_ja4, id) WHERE tls_ja4 IS NOT NULL;
+CREATE INDEX requests_client ON requests (client_addr, id) WHERE client_addr IS NOT NULL;
 
 -- Bodies and trailing bytes live apart, so that lists of requests never read
 -- them. A row exists when either is not empty.

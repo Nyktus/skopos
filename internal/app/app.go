@@ -19,6 +19,7 @@ import (
 	"github.com/Koebes26/skopos/internal/capture"
 	"github.com/Koebes26/skopos/internal/config"
 	"github.com/Koebes26/skopos/internal/events"
+	"github.com/Koebes26/skopos/internal/forwarded"
 	"github.com/Koebes26/skopos/internal/group"
 	"github.com/Koebes26/skopos/internal/httpx"
 	"github.com/Koebes26/skopos/internal/indexer"
@@ -199,6 +200,10 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 		}
 	}
 	if cfg.Has(config.RoleUI) {
+		var captureProxies *forwarded.Trust
+		if cfg.Has(config.RoleCapture) {
+			captureProxies = &cfg.Proxies.Capture
+		}
 		// Every change of the groups is published, also one that the
 		// capture role failed to take over: the store has it.
 		publish := func(ctx context.Context) error {
@@ -212,10 +217,11 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 			Store: st, Groups: group.NewService(st, publish), Usage: usage,
 			StorageLimit: cfg.MaxStorageBytes, Logger: logger,
 			Events: hub.Handler(events.StreamOptions{}), IndexPending: idx.Pending, SettingsChanged: settingsChanged,
+			CaptureProxies: captureProxies, UIProxies: &cfg.Proxies.UI,
 		}), Files: web.Dist()}
 		if cfg.SignInRequired() {
 			throttle := auth.NewThrottle(auth.DefaultBurst, auth.DefaultInterval, auth.DefaultMaxEntries, time.Now)
-			opts.SignIn = auth.NewBasic(cfg.Admin.User, cfg.Admin.Password, throttle, logger).Middleware
+			opts.SignIn = auth.NewBasic(cfg.Admin.User, cfg.Admin.Password, throttle, &cfg.Proxies.UI, logger).Middleware
 		}
 		s := httpx.NewServer(ui.Handler(opts), uiLimits, logger, string(config.RoleUI))
 		// Streams never become idle; Shutdown would wait for them until
@@ -292,6 +298,7 @@ func captureOptions(cfg *config.Config) capture.Options {
 		QueueSize:         cfg.Queue.Size,
 		QueueMaxBytes:     cfg.Queue.MaxBytes,
 		MaxStorageBytes:   cfg.MaxStorageBytes,
+		Proxies:           cfg.Proxies.Capture,
 	}
 }
 

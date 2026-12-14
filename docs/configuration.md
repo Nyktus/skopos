@@ -28,9 +28,25 @@ Skopos reads its configuration from environment variables only. It checks all of
 
 **Start rule:** if the web UI listens on anything but loopback (`127.0.0.0/8`, `::1` or `localhost`) and no password is set, Skopos does not start. An address without a host, such as `:9090`, listens on every interface and is not loopback.
 
-Failed sign-in attempts are throttled per client address (per `/64` network for IPv6): ten attempts at once, then one every 30 seconds. While a client is throttled, it gets `429` with `Retry-After`, even for correct credentials. A successful sign-in lifts the throttle. The client address is the address of the direct peer; behind a reverse proxy, all clients share the proxy's address.
+Failed sign-in attempts are throttled per client address (per `/64` network for IPv6): ten attempts at once, then one every 30 seconds. While a client is throttled, it gets `429` with `Retry-After`, even for correct credentials. A successful sign-in lifts the throttle. The client address is the address of the direct peer or, from a trusted proxy of the web UI, the client it reported (see [Trusted proxies](#trusted-proxies)). Behind a reverse proxy that is not configured as trusted, all clients share the proxy's address, and one of them can lock out the others.
 
 Basic authentication sends the credentials with every request. Outside loopback, serve the UI over TLS, for example through a TLS-terminating reverse proxy. Signing out works only by closing the browser.
+
+## Trusted proxies
+
+Behind a reverse proxy or a load balancer, every request comes from the proxy's address, and the proxy names the client in a forwarding header. Skopos believes such a header only from a peer in a trusted range, and only the one field configured for the role; every other forwarding header, and every forwarding header from any other peer, stays captured data. Each role has its own ranges, because capture and web UI usually sit behind different proxies.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SKOPOS_CAPTURE_TRUSTED_PROXIES` | unset | Address ranges of the proxies in front of the capture listeners, in CIDR notation or as single addresses, separated by commas, such as `10.0.0.0/8,2001:db8::/32`. At most 64. |
+| `SKOPOS_CAPTURE_PROXY_HEADER` | `X-Forwarded-For` | The field that names the client: `X-Forwarded-For` (with `X-Forwarded-Proto` and `X-Forwarded-Host`), `Forwarded` (RFC 7239, all from the element that names the client), or the name of a field that holds one address, such as `X-Real-IP` or `CF-Connecting-IP` (with `X-Forwarded-Proto` and `X-Forwarded-Host`). Needs `SKOPOS_CAPTURE_TRUSTED_PROXIES`. |
+| `SKOPOS_UI_TRUSTED_PROXIES` | unset | The same for the proxies in front of the web UI. The client they report is what the sign-in throttle counts. |
+| `SKOPOS_UI_PROXY_HEADER` | `X-Forwarded-For` | The same for the web UI. Needs `SKOPOS_UI_TRUSTED_PROXIES`. |
+
+- A range that covers every address (`0.0.0.0/0`, `::/0`) is refused, so that no setting means "believe anyone". So is a range with bits set beyond its prefix, such as `10.0.0.1/8`, which usually hides a typo, a zone, and an IPv4-mapped IPv6 range (give it as IPv4).
+- A list such as `X-Forwarded-For` is read from the right, because each proxy appends the address it saw: addresses in a trusted range are skipped, and the first one that is not is the client. What a client wrote to the left of it is never read. If every address is trusted, the leftmost is the client. More than 32 trusted addresses in a row give no client.
+- The captured request keeps both views: the connection as Skopos saw it, and what the trusted proxy reported, which the web UI shows apart. A trusted proxy whose header is missing or holds no address where the client should be gives no client; the request says why.
+- What a proxy reported never decides anything at capture: the group, the default port of the host and the answer depend on the request and the listener alone. The settings page shows the ranges and fields of both roles.
 
 ## TLS of the capture role
 

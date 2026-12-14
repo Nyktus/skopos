@@ -583,3 +583,46 @@ func FuzzHAR(f *testing.F) {
 		}
 	})
 }
+
+// A trusted proxy's scheme is noted where it differs from the connection;
+// the URL keeps the scheme of the connection. The client it reported goes
+// into the HAR file next to the peer.
+func TestExportBehindTrustedProxy(t *testing.T) {
+	tests := []struct {
+		name  string
+		tls   bool
+		proxy *store.Proxy
+		noted bool
+	}{
+		{"no proxy", false, nil, false},
+		{"https ended at the proxy", false, &store.Proxy{Header: "x-forwarded-for", Proto: "https"}, true},
+		{"same scheme", false, &store.Proxy{Header: "x-forwarded-for", Proto: "http"}, false},
+		{"no scheme", true, &store.Proxy{Header: "x-forwarded-for"}, false},
+		{"http before TLS to Skopos", true, &store.Proxy{Header: "forwarded", Proto: "http"}, true},
+	}
+	for _, tc := range tests {
+		in := input("GET /p HTTP/1.1\r\nHost: shop.example\r\n\r\n", "", false)
+		in.Request.Proxy = tc.proxy
+		in.Request.ClientAddr = "203.0.113.9"
+		scheme := "http://"
+		if tc.tls {
+			in.Request.TLS = &store.TLS{Version: 0x0304, CipherSuite: 0x1301, ServerName: []byte("shop.example")}
+			scheme = "https://"
+		}
+		c := CurlCommand(in)
+		if slices.Contains(c.Notes, NoteProxyScheme) != tc.noted || !strings.Contains(string(c.Command), "'"+scheme+"shop.example/'") {
+			t.Errorf("%s: %s %v", tc.name, c.Command, c.Notes)
+		}
+		_, notes := CheckHAR(in)
+		if slices.Contains(notes, NoteProxyScheme) != tc.noted {
+			t.Errorf("%s: HAR notes %v", tc.name, notes)
+		}
+		var b strings.Builder
+		if _, err := WriteHAR(&b, in); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(b.String(), `"_clientAddress": "203.0.113.9"`) != (tc.proxy != nil) {
+			t.Errorf("%s: client address in HAR: %.600s", tc.name, b.String())
+		}
+	}
+}

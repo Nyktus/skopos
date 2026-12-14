@@ -296,16 +296,43 @@ describe('Base64', () => {
 
   it('filters the list by a fingerprint and reads and saves the settings', async () => {
     const fp = 't13d1516h2_8daaf6152771_e5627efa2ab1';
+    const proxies = { capture: { ranges: ['10.0.0.0/8'], header: 'forwarded' }, ui: null };
+    const trustedProxies = { capture: { ranges: ['10.0.0.0/8'], header: 'forwarded' }, ui: null };
     const { calls } = fakeApi((c) => {
       if (c.url.startsWith('/api/requests')) return json(200, { requests: [], next_before: null });
-      if (c.method === 'PUT') return json(200, { settings: { ja4: false }, capture_updated: false });
-      return json(200, { ja4: true });
+      if (c.method === 'PUT') return json(200, { settings: { ja4: false, trusted_proxies: proxies }, capture_updated: false });
+      return json(200, { ja4: true, trusted_proxies: proxies });
     });
     await listRequests({ ja4: fp });
     expect(calls[0]?.url).toBe(`/api/requests?ja4=${fp}`);
-    expect(await getSettings()).toEqual({ ja4: true });
-    expect(await updateSettings({ ja4: false })).toEqual({ value: { ja4: false }, captureUpdated: false });
+    expect(await getSettings()).toEqual({ ja4: true, trustedProxies });
+    expect(await updateSettings({ ja4: false, trustedProxies })).toEqual({ value: { ja4: false, trustedProxies }, captureUpdated: false });
     expect(calls[2]).toMatchObject({ method: 'PUT', url: '/api/settings', body: '{"ja4":false}' });
+  });
+
+  it('reads the client and the report of a proxy, and refuses values of another form', async () => {
+    const proxy = { header: 'x-forwarded-for', problem: null, proto: 'https', host: '[2001:db8::1]:8443' };
+    fakeApi(() => json(200, { requests: [apiSummary({ client_addr: '2001:db8::17', proxy })], next_before: null }));
+    const page = await listRequests();
+    expect(page.requests[0]?.clientAddr).toBe('2001:db8::17');
+    expect(page.requests[0]?.proxy).toEqual(proxy);
+    for (const over of [
+      { client_addr: '<b>' },
+      { client_addr: 'example.com' },
+      { proxy: { ...proxy, header: 'X-Forwarded-For' } },
+      { proxy: { ...proxy, header: 'x forwarded' } },
+      { proxy: { ...proxy, problem: 'spoofed' } },
+      { proxy: { ...proxy, proto: 'javascript' } },
+      { proxy: { ...proxy, host: 'a"b' } },
+      { proxy: { ...proxy, host: 'a\u202eb' } },
+      { client_addr: undefined },
+    ]) {
+      fakeApi(() => json(200, { requests: [apiSummary(over)], next_before: null }));
+      expect((await failure(listRequests())).kind).toBe('invalid');
+    }
+    const { calls } = fakeApi(() => json(200, { requests: [], next_before: null }));
+    await listRequests({ client: '2001:db8::17' });
+    expect(calls[0]?.url).toBe('/api/requests?client=2001%3Adb8%3A%3A17');
   });
 
   it('reads the exports, the command as bytes, and refuses a refusal of another shape', async () => {

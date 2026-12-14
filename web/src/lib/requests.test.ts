@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
-import type { CapturedRequest, Finding, RequestSummary } from '../api/client';
+import type { CapturedRequest, Field, Finding, ProxyReport, RequestSummary } from '../api/client';
 import { utf8 } from './bytes';
 import { anomalyChoices, anomalyTitle, detailOf, findingChoices, findingMarks, findingTitle, findingWords, galleyLines, placeFindings, slipOf } from './requests';
 
@@ -15,6 +15,8 @@ function summary(over: Partial<RequestSummary> = {}): RequestSummary {
     windowId: 1,
     receivedAt: '2026-12-12T14:06:58.208311Z',
     peerAddr: '192.0.2.1:1',
+    clientAddr: '192.0.2.1',
+    proxy: null,
     method: utf8('GET'),
     target: utf8('/'),
     proto: utf8('HTTP/1.1'),
@@ -385,6 +387,62 @@ describe('choices of the filters', () => {
     expect(findingTitle('nope')).toBe('nope');
     expect(anomalyChoices.map((c) => c.code)).toContain('content_length_with_transfer_encoding');
     expect(anomalyTitle('bare_lf')).toBe('Bare line feed');
+  });
+});
+
+describe('forwarding fields', () => {
+  // A head with every forwarding field, each on its own line after the
+  // request line; fields gives their offsets as the server would.
+  function forwardingHead(lines: string[]) {
+    const text = `GET / HTTP/1.1\r\n${lines.map((l) => `${l}\r\n`).join('')}\r\n`;
+    const head = utf8(text);
+    const fields: Field[] = [];
+    let at = 'GET / HTTP/1.1\r\n'.length;
+    for (const l of lines) {
+      const colon = l.indexOf(':');
+      fields.push({ line: [at, at + l.length + 2], name: [at, at + colon], value: [at + colon + 2, at + l.length], noColon: false, folded: false, joined: null });
+      at += l.length + 2;
+    }
+    return { head, fields };
+  }
+  const all = ['X-Forwarded-For: 203.0.113.9', 'Forwarded: for=198.51.100.1', 'X-Forwarded-Proto: https', 'X-Real-IP: 192.0.2.7', 'X-Other: 1'];
+
+  function notesOf(proxy: ProxyReport | null) {
+    const { head, fields } = forwardingHead(all);
+    const c = captured(head, {}, { proxy });
+    c.parsed.fields = fields;
+    const d = detailOf(c, 'g', empty, { part: empty, decoded: false });
+    return d.lines.slice(1, 6).map((l) => l.notes.filter((n) => n.kind === 'untrusted').map((n) => n.text));
+  }
+
+  it('marks every forwarding field as not believed when the peer is no trusted proxy', () => {
+    const notes = notesOf(null);
+    expect(notes.slice(0, 4).every((n) => n.length === 1 && n[0] === 'The peer is no trusted proxy; shown as data only.')).toBe(true);
+    expect(notes[4]).toEqual([]);
+  });
+
+  it('marks only the fields Skopos did not believe from a trusted proxy', () => {
+    const xff = notesOf({ header: 'x-forwarded-for', problem: null, proto: 'https', host: null });
+    expect(xff[0]).toEqual([]);
+    expect(xff[2]).toEqual([]);
+    expect(xff[1]?.[0]).toContain('Skopos believes only x-forwarded-for, x-forwarded-proto, x-forwarded-host');
+    expect(xff[3]?.length).toBe(1);
+    const fwd = notesOf({ header: 'forwarded', problem: null, proto: null, host: null });
+    expect(fwd[1]).toEqual([]);
+    expect([fwd[0], fwd[2], fwd[3]].every((n) => n?.length === 1)).toBe(true);
+    // A configured field of its own counts as forwarding, also when its
+    // name is in no list of the UI.
+    const own = notesOf({ header: 'x-other', problem: 'missing', proto: null, host: null });
+    expect(own[4]).toEqual([]);
+    expect(own[0]?.length).toBe(1);
+  });
+
+  it('carries the client and the report of the proxy into the detail', () => {
+    const proxy: ProxyReport = { header: 'x-forwarded-for', problem: null, proto: 'https', host: 'shop.example' };
+    const d = detailOf(captured(utf8('GET / HTTP/1.1\r\n\r\n'), {}, { peerAddr: '10.0.0.5:1', clientAddr: '203.0.113.9', proxy }), 'g', empty, { part: empty, decoded: false });
+    expect(d.peer).toBe('10.0.0.5:1');
+    expect(d.client).toBe('203.0.113.9');
+    expect(d.proxy).toEqual(proxy);
   });
 });
 

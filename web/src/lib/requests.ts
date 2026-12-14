@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The Skopos Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import type { Anomaly, BodyPart, CapturedRequest, Finding, Matches, RequestSummary, Span } from '../api/client';
+import type { Anomaly, BodyPart, CapturedRequest, Field, Finding, Matches, ProxyReport, RequestSummary, Span } from '../api/client';
 import { bodyPath, harPath, rawPath } from '../api/client';
 import type { ByteMark, GalleyLine, MarginNote, MarkKind, RequestDetail, RequestSlip } from '../model';
 import { alarmKinds } from '../model';
@@ -388,6 +388,39 @@ export function galleyLines(head: Uint8Array, end: number, anomalies: Anomaly[])
   return { lines, rest };
 }
 
+// Fields that proxies use to report a client. A field of these that Skopos
+// did not believe gets a note, so that an analyst does not take a spoofed
+// address for the client.
+const forwardingFields = ['forwarded', 'x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host', 'x-real-ip', 'x-client-ip', 'true-client-ip', 'cf-connecting-ip'];
+
+// The fields Skopos believes from a trusted proxy: the one configured, and
+// with any but Forwarded the scheme and host of X-Forwarded-*.
+function believedFields(header: string): string[] {
+  return header === 'forwarded' ? ['forwarded'] : [header, 'x-forwarded-proto', 'x-forwarded-host'];
+}
+
+const ascii = new TextDecoder('latin1');
+
+// markForwarding notes every forwarding field that was not believed: all of
+// them when the peer was no trusted proxy, the others when it was.
+function markForwarding(lines: GalleyLine[], head: Uint8Array, fields: Field[], proxy: ProxyReport | null) {
+  const believed = proxy ? believedFields(proxy.header) : [];
+  const watched = proxy ? [...forwardingFields, proxy.header] : forwardingFields;
+  for (const f of fields) {
+    if (f.noColon) continue;
+    const name = ascii.decode(head.subarray(f.name[0], f.name[1])).toLowerCase();
+    if (!watched.includes(name) || believed.includes(name)) continue;
+    const line = lines.find((l) => f.line[0] >= l.start && f.line[0] <= l.end);
+    if (!line) continue;
+    const text = proxy
+      ? `Skopos believes only ${believed.join(', ')} from a trusted proxy; this field is data only.`
+      : 'The peer is no trusted proxy; shown as data only.';
+    const v = f.value;
+    const range: [number, number] | undefined = v && v[0] < v[1] && v[1] <= line.end ? [v[0], v[1]] : undefined;
+    line.notes.push({ kind: 'untrusted', title: 'Not believed.', text, ...(range ? { range } : {}) });
+  }
+}
+
 // detailOf builds the detail of a captured request. body is the preview as
 // received; shown is the part the body view shows, decoded or as received.
 // matchesIn lists the places of a search in one part, shifted by base and
@@ -449,6 +482,7 @@ export function detailOf(
       range: [t[0], Math.min(t[1], line.end)],
     });
   }
+  markForwarding(lines, c.head, c.parsed.fields, r.proxy);
   notes.push(...placeFindings(lines, c.findings, c.findingsDropped));
   const raw = new Uint8Array(headEnd + body.bytes.length);
   raw.set(c.head);
@@ -458,6 +492,8 @@ export function detailOf(
     id: String(r.id),
     received: r.receivedAt,
     peer: r.peerAddr,
+    client: r.clientAddr,
+    proxy: r.proxy,
     tls: r.tls
       ? {
           version: r.tls.versionName,

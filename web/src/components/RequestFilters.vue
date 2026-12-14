@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { isJA4, type RequestFilter } from '../api/client';
-import { timeInput, timeOfInput } from '../lib/filters';
+import { isAddress, timeInput, timeOfInput } from '../lib/filters';
 import type { CodeChoice } from '../lib/requests';
 
 // The search and the filters of the list. The form only collects what the
@@ -30,6 +30,7 @@ const bodyMax = ref('');
 const finding = ref('');
 const anomaly = ref('');
 const ja4 = ref('');
+const client = ref('');
 const open = ref(false);
 
 // The form follows the address, also when the back button changes it.
@@ -45,7 +46,8 @@ watch(
     finding.value = f.finding ?? '';
     anomaly.value = f.anomaly ?? '';
     ja4.value = f.ja4 ?? '';
-    if (f.method || f.since || f.until || f.bodyMin != null || f.bodyMax != null || f.finding || f.anomaly || f.ja4) open.value = true;
+    client.value = f.client ?? '';
+    if (f.method || f.since || f.until || f.bodyMin != null || f.bodyMax != null || f.finding || f.anomaly || f.ja4 || f.client) open.value = true;
   },
   { immediate: true },
 );
@@ -61,6 +63,8 @@ const minSize = computed(() => sizeOf(bodyMin.value));
 // A fingerprint has a fixed form; a pasted one may come with spaces around.
 const badJA4 = computed(() => ja4.value.trim() !== '' && !isJA4(ja4.value.trim()));
 const maxSize = computed(() => sizeOf(bodyMax.value));
+// An address is checked by the server, which finds every spelling of it.
+const badClient = computed(() => client.value.trim() !== '' && !isAddress(client.value.trim()));
 // The index holds sequences of three characters; a shorter term would find
 // nothing, so the form says so before the server does.
 const shortTerm = computed(() => q.value !== '' && [...q.value].length < 3);
@@ -79,7 +83,7 @@ function timeOf(field: string, kept: string | undefined): string {
 }
 
 function apply() {
-  if (minSize.value === 'bad' || maxSize.value === 'bad' || badJA4.value || shortTerm.value || longTerm.value) return;
+  if (minSize.value === 'bad' || maxSize.value === 'bad' || badJA4.value || badClient.value || shortTerm.value || longTerm.value) return;
   emit('apply', {
     q: q.value,
     method: method.value,
@@ -90,6 +94,7 @@ function apply() {
     finding: finding.value,
     anomaly: anomaly.value,
     ja4: ja4.value.trim(),
+    client: client.value.trim(),
   });
 }
 
@@ -262,12 +267,32 @@ function clear() {
           :aria-invalid="badJA4 ? 'true' : undefined"
         >
       </label>
+      <label class="field">
+        <span class="field__label">Client address</span>
+        <input
+          v-model="client"
+          class="input mono"
+          name="client"
+          maxlength="45"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="192.0.2.1"
+          :aria-invalid="badClient ? 'true' : undefined"
+        >
+      </label>
       <p
         v-if="badJA4"
         class="field__hint field__hint--error filters__wide"
         role="alert"
       >
         A JA4 fingerprint has three parts, such as t13d1516h2_8daaf6152771_e5627efa2ab1.
+      </p>
+      <p
+        v-if="badClient"
+        class="field__hint field__hint--error filters__wide"
+        role="alert"
+      >
+        A client address is an IP address, such as 192.0.2.1 or 2001:db8::1.
       </p>
       <p
         v-if="minSize === 'bad' || maxSize === 'bad'"

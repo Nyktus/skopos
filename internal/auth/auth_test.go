@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Koebes26/skopos/internal/forwarded"
 )
 
 const (
@@ -216,7 +218,9 @@ func newFixture(t *testing.T) *fixture {
 		f.reached.Add(1)
 		w.WriteHeader(http.StatusNoContent)
 	})
-	f.handler = NewBasic(testUser, testPassword, f.throttle, logger).Middleware(next)
+	f.handler = NewBasic(testUser, testPassword, f.throttle, &forwarded.Trust{
+		Ranges: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, Header: forwarded.XForwardedFor,
+	}, logger).Middleware(next)
 	return f
 }
 
@@ -308,6 +312,46 @@ func TestBasicThrottlesFailedAttempts(t *testing.T) {
 		if resp := f.do(attacker, creds(testUser, "typo")); resp.Code != http.StatusUnauthorized {
 			t.Fatalf("after success, attempt %d: status %d", i+1, resp.Code)
 		}
+	}
+}
+
+// Behind a trusted proxy, every client arrives from the proxy's address.
+// The throttle counts the client the proxy reported, so that one attacker
+// cannot lock out the analysts who come through the same proxy; from
+// anyone else, the header is not believed.
+func TestBasicThrottlesTheClientBehindATrustedProxy(t *testing.T) {
+	f := newFixture(t)
+	const proxy = "10.0.0.5:4000"
+	via := func(client, password string) func(*http.Request) {
+		return func(r *http.Request) {
+			r.Header.Set("X-Forwarded-For", client)
+			r.SetBasicAuth(testUser, password)
+		}
+	}
+	for range 3 {
+		f.do(proxy, via("192.0.2.66", "guess"))
+	}
+	if resp := f.do(proxy, via("192.0.2.66", testPassword)); resp.Code != http.StatusTooManyRequests {
+		t.Fatalf("attacker behind the proxy: status %d", resp.Code)
+	}
+	if resp := f.do(proxy, via("198.51.100.7", testPassword)); resp.Code != http.StatusNoContent {
+		t.Fatalf("analyst behind the same proxy: status %d", resp.Code)
+	}
+	// The attacker cannot escape by naming another client to the left:
+	// the proxy appends the address it saw.
+	if resp := f.do(proxy, via("198.51.100.7, 192.0.2.66", testPassword)); resp.Code != http.StatusTooManyRequests {
+		t.Fatalf("spoofed list: status %d", resp.Code)
+	}
+	// An untrusted peer is counted by its own address, whatever it sends.
+	const direct = "203.0.113.1:4000"
+	for range 3 {
+		f.do(direct, via("198.51.100.1", "guess"))
+	}
+	if resp := f.do(direct, via("198.51.100.2", testPassword)); resp.Code != http.StatusTooManyRequests {
+		t.Fatalf("untrusted peer escaped its count: status %d", resp.Code)
+	}
+	if !strings.Contains(f.log.String(), "192.0.2.66/32") {
+		t.Errorf("log does not name the client behind the proxy: %q", f.log.String())
 	}
 }
 

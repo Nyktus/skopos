@@ -73,9 +73,15 @@ The header loads `/api/status` on every page but the requests and groups pages, 
 - Leaving the form with changes asks first, also when going straight to another group; reloading or closing the tab asks through the browser. The form is built anew for every path, so that it never shows the settings of another group.
 - Groups are reordered by dragging, by the arrow keys on a handle, or by the buttons to move a group up and down, which need neither dragging nor a keyboard. Buttons that wait for a change in flight are marked with `aria-disabled` and do nothing, instead of being disabled, because a disabled button loses the keyboard focus.
 
+## Connection and proxy
+
+- The detail shows the connection as Skopos saw it and, apart from it, what a trusted proxy reported: the client, or why there is none, with the field it was read from, and the scheme and host. The client links to the list of every request from the same address (filter `client`); without a trusted proxy, the address of the connection does.
+- Every forwarding field Skopos did not believe gets a note in the margin: all of them when the peer was no trusted proxy, the others when it was. The list of fields the UI knows is in `web/src/lib/requests.ts`; the configured field always counts as one.
+- The values of a report are written by the server; the client refuses an address, a field name, a code or a host of another form, so that nothing of a request reaches the address bar through the filter link.
+
 ## Settings and the ClientHello
 
-- The settings page saves a change as soon as it is made and sends every setting, because the server refuses a change that leaves one out. The checkbox shows what the server stored, not what was clicked, and goes back when the server refuses.
+- The settings page saves a change as soon as it is made and sends every setting, because the server refuses a change that leaves one out. It shows the trusted proxies of each role in the process, which come from the environment and cannot be changed there. The checkbox shows what the server stored, not what was clicked, and goes back when the server refuses.
 - The JA4 fingerprint in the detail links to the list of every request with the same fingerprint (filter `ja4`), with the request still open. The ClientHello below it lists the cipher suites, extensions and signature algorithms in the order the client sent them, with the names the server knows and GREASE values marked. A fingerprint and the names come from the server, never from captured bytes; the client refuses a fingerprint that is not of its form.
 
 ## Commands

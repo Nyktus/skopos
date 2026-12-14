@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Koebes26/skopos/internal/rawhttp"
+	"github.com/Koebes26/skopos/internal/store"
 )
 
 // HAR 1.2 (http://www.softwareishard.com/blog/har-12-spec/). Members that
@@ -43,6 +44,9 @@ type harEntry struct {
 	Timings         harTimings  `json:"timings"`
 	// PeerAddress is the address of the direct peer as Skopos saw it.
 	PeerAddress string `json:"_peerAddress"`
+	// ClientAddress is the client a trusted proxy reported; left out when
+	// the peer was no trusted proxy or the proxy reported none.
+	ClientAddress string `json:"_clientAddress,omitempty"`
 }
 
 type harRequest struct {
@@ -112,6 +116,7 @@ var noteWords = map[string]string{
 	NoteHostPlaceholder: "The request named no host that can stand in a URL; the URL names host.invalid.",
 	NoteParseError:      "Skopos did not read the request whole.",
 	NoteServerName:      "The request came over TLS with another server name (SNI), or with none.",
+	NoteProxyScheme:     "A trusted proxy reported another scheme; the URL keeps the scheme of the connection to Skopos.",
 }
 
 // creator is the version of this build, as the Go toolchain recorded it.
@@ -152,6 +157,9 @@ func CheckHAR(in Input) (*Refusal, []string) {
 	}
 	if in.serverNameDiffers(host) {
 		notes = append(notes, NoteServerName)
+	}
+	if in.proxySchemeDiffers() {
+		notes = append(notes, NoteProxyScheme)
 	}
 	if body, _ := in.payload(); !isText(body) {
 		notes = append(notes, NoteBodyBase64)
@@ -238,10 +246,18 @@ func WriteHAR(w io.Writer, in Input) (*Refusal, error) {
 		Version: "1.2", Creator: creator,
 		Entries: []harEntry{{
 			StartedDateTime: r.ReceivedAt.UTC().Format("2006-01-02T15:04:05.000000Z07:00"),
-			Request:         req, Response: resp, PeerAddress: r.PeerAddr,
+			Request:         req, Response: resp, PeerAddress: r.PeerAddr, ClientAddress: clientAddress(r),
 		}},
 	}}
 	return nil, json.MarshalWrite(w, f, jsontext.WithIndent("  "))
+}
+
+// clientAddress is the client a trusted proxy reported, "" without one.
+func clientAddress(r *store.Request) string {
+	if r.Proxy == nil {
+		return ""
+	}
+	return r.ClientAddr
 }
 
 // harURL is the URL of the request: scheme and host with a target that is

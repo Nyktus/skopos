@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Koebes26/skopos/internal/forwarded"
 )
 
 const goodPassword = "correct horse battery"
@@ -108,6 +111,10 @@ func TestEveryKnownVariableIsAccepted(t *testing.T) {
 		EnvQueueSize + "=9",
 		EnvQueueMaxBytes + "=2097152",
 		EnvMaxStorageBytes + "=3145728",
+		EnvCaptureTrustedProxies + "=10.0.0.0/8",
+		EnvCaptureProxyHeader + "=Forwarded",
+		EnvUITrustedProxies + "=192.0.2.1",
+		EnvUIProxyHeader + "=X-Real-IP",
 	}
 	// The password file is the one known variable not set here; it is
 	// mutually exclusive with the password and has its own tests.
@@ -120,9 +127,44 @@ func TestEveryKnownVariableIsAccepted(t *testing.T) {
 		c.Capture.MaxBodyBytes != 0 || c.Capture.WriteTimeout != 4*time.Second || c.ShutdownTimeout != 5*time.Second ||
 		c.Capture.MaxReadBytes != 4096 || c.Capture.MaxConnections != 7 || c.Queue.Size != 9 ||
 		c.Queue.MaxBytes != 2<<20 || c.MaxStorageBytes != 3<<20 || c.Capture.HTTPAddr != ":8081" ||
-		c.Capture.HTTPSAddr != ":8444" || c.Capture.TLSMinVersion != tls.VersionTLS10 {
+		c.Capture.HTTPSAddr != ":8444" || c.Capture.TLSMinVersion != tls.VersionTLS10 ||
+		c.Proxies.Capture.Header != forwarded.Forwarded || c.Proxies.UI.Header != "x-real-ip" ||
+		!slices.Equal(c.Proxies.UI.Ranges, []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32")}) {
 		t.Errorf("unexpected config %+v", c)
 	}
+}
+
+func TestTrustedProxies(t *testing.T) {
+	c := mustLoad(t)
+	if c.Proxies.Capture.Enabled() || c.Proxies.UI.Enabled() ||
+		c.Proxies.Capture.Header != forwarded.XForwardedFor || c.Proxies.UI.Header != forwarded.XForwardedFor {
+		t.Errorf("defaults %+v", c.Proxies)
+	}
+	c = mustLoad(t, EnvCaptureTrustedProxies+"= 10.0.0.0/8, 2001:db8::/32 ,10.0.0.0/8,192.0.2.7")
+	want := []netip.Prefix{
+		netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("192.0.2.7/32"),
+	}
+	if !slices.Equal(c.Proxies.Capture.Ranges, want) || c.Proxies.UI.Enabled() {
+		t.Errorf("ranges %v, UI %v", c.Proxies.Capture.Ranges, c.Proxies.UI.Ranges)
+	}
+	for _, tt := range []struct{ value, want string }{
+		{"0.0.0.0/0", "covers every address"},
+		{"::/0", "covers every address"},
+		{"10.0.0.1/8", "did you mean 10.0.0.0/8"},
+		{"fe80::1%eth0", "has a zone"},
+		{"::ffff:10.0.0.0/104", "IPv4-mapped"},
+		{"example.com", "neither an address range"},
+		{"10.0.0.0/8,", "neither an address range"},
+	} {
+		mustFail(t, tt.want, EnvUITrustedProxies+"="+tt.value)
+	}
+	mustFail(t, "has no effect without "+EnvCaptureTrustedProxies, EnvCaptureProxyHeader+"=Forwarded")
+	mustFail(t, "is not a header field name", EnvCaptureTrustedProxies+"=10.0.0.0/8", EnvCaptureProxyHeader+"=X Real")
+	many := make([]string, forwarded.MaxRanges+1)
+	for i := range many {
+		many[i] = "10.0." + strconv.Itoa(i) + ".0/24"
+	}
+	mustFail(t, "at most 64 ranges", EnvCaptureTrustedProxies+"="+strings.Join(many, ","))
 }
 
 func TestUnknownVariableIsAnError(t *testing.T) {

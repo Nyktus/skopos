@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/Koebes26/skopos/internal/forwarded"
 	"github.com/Koebes26/skopos/internal/group"
 	"github.com/Koebes26/skopos/internal/rawhttp"
 	"github.com/Koebes26/skopos/internal/store"
@@ -71,7 +72,11 @@ const (
 // handler records requests of running groups and answers them; every other
 // request gets the identical 404.
 type handler struct {
-	router  *group.Router
+	router *group.Router
+	// trust says which peers are proxies whose forwarding headers are
+	// believed. It only adds to what is recorded: matching and the answer
+	// never depend on it.
+	trust   *forwarded.Trust
 	rec     *Recorder
 	usage   *Usage
 	drops   *Drops
@@ -132,8 +137,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	limitHit, readErr := drain(r.Body, h.maxRead)
 	rec := c.finish()
 
-	req := newRequest(rec, &d, code, c.scheme)
-	req.PeerAddr = r.RemoteAddr
+	req := newRequest(rec, &d, code, c.scheme, r.RemoteAddr, h.trust)
 	tlsInfo.apply(&req)
 	if req.ReceivedAt.IsZero() {
 		req.ReceivedAt = h.now()
@@ -184,15 +188,14 @@ func (h *handler) recordRejected(c *Conn) {
 	// The request is built before room is reserved, so that nothing
 	// after the reservations can fail.
 	rec, headSize := splitRejected(rj, head.End)
-	req := newRequest(rec, &d, ErrRequestRejected, c.scheme)
+	// A closed connection still knows its peer.
+	req := newRequest(rec, &d, ErrRequestRejected, c.scheme, c.RemoteAddr().String(), h.trust)
 	// net/http read the head, so the handshake is complete.
 	tlsInfo := c.tlsInfo()
 	tlsInfo.apply(&req)
 	// Without its empty line, the head is everything that arrived, of
 	// which the first bytes are kept.
 	req.HeadSize = headSize
-	// A closed connection still knows its peer.
-	req.PeerAddr = c.RemoteAddr().String()
 	req.ParseError = ErrRequestRejected
 	req.ResponseStatus = rj.status
 	size := int64(len(req.Head)+len(req.Trailing)) + req.TLSBytes()
@@ -240,7 +243,10 @@ func splitRejected(rj rejection, end int) (rec recording, headSize int64) {
 // so that they share its memory. Body and trailing bytes are handed over
 // without spare capacity: after finish, the connection no longer writes to
 // them.
-func newRequest(rec recording, d *group.Decision, code string, scheme group.Scheme) store.Request {
+//
+// The client is what a trusted proxy reported in the head, read from the
+// same copy, otherwise the peer.
+func newRequest(rec recording, d *group.Decision, code string, scheme group.Scheme, peer string, trust *forwarded.Trust) store.Request {
 	head := bytes.Clone(rec.head)
 	parsed, _ := parseHead(head)
 	host := hostHeader(&parsed)
@@ -249,8 +255,21 @@ func newRequest(rec recording, d *group.Decision, code string, scheme group.Sche
 		// The same function the router used, on the same bytes.
 		path, _ = group.ParseTarget(parsed.Target, host, scheme)
 	}
+	var client string
+	var proxy *store.Proxy
+	if addr, ok := forwarded.PeerAddr(peer); ok {
+		client = addr.String()
+		if rep := trust.Resolve(addr, headValues(&parsed)); rep != nil {
+			client = ""
+			if rep.Problem == "" {
+				client = rep.Client.String()
+			}
+			proxy = &store.Proxy{Header: rep.Header, Problem: rep.Problem, Proto: rep.Proto, Host: rep.Host}
+		}
+	}
 	return store.Request{
 		RequestSummary: store.RequestSummary{
+			PeerAddr: peer, ClientAddr: client, Proxy: proxy,
 			GroupID: d.Group, WindowID: d.Window, ReceivedAt: rec.first,
 			Proto: parsed.Proto, Method: parsed.Method, Target: parsed.Target, Path: path, Host: host,
 			HeadSize: int64(len(rec.head)), BodySize: rec.bodySize, BodySizeExact: rec.bodyDone,
@@ -300,6 +319,20 @@ func parseHead(b []byte) (h rawhttp.Head, code string) {
 		}
 	}()
 	return parseFunc(b), ""
+}
+
+// headValues gives package forwarded the fields of a head. Names with white
+// space before the colon do not match, as for net/http and Head.Get.
+func headValues(h *rawhttp.Head) forwarded.Values {
+	return func(name string) [][]byte {
+		var out [][]byte
+		for i := range h.Fields {
+			if f := &h.Fields[i]; !f.NoColon && bytes.EqualFold(f.Name, []byte(name)) {
+				out = append(out, f.Value)
+			}
+		}
+		return out
+	}
 }
 
 // hostHeader returns the first Host field, nil if there is none.

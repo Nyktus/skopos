@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Koebes26/skopos/internal/forwarded"
 	"github.com/Koebes26/skopos/internal/group"
 	"github.com/Koebes26/skopos/internal/httpx"
 	"github.com/Koebes26/skopos/internal/store"
@@ -46,6 +47,9 @@ type Options struct {
 	Written func(stored, counted bool)
 	// TLS configures the HTTPS listener; nil means there is none.
 	TLS *TLSOptions
+	// Proxies are the trusted proxies, whose reports about the client are
+	// recorded with a request; none by default.
+	Proxies forwarded.Trust
 }
 
 // TLSOptions configure the HTTPS listener.
@@ -104,7 +108,8 @@ func NewServer(ctx context.Context, st store.Store, router *group.Router, opts O
 	}
 	fingerprint := new(atomic.Bool)
 	fingerprint.Store(settings.JA4)
-	h := &handler{router: router, rec: rec, usage: usage, drops: drops, maxBody: opts.MaxBodyBytes, maxRead: opts.MaxReadBytes, now: now}
+	trust := opts.Proxies
+	h := &handler{trust: &trust, router: router, rec: rec, usage: usage, drops: drops, maxBody: opts.MaxBodyBytes, maxRead: opts.MaxReadBytes, now: now}
 	srv := httpx.NewServer(h, httpx.Limits{
 		MaxHeaderBytes:    opts.MaxHeaderBytes,
 		ReadHeaderTimeout: opts.ReadHeaderTimeout,

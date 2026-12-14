@@ -78,6 +78,17 @@ export interface RequestDetail {
   id: string;
   received: string;
   peer: string;
+  // The client as Skopos believed it: what a trusted proxy reported,
+  // otherwise the peer's address; null when a trusted proxy reported none.
+  client: string | null;
+  // What a trusted proxy reported, written by the server; null when the
+  // peer was not one.
+  proxy: {
+    header: string;
+    problem: string | null;
+    proto: string | null;
+    host: string | null;
+  } | null;
   // The TLS connection: version and cipher suite as the server names them,
   // the server name and the offered protocols as the client sent them, and
   // the JA4 fingerprint with what the ClientHello offered, which the server

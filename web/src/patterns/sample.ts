@@ -126,6 +126,8 @@ export const detail: RequestDetail = {
   id: '1042',
   received: '2026-12-12T14:06:58.208311Z',
   peer: '198.51.100.23:51544',
+  client: '198.51.100.23',
+  proxy: null,
   tls: {
     version: 'TLS 1.3',
     cipher: 'TLS_AES_128_GCM_SHA256',
@@ -207,6 +209,8 @@ export const malformed: RequestDetail = {
   id: '1037',
   received: '2026-12-12T14:04:02.660004Z',
   peer: '203.0.113.4:40122',
+  client: '203.0.113.4',
+  proxy: null,
   tls: null,
   group: 'not matched',
   method: null,
@@ -303,7 +307,10 @@ export function detailFor(s: RequestSlip): RequestDetail {
   return {
     id: s.id,
     received: s.received,
-    peer: '203.0.113.77:52210',
+    // Behind a trusted proxy that ended TLS.
+    peer: '10.0.0.5:52210',
+    client: '203.0.113.77',
+    proxy: { header: 'x-forwarded-for', problem: null, proto: 'https', host: 'shop.example.net' },
     tls: null,
     group: s.group,
     method: s.method,

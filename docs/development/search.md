@@ -28,5 +28,6 @@ Package `internal/search` holds these rules: `ParseTerm` checks a term, `Text` d
 | `body_min`, `body_max` | Real size of the body in bytes, both included |
 | `finding`, `anomaly` | A code the analysis stored for the request |
 | `ja4` | The JA4 fingerprint of the ClientHello, exactly, such as `t13d1516h2_8daaf6152771_e5627efa2ab1`. Requests without a fingerprint never match. |
+| `client` | The client address as Skopos believed it when the request arrived (`client_addr`): what a trusted proxy reported, otherwise the peer. Any spelling of an IP address finds the canonical one (`2001:DB8:0::1` finds `2001:db8::1`, `::ffff:192.0.2.1` finds `192.0.2.1`). Requests whose trusted proxy reported no client never match. |
 
 Every condition that is set must hold. Each parameter may appear once, and an unknown parameter is refused, so that a typo never widens a list unnoticed.

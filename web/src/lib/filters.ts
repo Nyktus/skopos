@@ -10,7 +10,13 @@ import { isJA4, type RequestFilter } from '../api/client';
 // search, so that no captured byte is ever searched in the browser.
 
 // The names of the filter in the address, besides the group.
-export const filterKeys = ['q', 'method', 'since', 'until', 'body_min', 'body_max', 'finding', 'anomaly', 'ja4'] as const;
+export const filterKeys = ['q', 'method', 'since', 'until', 'body_min', 'body_max', 'finding', 'anomaly', 'ja4', 'client'] as const;
+
+// isAddress tells whether v can be an IP address; the server checks it and
+// finds every spelling of the same address.
+export function isAddress(v: string): boolean {
+  return /^[0-9A-Fa-f.:]{2,45}$/.test(v) && /[.:]/.test(v);
+}
 
 function one(v: LocationQuery[string] | undefined): string {
   return typeof v === 'string' ? v : '';
@@ -51,6 +57,7 @@ export function filterOf(query: LocationQuery): RequestFilter {
     finding: one(query.finding),
     anomaly: one(query.anomaly),
     ja4: isJA4(one(query.ja4)) ? one(query.ja4) : '',
+    client: isAddress(one(query.client)) ? one(query.client) : '',
   };
 }
 
@@ -69,12 +76,13 @@ export function queryOf(f: RequestFilter, keep: LocationQuery): LocationQueryRaw
   if (f.finding) query.finding = f.finding;
   if (f.anomaly) query.anomaly = f.anomaly;
   if (f.ja4) query.ja4 = f.ja4;
+  if (f.client) query.client = f.client;
   return query;
 }
 
 // filtered tells whether anything but the group narrows the list.
 export function filtered(f: RequestFilter): boolean {
-  return Boolean(f.q || f.method || f.since || f.until || f.bodyMin != null || f.bodyMax != null || f.finding || f.anomaly || f.ja4);
+  return Boolean(f.q || f.method || f.since || f.until || f.bodyMin != null || f.bodyMax != null || f.finding || f.anomaly || f.ja4 || f.client);
 }
 
 // usesAnalysis tells whether the filter needs the analysis after writing,
@@ -120,5 +128,6 @@ export function describe(f: RequestFilter, words: { group: (id: number) => strin
   if (f.finding) parts.push({ text: `finding: ${words.finding(f.finding)}` });
   if (f.anomaly) parts.push({ text: `anomaly: ${words.anomaly(f.anomaly)}` });
   if (f.ja4) parts.push({ text: 'JA4', value: f.ja4 });
+  if (f.client) parts.push({ text: 'from client', value: f.client });
   return parts;
 }

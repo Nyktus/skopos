@@ -64,6 +64,17 @@ A request turned away in step 2 or 3 gives its place in the capture window back.
 - Before unread bytes (`431`), the half-close of `net/http` reaches `tls.Conn.CloseWrite`, which sends the alert that ends the TLS stream (`close_notify`); a client stops reading there, before the reset that closing with unread bytes causes. Closing the TLS connection sends the same alert.
 - Certificates come from package `internal/tlsca`: the CA in the data directory, and a leaf for each host made in memory and cached (at most 1024, least recently used first out). The name of a leaf is checked before it goes into a certificate; a server name that is no valid DNS name or IP address gets the leaf of the local address. Two keys per process, ECDSA P-256 and RSA 2048, serve all leaves: a key per leaf would let any client make Skopos generate keys.
 
+## Trusted proxies
+
+Package `internal/forwarded` reads what a trusted proxy reports about the client. The capture role runs it on every recorded request, with the head as the own parser read it, so that a request `net/http` rejected is read the same way; the web UI runs it on the sign-in, to count failed attempts per client.
+
+- Nothing is believed unless the direct peer lies in a range of `SKOPOS_CAPTURE_TRUSTED_PROXIES`. Then only the configured field counts. The request is stored with its peer, the client as Skopos believed it (`client_addr`) and, from a trusted peer, the report (`proxy_header`, `proxy_problem`, `proxy_proto`, `proxy_host`). The report is read once, at capture: a later change of the configuration does not change what a request says it was believed from.
+- A list is read from the right. A client can write anything to its left, and the list can be as long as the head, so the reader keeps only the last 33 entries while it goes through the list: enough for 32 trusted proxies and the client. Time grows with the length, memory does not.
+- An entry that has to be read and is no address (`invalid`), is `unknown` or an obfuscated name (`hidden`), or the header missing (`missing`) gives no client; the walk never skips such an entry, because what lies left of it was written by someone the proxy did not vouch for. A field that holds one address and comes twice or holds a list is `repeated`.
+- `Forwarded` is parsed after RFC 7239, with white space around separators, as some proxies write it. An element that does not parse, or names a parameter twice, ends the reading of its field; an element of a later field, which a proxy added on a line of its own, is still read. `proto` and `host` come from the element that names the client. With any other field, they come from the rightmost entry of `X-Forwarded-Proto` and `X-Forwarded-Host`, which the nearest proxy wrote.
+- A scheme other than `http` or `https`, and a host that is not a host name or address with an optional port, are left out. The host is shown and never used.
+- The report never decides anything at capture: the group, the default port and the answer depend on the request and the listener alone, so that a header cannot steer a request into a group or tell a sender anything about one.
+
 ## Connections that never reach a group
 
 - At most `SKOPOS_CAPTURE_MAX_CONNECTIONS` connections are served at a time. A connection beyond that is accepted and closed at once, and counted as `connection_limit`. Leaving it in the backlog of the kernel would drop it without a trace.

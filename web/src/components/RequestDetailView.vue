@@ -141,6 +141,24 @@ const ja4Link = computed(() => {
   const fp = props.request.tls?.ja4;
   return fp ? { name: 'request', params: { id: props.request.id }, query: { ja4: fp } } : null;
 });
+// The client links to the list of every request from the same address.
+const clientLink = computed(() => {
+  const c = props.request.client;
+  return c ? { name: 'request', params: { id: props.request.id }, query: { client: c } } : null;
+});
+// Why a trusted proxy's report gave no client, in fixed words.
+const proxyProblem = computed(() => {
+  const p = props.request.proxy;
+  if (!p?.problem) return '';
+  const words: Record<string, string> = {
+    missing: `none: the proxy sent no ${p.header}`,
+    invalid: `none: an entry of ${p.header} is no address`,
+    hidden: 'hidden: the proxy named none, or "unknown"',
+    repeated: `none: ${p.header} came more than once or held a list`,
+    too_many: `none: more than 32 trusted proxies in ${p.header}`,
+  };
+  return words[p.problem] ?? 'none';
+});
 const hello = computed(() => props.request.tls?.clientHello ?? null);
 const helloLists = computed(() => {
   const h = hello.value;
@@ -242,8 +260,40 @@ function onTabKey(event: KeyboardEvent, i: number) {
           <dt>Received</dt><dd>{{ stamp(request.received) }}</dd>
         </div>
         <div>
-          <dt>From</dt><dd class="mono">
-            {{ request.peer }}
+          <dt>Connection</dt><dd class="mono">
+            <RouterLink
+              v-if="clientLink && !request.proxy"
+              :to="clientLink"
+              class="detail__link detail__peer"
+              title="List every request from this address"
+            >{{ request.peer }}</RouterLink>
+            <template v-else>
+              {{ request.peer }}
+            </template>
+          </dd>
+        </div>
+        <div v-if="request.proxy">
+          <dt>Client, per proxy</dt><dd class="mono">
+            <RouterLink
+              v-if="clientLink"
+              :to="clientLink"
+              class="detail__link detail__client"
+              title="List every request from this client"
+            >{{ request.client }}</RouterLink>
+            <template v-else>
+              {{ proxyProblem }}
+            </template>
+            <span class="detail__via"> · {{ request.proxy.header }}</span>
+          </dd>
+        </div>
+        <div v-if="request.proxy?.proto">
+          <dt>Scheme, per proxy</dt><dd class="mono">
+            {{ request.proxy.proto }}
+          </dd>
+        </div>
+        <div v-if="request.proxy?.host">
+          <dt>Host, per proxy</dt><dd class="mono">
+            {{ request.proxy.host }}
           </dd>
         </div>
         <div v-if="request.tls">
@@ -287,7 +337,7 @@ function onTabKey(event: KeyboardEvent, i: number) {
             <RouterLink
               v-if="ja4Link && request.tls.ja4"
               :to="ja4Link"
-              class="detail__ja4"
+              class="detail__link detail__ja4"
               title="List every request with this fingerprint"
             >{{ request.tls.ja4 }}</RouterLink>
             <template v-else>
@@ -714,9 +764,15 @@ function onTabKey(event: KeyboardEvent, i: number) {
 }
 
 
-.detail__ja4 {
+.detail__link {
   color: var(--turquoise-ink);
   text-underline-offset: 0.2em;
+}
+
+/* Which field the proxy reported in: Skopos's configuration, not a value of
+   the request. */
+.detail__via {
+  color: var(--ink-2);
 }
 
 .detail__hello {

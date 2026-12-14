@@ -268,6 +268,9 @@ func TestCheckRequest(t *testing.T) {
 			r.Trailing = make([]byte, store.MaxTrailingBytes+1)
 			r.TrailingSize = int64(len(r.Trailing))
 		},
+		"client not canonical":  func(r *store.Request) { r.ClientAddr = "2001:DB8::1" },
+		"proxy without client":  func(r *store.Request) { r.Proxy = &store.Proxy{Header: "forwarded"} },
+		"proxy with bad header": func(r *store.Request) { r.ClientAddr = "192.0.2.1"; r.Proxy = &store.Proxy{Header: "X"} },
 	} {
 		r := storetest.Req(w, at, 1)
 		mutate(&r)
@@ -331,6 +334,8 @@ func TestSchemaConstraints(t *testing.T) {
 	setJA4Plain := `UPDATE requests SET tls_ja4 = ?, tls_cipher_suites = ?, tls_extensions = ?, tls_signature_schemes = ?
 		WHERE id = ?`
 	list := []byte{0x13, 0x01}
+	setProxy := `UPDATE requests SET client_addr = ?, proxy_header = ?, proxy_problem = ?, proxy_proto = ?, proxy_host = ?
+		WHERE id = ?`
 	for name, tc := range map[string]struct {
 		stmt string
 		args []any
@@ -383,6 +388,20 @@ func TestSchemaConstraints(t *testing.T) {
 		"list of odd length":           {setJA4, []any{fp, []byte{1, 2, 3}, list, list, rid}},
 		"ClientHello too large":        {setJA4, []any{fp, make([]byte, 65500), list, list, rid}},
 		"ClientHello too large in sum": {setJA4, []any{fp, make([]byte, 32768), list, make([]byte, 32768), rid}},
+		"client upper case":            {setProxy, []any{"2001:DB8::1", nil, nil, nil, nil, rid}},
+		"client with zone":             {setProxy, []any{"fe80::1%eth0", nil, nil, nil, nil, rid}},
+		"client too long":              {setProxy, []any{strings.Repeat("1", 40), nil, nil, nil, nil, rid}},
+		"proxy header upper case":      {setProxy, []any{"192.0.2.1", "X-Forwarded-For", nil, nil, nil, rid}},
+		"proxy header with space":      {setProxy, []any{"192.0.2.1", "x forwarded", nil, nil, nil, rid}},
+		"unknown proxy problem":        {setProxy, []any{nil, "forwarded", "spoofed", nil, nil, rid}},
+		"problem and client":           {setProxy, []any{"192.0.2.1", "forwarded", "missing", nil, nil, rid}},
+		"neither problem nor client":   {setProxy, []any{nil, "forwarded", nil, nil, nil, rid}},
+		"proxy values without header":  {setProxy, []any{"192.0.2.1", nil, nil, "https", nil, rid}},
+		"other proxy scheme":           {setProxy, []any{"192.0.2.1", "forwarded", nil, "ftp", nil, rid}},
+		"proxy host with markup":       {setProxy, []any{"192.0.2.1", "forwarded", nil, nil, "<b>", rid}},
+		"proxy host with a quote":      {setProxy, []any{"192.0.2.1", "forwarded", nil, nil, "a'b", rid}},
+		"proxy host empty":             {setProxy, []any{"192.0.2.1", "forwarded", nil, nil, "", rid}},
+		"proxy host too long":          {setProxy, []any{"192.0.2.1", "forwarded", nil, nil, strings.Repeat("a", 260), rid}},
 		"second settings row":          {"INSERT INTO settings (id) VALUES (2)", nil},
 		"settings ja4 2":               {"UPDATE settings SET ja4 = 2", nil},
 	} {
@@ -392,6 +411,15 @@ func TestSchemaConstraints(t *testing.T) {
 	}
 	if _, err := s.w.ExecContext(ctx, setJA4, fp, list, []byte{}, list, rid); err != nil {
 		t.Errorf("valid fingerprint with an empty list: %v", err)
+	}
+	for _, args := range [][]any{
+		{"2001:db8::1", "x-forwarded-for", nil, "https", "[2001:db8::1]:8443", rid},
+		{nil, "forwarded", "too_many", nil, "shop.example_1.net", rid},
+		{"192.0.2.1", nil, nil, nil, nil, rid},
+	} {
+		if _, err := s.w.ExecContext(ctx, setProxy, args...); err != nil {
+			t.Errorf("valid proxy values %v: %v", args, err)
+		}
 	}
 	if _, err := s.w.ExecContext(ctx, "INSERT INTO drop_counters VALUES ('no_group', NULL, 1, 1)"); err != nil {
 		t.Fatal(err)

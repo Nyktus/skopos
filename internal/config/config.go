@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Koebes26/skopos/internal/forwarded"
 	"github.com/Koebes26/skopos/internal/store"
 )
 
@@ -55,6 +56,10 @@ const (
 	EnvQueueSize                = "SKOPOS_QUEUE_SIZE"
 	EnvQueueMaxBytes            = "SKOPOS_QUEUE_MAX_BYTES"
 	EnvMaxStorageBytes          = "SKOPOS_MAX_STORAGE_BYTES"
+	EnvCaptureTrustedProxies    = "SKOPOS_CAPTURE_TRUSTED_PROXIES"
+	EnvCaptureProxyHeader       = "SKOPOS_CAPTURE_PROXY_HEADER"
+	EnvUITrustedProxies         = "SKOPOS_UI_TRUSTED_PROXIES"
+	EnvUIProxyHeader            = "SKOPOS_UI_PROXY_HEADER"
 )
 
 // HeaderSlack is what net/http reads beyond MaxHeaderBytes before it gives
@@ -148,10 +153,19 @@ type Admin struct {
 	Password string
 }
 
+// Proxies are the trusted proxies of each role. Each role has its own,
+// because capture and UI usually sit behind different proxies, and a proxy
+// trusted by one must not be believed by the other.
+type Proxies struct {
+	Capture forwarded.Trust
+	UI      forwarded.Trust
+}
+
 // Config is the checked configuration of one process.
 type Config struct {
 	Roles   []Role
 	Capture Capture
+	Proxies Proxies
 	Queue   Queue
 	// MaxStorageBytes bounds the captured bytes the store keeps.
 	MaxStorageBytes int64
@@ -211,6 +225,10 @@ func Load(environ []string, open func(string) (*os.File, error)) (*Config, error
 			ReadHeaderTimeout: p.duration(EnvCaptureReadHeaderTimeout, 10*time.Second),
 			ReadTimeout:       p.duration(EnvCaptureReadTimeout, 30*time.Second),
 			WriteTimeout:      p.duration(EnvCaptureWriteTimeout, 30*time.Second),
+		},
+		Proxies: Proxies{
+			Capture: p.proxies(EnvCaptureTrustedProxies, EnvCaptureProxyHeader),
+			UI:      p.proxies(EnvUITrustedProxies, EnvUIProxyHeader),
 		},
 		Queue: Queue{
 			Size:     int(p.number(EnvQueueSize, 1000, 1, 1_000_000)),
@@ -274,7 +292,8 @@ var known = []string{
 	EnvLogFormat, EnvShutdownTimeout, EnvCaptureMaxHeaderBytes,
 	EnvCaptureMaxBodyBytes, EnvCaptureReadHeaderTimeout, EnvCaptureReadTimeout,
 	EnvCaptureWriteTimeout, EnvCaptureMaxReadBytes, EnvCaptureMaxConnections,
-	EnvQueueSize, EnvQueueMaxBytes, EnvMaxStorageBytes,
+	EnvQueueSize, EnvQueueMaxBytes, EnvMaxStorageBytes, EnvCaptureTrustedProxies, EnvCaptureProxyHeader,
+	EnvUITrustedProxies, EnvUIProxyHeader,
 }
 
 // Names returns the names of all environment variables that Load reads.
@@ -419,6 +438,73 @@ func (p *parser) hosts(key, def string) []string {
 		}
 	}
 	return hosts
+}
+
+// proxies reads the trusted proxies of a role: address ranges in CIDR
+// notation or single addresses, separated by commas, and the header that
+// reports the client. A range that covers every address is refused, so
+// that no setting means "believe anyone"; so are ranges with bits set
+// beyond the prefix, which usually hide a typo.
+func (p *parser) proxies(rangesKey, headerKey string) forwarded.Trust {
+	t := forwarded.Trust{Header: forwarded.XForwardedFor}
+	if h, ok := p.lookup(headerKey); ok {
+		if !isToken(h) || len(h) > 64 {
+			p.errorf("%s: %s is not a header field name", headerKey, strconv.Quote(h))
+		} else {
+			t.Header = strings.ToLower(h)
+		}
+	}
+	v, ok := p.lookup(rangesKey)
+	if !ok {
+		if _, set := p.env[headerKey]; set {
+			p.errorf("%s has no effect without %s", headerKey, rangesKey)
+		}
+		return t
+	}
+	for part := range strings.SplitSeq(v, ",") {
+		s := strings.TrimSpace(part)
+		pr, err := netip.ParsePrefix(s)
+		if err != nil {
+			a, aerr := netip.ParseAddr(s)
+			switch {
+			case aerr != nil:
+				p.errorf("%s: %s is neither an address range such as 10.0.0.0/8 nor an IP address", rangesKey, strconv.Quote(s))
+				continue
+			case a.Zone() != "":
+				p.errorf("%s: %s has a zone; give the address without it", rangesKey, strconv.Quote(s))
+				continue
+			}
+			pr = netip.PrefixFrom(a, a.BitLen())
+		}
+		switch {
+		case pr.Addr().Is4In6():
+			p.errorf("%s: %s is an IPv4-mapped IPv6 range; give it as IPv4", rangesKey, strconv.Quote(s))
+		case pr.Bits() == 0:
+			p.errorf("%s: %s covers every address; name the ranges of the proxies", rangesKey, strconv.Quote(s))
+		case pr.Masked() != pr:
+			p.errorf("%s: %s has bits set beyond the prefix; did you mean %s?", rangesKey, strconv.Quote(s), pr.Masked())
+		case slices.Contains(t.Ranges, pr):
+		default:
+			t.Ranges = append(t.Ranges, pr)
+		}
+	}
+	if len(t.Ranges) > forwarded.MaxRanges {
+		p.errorf("%s: at most %d ranges", rangesKey, forwarded.MaxRanges)
+	}
+	return t
+}
+
+// isToken reports whether s is a token of RFC 9110, as a field name is.
+func isToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range []byte(s) {
+		if !isASCIIAlnum(rune(c)) && !strings.ContainsRune("!#$%&'*+-.^_`|~", rune(c)) {
+			return false
+		}
+	}
+	return true
 }
 
 // validHost accepts an IP address or a DNS name made of letters, digits,

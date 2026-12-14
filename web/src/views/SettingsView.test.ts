@@ -16,9 +16,14 @@ async function view() {
   return w;
 }
 
+const proxies = {
+  capture: { ranges: ['10.0.0.0/8', '2001:db8::/32'], header: 'x-forwarded-for' },
+  ui: { ranges: [], header: 'x-forwarded-for' },
+};
+
 // A server that keeps the settings; put answers a change differently.
 function server(put: (c: Call, stored: { ja4: boolean }) => Answer | undefined = () => undefined) {
-  const stored = { ja4: true };
+  const stored = { ja4: true, trusted_proxies: proxies };
   return fakeApi((c) => {
     if (c.method === 'GET' && c.url === '/api/settings') return json(200, stored);
     if (c.method === 'PUT' && c.url === '/api/settings') {
@@ -69,6 +74,25 @@ describe('SettingsView', () => {
     await w.find<HTMLInputElement>('#setting-ja4').setValue(false);
     await flushPromises();
     expect(w.text()).toContain('capturing did not take the change over');
+  });
+
+  it('shows the trusted proxies of each role, which it cannot change', async () => {
+    server();
+    const w = await view();
+    const capture = w.find('[aria-label="Trusted proxies of Capture"]');
+    expect(capture.text()).toContain('10.0.0.0/8, 2001:db8::/32');
+    expect(capture.text()).toContain('client from x-forwarded-for');
+    const ui = w.find('[aria-label="Trusted proxies of Web UI"]');
+    expect(ui.text()).toContain('None: every forwarding header is data.');
+    expect(ui.text()).toContain('SKOPOS_UI_TRUSTED_PROXIES');
+    expect(w.findAll('input').length).toBe(1);
+  });
+
+  it('leaves out a role that is not in the process', async () => {
+    fakeApi(() => json(200, { ja4: true, trusted_proxies: { capture: null, ui: proxies.ui } }));
+    const w = await view();
+    expect(w.find('[aria-label="Trusted proxies of Capture"]').exists()).toBe(false);
+    expect(w.find('[aria-label="Trusted proxies of Web UI"]').exists()).toBe(true);
   });
 
   it('says when the settings cannot be loaded', async () => {

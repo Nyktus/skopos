@@ -429,3 +429,12 @@ func nullBlob(b []byte) any {
 	}
 	return b
 }
+
+// nullText stores an empty string as NULL, for columns where empty means
+// absent.
+func nullText(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}

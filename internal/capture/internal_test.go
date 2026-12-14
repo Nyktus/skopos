@@ -577,7 +577,7 @@ func TestRequestOwnsItsBytes(t *testing.T) {
 			c.startBody(parsed.End, f, bound)
 			feed(t, c, peer, []byte(body+"tail"), 2)
 			rec := c.finish()
-			req := newRequest(rec, &d, "", group.HTTP)
+			req := newRequest(rec, &d, "", group.HTTP, "192.0.2.1:4711", nil)
 
 			want := []string{"POST", "/a%2Fb?x=1", "HTTP/1.1", "h.example", "/a/b", head, body, "tail"}
 			got := func() []string {

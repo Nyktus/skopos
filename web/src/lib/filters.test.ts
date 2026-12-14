@@ -17,10 +17,13 @@ suite('filters', () => {
       finding: 'xss',
       anomaly: 'bare_lf',
       ja4: '',
+      client: '',
     });
     const fp = 't13d1516h2_8daaf6152771_e5627efa2ab1';
     expect(filterOf({ ja4: fp }).ja4).toBe(fp);
     for (const ja4 of [`${fp}'`, 'x', fp.toUpperCase(), [fp, fp]]) expect(filterOf({ ja4 }).ja4).toBe('');
+    for (const client of ['192.0.2.1', '2001:db8::17', '::ffff:192.0.2.1']) expect(filterOf({ client }).client).toBe(client);
+    for (const client of ['example.com', '<b>', '1', '192.0.2.1/32', 'fe80::1%eth0', ['192.0.2.1', '192.0.2.2']]) expect(filterOf({ client }).client).toBe('');
     const bad = filterOf({ group: '0', body_min: '-1', body_max: '01', q: ['a', 'b'] });
     expect(bad.group).toBeNull();
     expect(bad.bodyMin).toBeNull();
@@ -45,6 +48,9 @@ suite('filters', () => {
     expect(filtered({ bodyMax: 0 })).toBe(true);
     expect(filtered({ method: 'GET' })).toBe(true);
     expect(filtered({ ja4: 't13d1516h2_8daaf6152771_e5627efa2ab1' })).toBe(true);
+    expect(filtered({ client: '192.0.2.1' })).toBe(true);
+    expect(usesAnalysis({ client: '192.0.2.1' })).toBe(false);
+    expect(queryOf({ client: '192.0.2.1' }, {})).toEqual({ client: '192.0.2.1' });
     expect(usesAnalysis({ ja4: 't13d1516h2_8daaf6152771_e5627efa2ab1' })).toBe(false);
     expect(usesAnalysis({ method: 'GET', bodyMin: 1 })).toBe(false);
     for (const f of [{ q: 'abc' }, { finding: 'xss' }, { anomaly: 'bare_lf' }]) expect(usesAnalysis(f)).toBe(true);
