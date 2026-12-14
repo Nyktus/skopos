@@ -480,7 +480,7 @@ function readSummary(v: unknown): RequestSummary {
 const addrForm = /^[0-9a-f.:]{2,39}$/;
 const fieldNameForm = /^[a-z0-9!#$%&'*+.^_`|~-]{1,64}$/;
 const proxyHostForm = /^[0-9A-Za-z._:[\]-]{1,259}$/;
-const proxyProblems = ['missing', 'invalid', 'hidden', 'repeated', 'too_many'];
+const proxyProblems = ['missing', 'invalid', 'hidden', 'repeated', 'too_many', 'incomplete'];
 
 function addrOf(v: unknown): string {
   const s = str(v);

@@ -60,7 +60,7 @@ CREATE TABLE requests (
     -- and host it named. Each is written by Skopos; the host is checked to
     -- be a host name or address with a port.
     proxy_header    TEXT    CHECK (length(proxy_header) BETWEEN 1 AND 64 AND proxy_header NOT GLOB '*[^a-z0-9!#$%&''*+.^_`|~-]*'),
-    proxy_problem   TEXT    CHECK (proxy_problem IN ('missing', 'invalid', 'hidden', 'repeated', 'too_many')),
+    proxy_problem   TEXT    CHECK (proxy_problem IN ('missing', 'invalid', 'hidden', 'repeated', 'too_many', 'incomplete')),
     proxy_proto     TEXT    CHECK (proxy_proto IN ('http', 'https')),
     proxy_host      TEXT    CHECK (length(proxy_host) BETWEEN 1 AND 259 AND proxy_host NOT GLOB '*[^]0-9A-Za-z._:[-]*'),
     -- NULL: Skopos could not read the value; an empty BLOB is an empty value.

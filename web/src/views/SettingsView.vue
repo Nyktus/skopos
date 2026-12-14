@@ -149,6 +149,9 @@ function onJA4(event: Event) {
         <p class="settings__note">
           Forwarding headers are believed only from these address ranges, and only the field named here. Every other
           forwarding header is shown as data. They are set in the environment of the server and change with a restart.
+          With any field but <span class="mono">Forwarded</span>, the scheme and host come from
+          <span class="mono">X-Forwarded-Proto</span> and <span class="mono">X-Forwarded-Host</span>: a proxy must set or
+          remove both, or they hold what the client sent.
         </p>
         <template
           v-for="role in roles"

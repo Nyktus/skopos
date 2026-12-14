@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fields builds Values from "Name: value" lines, as a head would hold them.
@@ -220,12 +221,63 @@ func TestForwarded(t *testing.T) {
 			client: "203.0.113.9",
 		},
 		{name: "control character", lines: []string{"Forwarded: for=\"203.0.113.9\x01\""}, problem: ProblemInvalid},
+		{
+			name:   "proxy appended to an open quote of the client",
+			lines:  []string{`Forwarded: for=", for=203.0.113.9`},
+			client: "203.0.113.9",
+		},
+		{
+			name:   "elements the client hid behind its open quote stay left of the proxy's",
+			lines:  []string{`Forwarded: for="x, for=1.1.1.1, for=203.0.113.9;proto=https, for=10.1.1.1`},
+			client: "203.0.113.9", proto: "https",
+		},
+		{
+			name:  "recovered elements all trusted, then the bad one",
+			lines: []string{`Forwarded: for=", for=10.1.1.1`}, problem: ProblemInvalid,
+		},
+		{
+			// Read leftwards only while each end parses: a longer end
+			// that parses again after one that did not is the client's.
+			name:  "recovery stops at the first end that does not parse",
+			lines: []string{`Forwarded: for=", a="z, for=6.6.6.6;c=", for=10.1.1.1`}, problem: ProblemInvalid,
+		},
+		{
+			name:   "comma in a quoted string of the proxy's element",
+			lines:  []string{`Forwarded: for=", for=203.0.113.9;host="a,b"`},
+			client: "203.0.113.9",
+		},
 		{name: "garbage after a value", lines: []string{`Forwarded: for=203.0.113.9 x`}, problem: ProblemInvalid},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			check(t, tr.Resolve(proxy, fields(tt.lines...)), Forwarded, tt.client, tt.problem, tt.proto, tt.host)
 		})
+	}
+}
+
+// Reading the right end again after a bad element is bounded: by the last
+// bytes of the value and by the number of commas tried.
+func TestForwardedRecoveryIsBounded(t *testing.T) {
+	tr := trust(Forwarded, "10.0.0.0/8")
+	far := `Forwarded: for=", for=203.0.113.9;host="` + strings.Repeat("a", 20<<10) + `"`
+	check(t, tr.Resolve(proxy, fields(far)), Forwarded, "", ProblemInvalid, "", "")
+	commas := `Forwarded: for="` + strings.Repeat(",x", 500_000)
+	start := time.Now()
+	check(t, tr.Resolve(proxy, fields(commas)), Forwarded, "", ProblemInvalid, "", "")
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("took %v", d)
+	}
+	var before, after runtime.MemStats
+	v := []byte(`for="` + strings.Repeat(`, for="\1`, 100_000) + ", for=203.0.113.9")
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	r := tr.Resolve(proxy, func(string) [][]byte { return [][]byte{v} })
+	runtime.ReadMemStats(&after)
+	if r.Client != netip.MustParseAddr("203.0.113.9") {
+		t.Errorf("report %+v", r)
+	}
+	if n := after.TotalAlloc - before.TotalAlloc; n > 64*uint64(len(v)) {
+		t.Errorf("%d bytes allocated for a field of %d", n, len(v))
 	}
 }
 
@@ -236,7 +288,9 @@ func TestSingleAddressHeader(t *testing.T) {
 	check(t, tr.Resolve(proxy, fields("X-Forwarded-For: 203.0.113.9")), "x-real-ip", "", ProblemMissing, "", "")
 	check(t, tr.Resolve(proxy, fields("X-Real-IP: 1.2.3.4", "X-Real-IP: 203.0.113.9")), "x-real-ip", "", ProblemRepeated, "", "")
 	check(t, tr.Resolve(proxy, fields("X-Real-IP: 1.2.3.4, 203.0.113.9")), "x-real-ip", "", ProblemRepeated, "", "")
-	check(t, tr.Resolve(proxy, fields("X-Real-IP: unknown")), "x-real-ip", "", ProblemInvalid, "", "")
+	check(t, tr.Resolve(proxy, fields("X-Real-IP: unknown")), "x-real-ip", "", ProblemHidden, "", "")
+	check(t, tr.Resolve(proxy, fields("X-Real-IP: _hidden:_p")), "x-real-ip", "", ProblemHidden, "", "")
+	check(t, tr.Resolve(proxy, fields("X-Real-IP: example.com")), "x-real-ip", "", ProblemInvalid, "", "")
 }
 
 func TestTrustsIPv4MappedPeer(t *testing.T) {
@@ -260,10 +314,19 @@ func TestClientOf(t *testing.T) {
 			t.Errorf("%s: got %v, %v; want %s", remote, got, ok, want)
 		}
 	}
-	r.Header.Set("X-Forwarded-For", "garbage")
+	// A trusted peer without any forwarding header is the client.
+	r.Header.Del("X-Forwarded-For")
 	r.RemoteAddr = "10.0.0.5:4711"
-	if got, _ := tr.ClientOf(r); got != proxy {
-		t.Errorf("a report without a client gives %v, want the peer", got)
+	if got, ok := tr.ClientOf(r); !ok || got != proxy {
+		t.Errorf("a trusted peer without a report gives %v, %v; want the peer", got, ok)
+	}
+	// A report that names no client for any other reason gives none: the
+	// sender must not be counted as the proxy.
+	for _, v := range []string{"garbage", "unknown", "1.2.3.4, " + strings.Repeat("10.0.0.1,", MaxHops+1)} {
+		r.Header.Set("X-Forwarded-For", v)
+		if got, ok := tr.ClientOf(r); ok {
+			t.Errorf("%q gives client %v", v, got)
+		}
 	}
 	r.RemoteAddr = "pipe"
 	if _, ok := tr.ClientOf(r); ok {
@@ -316,6 +379,22 @@ func FuzzResolve(f *testing.F) {
 			if len(r.Host) > MaxHostBytes || strings.ContainsFunc(r.Host, func(c rune) bool { return c <= ' ' || c >= 0x7f }) {
 				t.Fatalf("host %q", r.Host)
 			}
+		}
+	})
+}
+
+// Whatever a client sends in Forwarded, a proxy that appends its element to
+// the value is read as the client's address.
+func FuzzForwardedAppended(f *testing.F) {
+	f.Add(`for="`)
+	f.Add(`for=1.1.1.1;host="a,b`)
+	f.Add(`for="\`)
+	f.Add(`for=_x;by`)
+	f.Fuzz(func(t *testing.T, client string) {
+		v := []byte(client + ", for=203.0.113.9")
+		r := trust(Forwarded, "10.0.0.0/8").Resolve(proxy, func(string) [][]byte { return [][]byte{v} })
+		if r.Client != netip.MustParseAddr("203.0.113.9") {
+			t.Fatalf("client sent %q: report %+v", client, r)
 		}
 	})
 }

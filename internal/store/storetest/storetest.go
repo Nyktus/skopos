@@ -1304,6 +1304,7 @@ func testProxyBounds(e *env) {
 		"header empty":            func(r *store.Request) { r.Proxy.Header = "" },
 		"header in capitals":      func(r *store.Request) { r.Proxy.Header = "X-Forwarded-For" },
 		"header with space":       func(r *store.Request) { r.Proxy.Header = "x forwarded" },
+		"header with separator":   func(r *store.Request) { r.Proxy.Header = "x:forwarded" },
 		"unknown problem":         func(r *store.Request) { r.Proxy.Problem = "spoofed"; r.ClientAddr = "" },
 		"problem and client":      func(r *store.Request) { r.Proxy.Problem = "missing" },
 		"neither problem nor one": func(r *store.Request) { r.ClientAddr = "" },

@@ -99,6 +99,8 @@ func TestProxyCheck(t *testing.T) {
 		"empty header":       {Proxy{}, "192.0.2.1"},
 		"header upper case":  {Proxy{Header: "X-Forwarded-For"}, "192.0.2.1"},
 		"header with space":  {Proxy{Header: "x forwarded"}, "192.0.2.1"},
+		"header separator":   {Proxy{Header: "x:forwarded"}, "192.0.2.1"},
+		"header parenthesis": {Proxy{Header: "x(y"}, "192.0.2.1"},
 		"header too long":    {Proxy{Header: strings.Repeat("x", 65)}, "192.0.2.1"},
 		"header not ASCII":   {Proxy{Header: "x-forwarded-ä"}, "192.0.2.1"},
 		"unknown problem":    {Proxy{Header: "forwarded", Problem: "spoofed"}, ""},

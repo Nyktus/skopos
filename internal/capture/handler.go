@@ -260,6 +260,12 @@ func newRequest(rec recording, d *group.Decision, code string, scheme group.Sche
 	if addr, ok := forwarded.PeerAddr(peer); ok {
 		client = addr.String()
 		if rep := trust.Resolve(addr, headValues(&parsed)); rep != nil {
+			if !parsed.Complete() || parsed.Dropped > 0 {
+				// A proxy that adds its field on a line of its own adds it
+				// last, so a head cut short or with fields left out can
+				// lose it and keep the client's own: nothing is believed.
+				rep = &forwarded.Report{Header: rep.Header, Problem: forwarded.ProblemIncomplete}
+			}
 			client = ""
 			if rep.Problem == "" {
 				client = rep.Client.String()

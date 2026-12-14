@@ -7,24 +7,73 @@ import "bytes"
 
 // parseForwarded reads one value of the Forwarded field (RFC 7239) and calls
 // emit for each element. White space around separators is allowed, as some
-// proxies write it. An element that does not parse is emitted as bad, and
-// the rest of the value is not read: where it ends cannot be known.
+// proxies write it. An element may name each parameter once; a second one
+// makes it bad, because which one a proxy meant cannot be known. Parameters
+// other than for, proto and host are read and left alone.
 //
-// An element may name each parameter once; a second one makes it bad,
-// because which one a proxy meant cannot be known either. Parameters other
-// than for, proto and host are read and left alone.
+// An element that does not parse is emitted as bad, and where the rest of
+// the value starts cannot be known. A proxy may have appended its element to
+// the value the client sent, though, so that a client could hide the
+// proxy's element behind an open quote. After a bad element, the right end
+// of the value is therefore read again: from the last comma leftwards, as
+// long as what follows a comma parses whole. Those elements stand right of
+// the bad one, where the proxies wrote them.
 func parseForwarded(v []byte, emit func(element)) {
+	bad := elements(v, emit)
+	if bad < 0 {
+		return
+	}
+	emit(element{bad: true})
+	if tail := cleanTail(v[bad:]); tail != nil {
+		elements(tail, emit)
+	}
+}
+
+// Bounds of reading the right end again: proxies write short elements, so
+// a few of them fit into the last bytes of a value; a client must not make
+// each request parse its long value many times.
+const (
+	tailBytes  = 16 << 10
+	tailCommas = 2*MaxHops + 2
+)
+
+// cleanTail returns the longest end of v that starts after a comma and
+// parses whole, nil if there is none, within the bounds above.
+func cleanTail(v []byte) []byte {
+	var tail []byte
+	end := len(v)
+	for range tailCommas {
+		i := bytes.LastIndexByte(v[:end], ',')
+		if i < 0 || len(v)-i > tailBytes {
+			break
+		}
+		if elements(v[i+1:], func(element) {}) >= 0 {
+			if tail != nil {
+				break
+			}
+		} else {
+			tail = v[i+1:]
+		}
+		end = i
+	}
+	return tail
+}
+
+// elements emits the elements of v up to the first that does not parse,
+// and returns its offset in v, or -1 when all of v parsed.
+func elements(v []byte, emit func(element)) int {
 	p := v
 	for {
 		p = skipOWS(p)
 		if len(p) == 0 {
-			return
+			return -1
 		}
 		if p[0] == ',' {
 			// An empty element of the list.
 			p = p[1:]
 			continue
 		}
+		at := len(v) - len(p)
 		var e element
 		var seen uint8
 		for {
@@ -38,8 +87,7 @@ func parseForwarded(v []byte, emit func(element)) {
 			}
 			name, value, rest, ok := pair(p)
 			if !ok {
-				emit(element{bad: true})
-				return
+				return at
 			}
 			p = rest
 			var bit uint8
@@ -54,14 +102,12 @@ func parseForwarded(v []byte, emit func(element)) {
 				bit = 8
 			}
 			if bit != 0 && seen&bit != 0 {
-				emit(element{bad: true})
-				return
+				return at
 			}
 			seen |= bit
 			p = skipOWS(p)
 			if len(p) > 0 && p[0] != ';' && p[0] != ',' {
-				emit(element{bad: true})
-				return
+				return at
 			}
 		}
 		emit(e)

@@ -50,10 +50,14 @@ const (
 	// ProblemTooMany: more than MaxHops entries from the right are trusted
 	// proxies.
 	ProblemTooMany = "too_many"
+	// ProblemIncomplete: the head was not read whole, or some of its
+	// fields were left out. The field the proxy wrote may be among what is
+	// missing, and what is left may have been written by the client alone.
+	ProblemIncomplete = "incomplete"
 )
 
 // Problems lists every problem, for the checks of the store.
-var Problems = []string{ProblemMissing, ProblemInvalid, ProblemHidden, ProblemRepeated, ProblemTooMany}
+var Problems = []string{ProblemMissing, ProblemInvalid, ProblemHidden, ProblemRepeated, ProblemTooMany, ProblemIncomplete}
 
 // MaxHops bounds the trusted proxies read from the right of a list, so
 // that the work and memory per request do not grow with what a client
@@ -154,10 +158,13 @@ func (t *Trust) Resolve(peer netip.Addr, values Values) *Report {
 			r.Problem = ProblemRepeated
 		default:
 			a, kind := parseNode(bytes.Trim(vs[0], " \t"))
-			if kind != nodeAddr {
-				r.Problem = ProblemInvalid
-			} else {
+			switch kind {
+			case nodeAddr:
 				r.Client = a
+			case nodeHidden:
+				r.Problem = ProblemHidden
+			default:
+				r.Problem = ProblemInvalid
 			}
 		}
 		r.Proto = proto(last(values(xForwardedProto)))
@@ -408,18 +415,27 @@ func alnum(c byte) bool {
 }
 
 // ClientOf returns the address of the client of r as the listener believes
-// it: what a trusted proxy reported, otherwise the direct peer. ok is false
-// when the peer has no IP address.
+// it: what a trusted proxy reported, otherwise the direct peer. A trusted
+// peer that sent no forwarding header at all is the client itself, such as
+// an analyst on the machine of the proxy. ok is false when the peer has no
+// IP address, and when a trusted proxy's report names no client for any
+// other reason: such a request did not come through the proxy as
+// configured, and whoever sent it must not be counted as the proxy, which
+// would give it the proxy's share of whatever is counted per client.
 func (t *Trust) ClientOf(r *http.Request) (netip.Addr, bool) {
 	peer, ok := PeerAddr(r.RemoteAddr)
 	if !ok {
 		return netip.Addr{}, false
 	}
 	rep := t.Resolve(peer, HeaderValues(r.Header))
-	if rep != nil && rep.Problem == "" {
+	switch {
+	case rep == nil, rep.Problem == ProblemMissing:
+		return peer, true
+	case rep.Problem == "":
 		return rep.Client, true
+	default:
+		return netip.Addr{}, false
 	}
-	return peer, true
 }
 
 // PeerAddr reads the address of a peer as net/http gives it, "host:port".

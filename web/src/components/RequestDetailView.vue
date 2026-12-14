@@ -156,9 +156,17 @@ const proxyProblem = computed(() => {
     hidden: 'hidden: the proxy named none, or "unknown"',
     repeated: `none: ${p.header} came more than once or held a list`,
     too_many: `none: more than 32 trusted proxies in ${p.header}`,
+    incomplete: 'none: the head was not read whole, so the field of the proxy may be missing',
   };
   return words[p.problem] ?? 'none';
 });
+// The field a scheme or host was read from: the element of Forwarded, or
+// X-Forwarded-Proto and X-Forwarded-Host, which only a proxy that sets or
+// removes them makes worth believing.
+function sourceOf(part: 'proto' | 'host'): string {
+  if (props.request.proxy?.header === 'forwarded') return 'forwarded';
+  return part === 'proto' ? 'x-forwarded-proto' : 'x-forwarded-host';
+}
 const hello = computed(() => props.request.tls?.clientHello ?? null);
 const helloLists = computed(() => {
   const h = hello.value;
@@ -288,12 +296,12 @@ function onTabKey(event: KeyboardEvent, i: number) {
         </div>
         <div v-if="request.proxy?.proto">
           <dt>Scheme, per proxy</dt><dd class="mono">
-            {{ request.proxy.proto }}
+            {{ request.proxy.proto }}<span class="detail__via"> · {{ sourceOf('proto') }}</span>
           </dd>
         </div>
         <div v-if="request.proxy?.host">
           <dt>Host, per proxy</dt><dd class="mono">
-            {{ request.proxy.host }}
+            {{ request.proxy.host }}<span class="detail__via"> · {{ sourceOf('host') }}</span>
           </dd>
         </div>
         <div v-if="request.tls">

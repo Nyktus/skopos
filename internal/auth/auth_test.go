@@ -342,6 +342,22 @@ func TestBasicThrottlesTheClientBehindATrustedProxy(t *testing.T) {
 	if resp := f.do(proxy, via("198.51.100.7, 192.0.2.66", testPassword)); resp.Code != http.StatusTooManyRequests {
 		t.Fatalf("spoofed list: status %d", resp.Code)
 	}
+	// A report that names no client does not reach the check and adds no
+	// count: otherwise the attacker would get the proxy's share of guesses,
+	// and could use it up for whoever comes without a report.
+	before := f.throttle.Len()
+	for _, broken := range []string{"garbage", "unknown", "192.0.2.66, x"} {
+		if resp := f.do(proxy, via(broken, testPassword)); resp.Code != http.StatusUnauthorized || f.reached.Load() != 1 {
+			t.Fatalf("report %q: status %d, reached %d", broken, resp.Code, f.reached.Load())
+		}
+	}
+	if f.throttle.Len() != before {
+		t.Errorf("a report without a client added a count: %d entries, before %d", f.throttle.Len(), before)
+	}
+	// Without any forwarding header, the trusted peer is the client.
+	if resp := f.do(proxy, creds(testUser, testPassword)); resp.Code != http.StatusNoContent {
+		t.Fatalf("trusted peer without a report: status %d", resp.Code)
+	}
 	// An untrusted peer is counted by its own address, whatever it sends.
 	const direct = "203.0.113.1:4000"
 	for range 3 {

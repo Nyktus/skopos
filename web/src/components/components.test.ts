@@ -513,6 +513,9 @@ describe('RequestDetailView', () => {
     expect(meta().text()).toContain('x-forwarded-for');
     expect(meta().text()).toContain('Scheme, per proxy');
     expect(meta().text()).toContain('Host, per proxy');
+    // Scheme and host name the field they came from.
+    expect(meta().text()).toContain('https · x-forwarded-proto');
+    expect(meta().text()).toContain('shop.example · x-forwarded-host');
 
     await w.setProps({
       request: detailOfRaw(raw, { peer: '10.0.0.5:4711', client: null, proxy: { header: 'forwarded', problem: 'hidden', proto: null, host: null } }),
@@ -520,6 +523,11 @@ describe('RequestDetailView', () => {
     expect(w.find('a.detail__client').exists()).toBe(false);
     expect(meta().text()).toContain('hidden: the proxy named none');
     expect(meta().text()).not.toContain('Scheme, per proxy');
+
+    await w.setProps({
+      request: detailOfRaw(raw, { peer: '10.0.0.5:4711', client: '203.0.113.9', proxy: { header: 'forwarded', problem: null, proto: 'http', host: null } }),
+    });
+    expect(meta().text()).toContain('http · forwarded');
   });
 
   it('copies a curl command only when every character in it is visible', async () => {

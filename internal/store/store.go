@@ -258,8 +258,7 @@ type Proxy struct {
 // Check reports a value the store does not accept, wrapped in ErrInvalid.
 func (p *Proxy) Check(clientAddr string) error {
 	switch {
-	case p.Header == "" || len(p.Header) > 64 || strings.ToLower(p.Header) != p.Header || !ValidText(p.Header) ||
-		strings.ContainsFunc(p.Header, func(r rune) bool { return r <= ' ' || r >= 0x7f }):
+	case p.Header == "" || len(p.Header) > 64 || strings.ContainsFunc(p.Header, notFieldNameChar):
 		return fmt.Errorf("%w: the proxy header must be a lower-case field name", ErrInvalid)
 	case p.Problem != "" && !slices.Contains(forwarded.Problems, p.Problem):
 		return fmt.Errorf("%w: unknown proxy problem %q", ErrInvalid, p.Problem)
@@ -271,6 +270,17 @@ func (p *Proxy) Check(clientAddr string) error {
 		return fmt.Errorf("%w: the host of a proxy must be a host name or address of at most %d bytes", ErrInvalid, forwarded.MaxHostBytes)
 	}
 	return nil
+}
+
+// notFieldNameChar reports a character that a lower-case field name never
+// holds: anything but a token character of RFC 9110 without capitals, as the
+// schema checks it.
+func notFieldNameChar(r rune) bool {
+	switch {
+	case 'a' <= r && r <= 'z', '0' <= r && r <= '9':
+		return false
+	}
+	return !strings.ContainsRune("!#$%&'*+-.^_`|~", r)
 }
 
 // notHostChar reports a character that a host of a proxy report never

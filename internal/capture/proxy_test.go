@@ -6,10 +6,12 @@ package capture_test
 import (
 	"net/http"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/Koebes26/skopos/internal/capture"
 	"github.com/Koebes26/skopos/internal/forwarded"
+	"github.com/Koebes26/skopos/internal/rawhttp"
 	"github.com/Koebes26/skopos/internal/store"
 )
 
@@ -74,6 +76,32 @@ func TestProxyReportDecidesNothing(t *testing.T) {
 	checkNotFound(t, e, forwardedHead)
 	if n := len(e.requests()); n != 0 {
 		t.Errorf("%d recorded by the host the proxy reported", n)
+	}
+}
+
+// A proxy that adds its field on a line of its own adds it last. When the
+// head has more fields than the parser keeps, or was cut off by the limit,
+// that line can be lost while the client's own stays: nothing is believed.
+func TestIncompleteHeadFromTrustedProxyIsNotBelieved(t *testing.T) {
+	spoof := "GET /hook HTTP/1.1\r\nHost: a\r\nX-Forwarded-For: 6.6.6.6\r\n"
+	for _, tt := range []struct {
+		name, raw string
+	}{
+		{"fields left out", spoof + strings.Repeat("a:\r\n", rawhttp.MaxFields) + "X-Forwarded-For: 203.0.113.9\r\n\r\n"},
+		{"head cut off", spoof + "X: " + strings.Repeat("a", 64<<10) + "\r\nX-Forwarded-For: 203.0.113.9\r\n\r\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newEnv(t, withOptions(func(o *capture.Options) {
+				trustLoopback(forwarded.XForwardedFor)(o)
+				o.MaxHeaderBytes = 32 << 10
+			}))
+			e.group("/hook", 25, 200, "")
+			e.send(tt.raw)
+			r := e.requests()[0]
+			if r.ClientAddr != "" || r.Proxy == nil || r.Proxy.Problem != forwarded.ProblemIncomplete {
+				t.Errorf("client %q, proxy %+v", r.ClientAddr, r.Proxy)
+			}
+		})
 	}
 }
 
