@@ -60,6 +60,7 @@ const (
 	EnvCaptureProxyHeader       = "SKOPOS_CAPTURE_PROXY_HEADER"
 	EnvUITrustedProxies         = "SKOPOS_UI_TRUSTED_PROXIES"
 	EnvUIProxyHeader            = "SKOPOS_UI_PROXY_HEADER"
+	EnvCaptureProxyFields       = "SKOPOS_CAPTURE_PROXY_FIELDS"
 )
 
 // HeaderSlack is what net/http reads beyond MaxHeaderBytes before it gives
@@ -227,7 +228,7 @@ func Load(environ []string, open func(string) (*os.File, error)) (*Config, error
 			WriteTimeout:      p.duration(EnvCaptureWriteTimeout, 30*time.Second),
 		},
 		Proxies: Proxies{
-			Capture: p.proxies(EnvCaptureTrustedProxies, EnvCaptureProxyHeader),
+			Capture: p.proxyFields(p.proxies(EnvCaptureTrustedProxies, EnvCaptureProxyHeader), EnvCaptureTrustedProxies, EnvCaptureProxyFields),
 			UI:      p.proxies(EnvUITrustedProxies, EnvUIProxyHeader),
 		},
 		Queue: Queue{
@@ -293,7 +294,7 @@ var known = []string{
 	EnvCaptureMaxBodyBytes, EnvCaptureReadHeaderTimeout, EnvCaptureReadTimeout,
 	EnvCaptureWriteTimeout, EnvCaptureMaxReadBytes, EnvCaptureMaxConnections,
 	EnvQueueSize, EnvQueueMaxBytes, EnvMaxStorageBytes, EnvCaptureTrustedProxies, EnvCaptureProxyHeader,
-	EnvUITrustedProxies, EnvUIProxyHeader,
+	EnvUITrustedProxies, EnvUIProxyHeader, EnvCaptureProxyFields,
 }
 
 // Names returns the names of all environment variables that Load reads.
@@ -490,6 +491,37 @@ func (p *parser) proxies(rangesKey, headerKey string) forwarded.Trust {
 	}
 	if len(t.Ranges) > forwarded.MaxRanges {
 		p.errorf("%s: at most %d ranges", rangesKey, forwarded.MaxRanges)
+	}
+	return t
+}
+
+// proxyFields reads which fields besides the client a trusted proxy of the
+// capture role is believed for: X-Forwarded-Proto and X-Forwarded-Host,
+// separated by commas. None by default, because a proxy that does not set
+// them passes on what the client sent. With Forwarded, scheme and host come
+// from its own element, so the setting would mean nothing there.
+func (p *parser) proxyFields(t forwarded.Trust, rangesKey, key string) forwarded.Trust {
+	v, ok := p.lookup(key)
+	if !ok {
+		return t
+	}
+	switch {
+	case !t.Enabled():
+		p.errorf("%s has no effect without %s", key, rangesKey)
+		return t
+	case t.Header == forwarded.Forwarded:
+		p.errorf("%s has no effect with Forwarded, which reports scheme and host in its own element", key)
+		return t
+	}
+	for part := range strings.SplitSeq(v, ",") {
+		switch f := strings.ToLower(strings.TrimSpace(part)); f {
+		case forwarded.XForwardedProto:
+			t.Proto = true
+		case forwarded.XForwardedHost:
+			t.Host = true
+		default:
+			p.errorf("%s: %s is not one of X-Forwarded-Proto, X-Forwarded-Host", key, strconv.Quote(f))
+		}
 	}
 	return t
 }

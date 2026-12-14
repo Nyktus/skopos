@@ -40,15 +40,25 @@ func TestForwardingHeadersOfAnUntrustedPeerAreData(t *testing.T) {
 
 func TestClientFromTrustedProxy(t *testing.T) {
 	for _, tt := range []struct {
-		header, client string
-		proxy          store.Proxy
+		name, header string
+		fields       bool
+		client       string
+		proxy        store.Proxy
 	}{
-		{forwarded.XForwardedFor, "203.0.113.9", store.Proxy{Header: forwarded.XForwardedFor, Proto: "https", Host: "shop.example"}},
-		{forwarded.Forwarded, "198.51.100.1", store.Proxy{Header: forwarded.Forwarded}},
-		{"x-real-ip", "", store.Proxy{Header: "x-real-ip", Problem: forwarded.ProblemMissing, Proto: "https", Host: "shop.example"}},
+		// X-Forwarded-Proto and -Host are data unless configured.
+		{"x-forwarded-for", forwarded.XForwardedFor, false, "203.0.113.9", store.Proxy{Header: forwarded.XForwardedFor}},
+		{
+			"x-forwarded-for with fields", forwarded.XForwardedFor, true, "203.0.113.9",
+			store.Proxy{Header: forwarded.XForwardedFor, Proto: "https", Host: "shop.example"},
+		},
+		{"forwarded", forwarded.Forwarded, false, "198.51.100.1", store.Proxy{Header: forwarded.Forwarded}},
+		{"x-real-ip", "x-real-ip", true, "", store.Proxy{Header: "x-real-ip", Problem: forwarded.ProblemMissing, Proto: "https", Host: "shop.example"}},
 	} {
-		t.Run(tt.header, func(t *testing.T) {
-			e := newEnv(t, withOptions(trustLoopback(tt.header)))
+		t.Run(tt.name, func(t *testing.T) {
+			e := newEnv(t, withOptions(func(o *capture.Options) {
+				trustLoopback(tt.header)(o)
+				o.Proxies.Proto, o.Proxies.Host = tt.fields, tt.fields
+			}))
 			e.group("/hook", 25, 200, "")
 			e.send(forwardedHead)
 			r := e.requests()[0]

@@ -15,7 +15,7 @@ Skopos exists to receive hostile input and show it to people. Every byte of a ca
 ## Trust in forwarding headers
 
 - `X-Forwarded-For`, `Forwarded`, `X-Forwarded-Proto` and any configured TLS header are believed only when the direct peer is in a trusted proxy range. Otherwise they are captured data like any other header.
-- Believe only the one field configured, and read a list from the right: the first entry that is not a trusted proxy is the client, and nothing left of it is read, because the client wrote it. Never trust a range that covers every address.
+- Believe only the fields configured, and read a list from the right: the first entry that is not a trusted proxy is the client, and nothing left of it is read, because the client wrote it. Never trust a range that covers every address.
 - Show both views: the connection as Skopos saw it, and what a trusted proxy reported. Never merge them silently.
 - What a proxy reported is recorded and shown; it never decides which group takes a request or how it is answered.
 

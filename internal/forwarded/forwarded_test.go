@@ -57,6 +57,7 @@ func TestUntrustedPeerIsNotBelieved(t *testing.T) {
 
 func TestXForwardedFor(t *testing.T) {
 	tr := trust(XForwardedFor, "10.0.0.0/8", "2001:db8:ffff::/48")
+	tr.Proto, tr.Host = true, true
 	tests := []struct {
 		name    string
 		lines   []string
@@ -281,8 +282,34 @@ func TestForwardedRecoveryIsBounded(t *testing.T) {
 	}
 }
 
+// Scheme and host from X-Forwarded-Proto and X-Forwarded-Host are read
+// only where configured: a proxy that does not set them passes on what the
+// client sent. Forwarded reads them from its own element regardless.
+func TestSchemeAndHostOnlyWhereConfigured(t *testing.T) {
+	v := fields("X-Forwarded-For: 203.0.113.9", "X-Real-IP: 203.0.113.9", "X-Forwarded-Proto: https", "X-Forwarded-Host: bank.example",
+		`Forwarded: for=203.0.113.9;proto=http;host=shop.example`)
+	for _, tt := range []struct {
+		header      string
+		proto, host bool
+		wantProto   string
+		wantHost    string
+	}{
+		{header: XForwardedFor},
+		{header: "x-real-ip"},
+		{header: XForwardedFor, proto: true, wantProto: "https"},
+		{header: "x-real-ip", host: true, wantHost: "bank.example"},
+		{header: XForwardedFor, proto: true, host: true, wantProto: "https", wantHost: "bank.example"},
+		{header: Forwarded, wantProto: "http", wantHost: "shop.example"},
+	} {
+		tr := trust(tt.header, "10.0.0.0/8")
+		tr.Proto, tr.Host = tt.proto, tt.host
+		check(t, tr.Resolve(proxy, v), tt.header, "203.0.113.9", "", tt.wantProto, tt.wantHost)
+	}
+}
+
 func TestSingleAddressHeader(t *testing.T) {
 	tr := trust("x-real-ip", "10.0.0.0/8")
+	tr.Proto = true
 	check(t, tr.Resolve(proxy, fields("X-Real-IP: 203.0.113.9", "X-Forwarded-Proto: https")), "x-real-ip", "203.0.113.9", "", "https", "")
 	check(t, tr.Resolve(proxy, fields("X-Real-IP: 10.1.1.1")), "x-real-ip", "10.1.1.1", "", "", "")
 	check(t, tr.Resolve(proxy, fields("X-Forwarded-For: 203.0.113.9")), "x-real-ip", "", ProblemMissing, "", "")
@@ -363,6 +390,7 @@ func FuzzResolve(f *testing.F) {
 		values := fields("X-Forwarded-For:"+xff, "Forwarded:"+fwd, "X-Forwarded-Proto:"+proto, "X-Forwarded-Host:"+host, "X-Real-IP:"+xff)
 		for _, h := range []string{XForwardedFor, Forwarded, "x-real-ip"} {
 			tr := trust(h, "10.0.0.0/8", "2001:db8::/32")
+			tr.Proto, tr.Host = true, true
 			r := tr.Resolve(proxy, values)
 			if r == nil {
 				t.Fatal("trusted peer not believed")

@@ -149,9 +149,10 @@ function onJA4(event: Event) {
         <p class="settings__note">
           Forwarding headers are believed only from these address ranges, and only the field named here. Every other
           forwarding header is shown as data. They are set in the environment of the server and change with a restart.
-          With any field but <span class="mono">Forwarded</span>, the scheme and host come from
-          <span class="mono">X-Forwarded-Proto</span> and <span class="mono">X-Forwarded-Host</span>: a proxy must set or
-          remove both, or they hold what the client sent.
+          With <span class="mono">Forwarded</span>, the scheme and host come from the element of the client; with any other
+          field, from <span class="mono">X-Forwarded-Proto</span> and <span class="mono">X-Forwarded-Host</span> only where
+          <span class="mono">SKOPOS_CAPTURE_PROXY_FIELDS</span> names them, because a proxy that does not set them passes on
+          what the client sent.
         </p>
         <template
           v-for="role in roles"
@@ -170,7 +171,10 @@ function onJA4(event: Event) {
               class="settings__value"
             >
               <span class="mono">{{ settings.trustedProxies[role.key]?.ranges.join(', ') }}</span>
-              <span class="settings__hint-inline">client from <span class="mono">{{ settings.trustedProxies[role.key]?.header }}</span></span>
+              <span class="settings__hint-inline">client from <span class="mono">{{ settings.trustedProxies[role.key]?.header }}</span><template
+                v-for="f in settings.trustedProxies[role.key]?.fields ?? []"
+                :key="f"
+              > · {{ f === 'x-forwarded-proto' ? 'scheme' : 'host' }} from <span class="mono">{{ f }}</span></template></span>
             </dd>
             <dd
               v-else

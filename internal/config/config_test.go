@@ -112,9 +112,10 @@ func TestEveryKnownVariableIsAccepted(t *testing.T) {
 		EnvQueueMaxBytes + "=2097152",
 		EnvMaxStorageBytes + "=3145728",
 		EnvCaptureTrustedProxies + "=10.0.0.0/8",
-		EnvCaptureProxyHeader + "=Forwarded",
+		EnvCaptureProxyHeader + "=CF-Connecting-IP",
 		EnvUITrustedProxies + "=192.0.2.1",
 		EnvUIProxyHeader + "=X-Real-IP",
+		EnvCaptureProxyFields + "=X-Forwarded-Proto",
 	}
 	// The password file is the one known variable not set here; it is
 	// mutually exclusive with the password and has its own tests.
@@ -128,7 +129,8 @@ func TestEveryKnownVariableIsAccepted(t *testing.T) {
 		c.Capture.MaxReadBytes != 4096 || c.Capture.MaxConnections != 7 || c.Queue.Size != 9 ||
 		c.Queue.MaxBytes != 2<<20 || c.MaxStorageBytes != 3<<20 || c.Capture.HTTPAddr != ":8081" ||
 		c.Capture.HTTPSAddr != ":8444" || c.Capture.TLSMinVersion != tls.VersionTLS10 ||
-		c.Proxies.Capture.Header != forwarded.Forwarded || c.Proxies.UI.Header != "x-real-ip" ||
+		c.Proxies.Capture.Header != "cf-connecting-ip" || !c.Proxies.Capture.Proto || c.Proxies.Capture.Host ||
+		c.Proxies.UI.Header != "x-real-ip" ||
 		!slices.Equal(c.Proxies.UI.Ranges, []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32")}) {
 		t.Errorf("unexpected config %+v", c)
 	}
@@ -159,6 +161,18 @@ func TestTrustedProxies(t *testing.T) {
 		mustFail(t, tt.want, EnvUITrustedProxies+"="+tt.value)
 	}
 	mustFail(t, "has no effect without "+EnvCaptureTrustedProxies, EnvCaptureProxyHeader+"=Forwarded")
+	if c := mustLoad(t, EnvCaptureTrustedProxies+"=10.0.0.0/8"); c.Proxies.Capture.Proto || c.Proxies.Capture.Host {
+		t.Errorf("scheme and host believed by default: %+v", c.Proxies.Capture)
+	}
+	c = mustLoad(t, EnvCaptureTrustedProxies+"=10.0.0.0/8", EnvCaptureProxyFields+"= x-forwarded-host ,X-Forwarded-Proto")
+	if !c.Proxies.Capture.Proto || !c.Proxies.Capture.Host || c.Proxies.UI.Proto || c.Proxies.UI.Host {
+		t.Errorf("fields %+v, UI %+v", c.Proxies.Capture, c.Proxies.UI)
+	}
+	mustFail(t, "has no effect without "+EnvCaptureTrustedProxies, EnvCaptureProxyFields+"=X-Forwarded-Proto")
+	mustFail(t, "has no effect with Forwarded", EnvCaptureTrustedProxies+"=10.0.0.0/8", EnvCaptureProxyHeader+"=Forwarded",
+		EnvCaptureProxyFields+"=X-Forwarded-Proto")
+	mustFail(t, "is not one of X-Forwarded-Proto, X-Forwarded-Host", EnvCaptureTrustedProxies+"=10.0.0.0/8",
+		EnvCaptureProxyFields+"=X-Forwarded-Port")
 	mustFail(t, "is not a header field name", EnvCaptureTrustedProxies+"=10.0.0.0/8", EnvCaptureProxyHeader+"=X Real")
 	many := make([]string, forwarded.MaxRanges+1)
 	for i := range many {

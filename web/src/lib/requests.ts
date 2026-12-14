@@ -393,10 +393,13 @@ export function galleyLines(head: Uint8Array, end: number, anomalies: Anomaly[])
 // address for the client.
 const forwardingFields = ['forwarded', 'x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host', 'x-real-ip', 'x-client-ip', 'true-client-ip', 'cf-connecting-ip'];
 
-// The fields Skopos believes from a trusted proxy: the one configured, and
-// with any but Forwarded the scheme and host of X-Forwarded-*.
-function believedFields(header: string): string[] {
-  return header === 'forwarded' ? ['forwarded'] : [header, 'x-forwarded-proto', 'x-forwarded-host'];
+// The fields Skopos believed from a trusted proxy: the one configured and,
+// with any but Forwarded, X-Forwarded-Proto and X-Forwarded-Host where the
+// report holds what they said, which it does only where they were
+// configured to be believed.
+function believedFields(p: ProxyReport): string[] {
+  if (p.header === 'forwarded') return ['forwarded'];
+  return [p.header, ...(p.proto ? ['x-forwarded-proto'] : []), ...(p.host ? ['x-forwarded-host'] : [])];
 }
 
 const ascii = new TextDecoder('latin1');
@@ -404,7 +407,7 @@ const ascii = new TextDecoder('latin1');
 // markForwarding notes every forwarding field that was not believed: all of
 // them when the peer was no trusted proxy, the others when it was.
 function markForwarding(lines: GalleyLine[], head: Uint8Array, fields: Field[], proxy: ProxyReport | null) {
-  const believed = proxy ? believedFields(proxy.header) : [];
+  const believed = proxy ? believedFields(proxy) : [];
   const watched = proxy ? [...forwardingFields, proxy.header] : forwardingFields;
   for (const f of fields) {
     if (f.noColon) continue;

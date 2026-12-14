@@ -17,8 +17,8 @@ async function view() {
 }
 
 const proxies = {
-  capture: { ranges: ['10.0.0.0/8', '2001:db8::/32'], header: 'x-forwarded-for' },
-  ui: { ranges: [], header: 'x-forwarded-for' },
+  capture: { ranges: ['10.0.0.0/8', '2001:db8::/32'], header: 'x-forwarded-for', fields: ['x-forwarded-proto'] },
+  ui: { ranges: [], header: 'x-forwarded-for', fields: [] },
 };
 
 // A server that keeps the settings; put answers a change differently.
@@ -81,7 +81,8 @@ describe('SettingsView', () => {
     const w = await view();
     const capture = w.find('[aria-label="Trusted proxies of Capture"]');
     expect(capture.text()).toContain('10.0.0.0/8, 2001:db8::/32');
-    expect(capture.text()).toContain('client from x-forwarded-for');
+    expect(capture.text()).toContain('client from x-forwarded-for · scheme from x-forwarded-proto');
+    expect(capture.text()).not.toContain('host from');
     const ui = w.find('[aria-label="Trusted proxies of Web UI"]');
     expect(ui.text()).toContain('None: every forwarding header is data.');
     expect(ui.text()).toContain('SKOPOS_UI_TRUSTED_PROXIES');

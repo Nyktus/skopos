@@ -22,15 +22,16 @@ import (
 // Header names that select how a proxy reports the client. Any other field
 // name holds the address of the client alone, such as X-Real-IP.
 const (
-	// XForwardedFor reads the client from X-Forwarded-For, the scheme from
-	// X-Forwarded-Proto and the host from X-Forwarded-Host.
+	// XForwardedFor reads the client from X-Forwarded-For.
 	XForwardedFor = "x-forwarded-for"
-	// Forwarded reads all three from the Forwarded field of RFC 7239,
-	// from the element that names the client.
+	// Forwarded reads the client, the scheme and the host from the
+	// Forwarded field of RFC 7239, from the element that names the client.
 	Forwarded = "forwarded"
 
-	xForwardedProto = "x-forwarded-proto"
-	xForwardedHost  = "x-forwarded-host"
+	// XForwardedProto and XForwardedHost hold the scheme and the host with
+	// any header but Forwarded, read only where Trust says so.
+	XForwardedProto = "x-forwarded-proto"
+	XForwardedHost  = "x-forwarded-host"
 )
 
 // Problems: why a trusted proxy's report gave no client address. They never
@@ -79,6 +80,11 @@ type Trust struct {
 	// Header is the lower-case name of the field that reports the client:
 	// XForwardedFor, Forwarded or a field with one address.
 	Header string
+	// Proto and Host read X-Forwarded-Proto and X-Forwarded-Host with any
+	// Header but Forwarded. They are off unless configured: Skopos cannot
+	// tell whether a proxy set them or passed on what the client sent, and
+	// many proxies set the field of the client but not these.
+	Proto, Host bool
 }
 
 // Enabled reports whether any peer is trusted.
@@ -138,8 +144,7 @@ func (t *Trust) Resolve(peer netip.Addr, values Values) *Report {
 			})
 		}
 		t.client(&w, r)
-		r.Proto = proto(last(values(xForwardedProto)))
-		r.Host = host(last(values(xForwardedHost)))
+		t.schemeAndHost(r, values)
 	case Forwarded:
 		w := walk{}
 		for _, v := range values(Forwarded) {
@@ -167,10 +172,20 @@ func (t *Trust) Resolve(peer netip.Addr, values Values) *Report {
 				r.Problem = ProblemInvalid
 			}
 		}
-		r.Proto = proto(last(values(xForwardedProto)))
-		r.Host = host(last(values(xForwardedHost)))
+		t.schemeAndHost(r, values)
 	}
 	return r
+}
+
+// schemeAndHost reads X-Forwarded-Proto and X-Forwarded-Host where t says
+// so, each from its rightmost entry, which the nearest proxy wrote.
+func (t *Trust) schemeAndHost(r *Report, values Values) {
+	if t.Proto {
+		r.Proto = proto(last(values(XForwardedProto)))
+	}
+	if t.Host {
+		r.Host = host(last(values(XForwardedHost)))
+	}
 }
 
 // client walks w from the right and sets the client or the problem of r.

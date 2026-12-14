@@ -27,17 +27,26 @@ type proxiesJSON struct {
 }
 
 // trustJSON is the configuration of one role: no ranges means that no
-// forwarding header is believed.
+// forwarding header is believed. Fields are the fields besides the header
+// that are believed for scheme and host: x-forwarded-proto and
+// x-forwarded-host, where configured.
 type trustJSON struct {
 	Ranges []string `json:"ranges"`
 	Header string   `json:"header"`
+	Fields []string `json:"fields"`
 }
 
 func trustOf(t *forwarded.Trust) *trustJSON {
 	if t == nil {
 		return nil
 	}
-	out := &trustJSON{Ranges: make([]string, 0, len(t.Ranges)), Header: t.Header}
+	out := &trustJSON{Ranges: make([]string, 0, len(t.Ranges)), Header: t.Header, Fields: []string{}}
+	if t.Proto {
+		out.Fields = append(out.Fields, forwarded.XForwardedProto)
+	}
+	if t.Host {
+		out.Fields = append(out.Fields, forwarded.XForwardedHost)
+	}
 	for _, r := range t.Ranges {
 		out.Ranges = append(out.Ranges, r.String())
 	}

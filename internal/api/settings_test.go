@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Koebes26/skopos/internal/forwarded"
 )
 
 func TestSettings(t *testing.T) {
@@ -20,8 +22,12 @@ func TestSettings(t *testing.T) {
 	}
 	if c, u := got.TrustedProxies.Capture, got.TrustedProxies.UI; c == nil || u == nil ||
 		!slices.Equal(c.Ranges, []string{"10.0.0.0/8", "2001:db8::/32"}) || c.Header != "forwarded" ||
-		u.Ranges == nil || len(u.Ranges) != 0 || u.Header != "x-forwarded-for" {
+		u.Ranges == nil || len(u.Ranges) != 0 || u.Header != "x-forwarded-for" || c.Fields == nil || len(c.Fields) != 0 {
 		t.Errorf("trusted proxies = %+v", got.TrustedProxies)
+	}
+	both := trustOf(&forwarded.Trust{Header: forwarded.XForwardedFor, Proto: true, Host: true})
+	if !slices.Equal(both.Fields, []string{"x-forwarded-proto", "x-forwarded-host"}) {
+		t.Errorf("fields = %q", both.Fields)
 	}
 
 	var ch changedSettings

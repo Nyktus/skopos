@@ -296,8 +296,8 @@ describe('Base64', () => {
 
   it('filters the list by a fingerprint and reads and saves the settings', async () => {
     const fp = 't13d1516h2_8daaf6152771_e5627efa2ab1';
-    const proxies = { capture: { ranges: ['10.0.0.0/8'], header: 'forwarded' }, ui: null };
-    const trustedProxies = { capture: { ranges: ['10.0.0.0/8'], header: 'forwarded' }, ui: null };
+    const proxies = { capture: { ranges: ['10.0.0.0/8'], header: 'x-forwarded-for', fields: ['x-forwarded-host'] }, ui: null };
+    const trustedProxies = { capture: { ranges: ['10.0.0.0/8'], header: 'x-forwarded-for', fields: ['x-forwarded-host'] }, ui: null };
     const { calls } = fakeApi((c) => {
       if (c.url.startsWith('/api/requests')) return json(200, { requests: [], next_before: null });
       if (c.method === 'PUT') return json(200, { settings: { ja4: false, trusted_proxies: proxies }, capture_updated: false });
@@ -308,6 +308,11 @@ describe('Base64', () => {
     expect(await getSettings()).toEqual({ ja4: true, trustedProxies });
     expect(await updateSettings({ ja4: false, trustedProxies })).toEqual({ value: { ja4: false, trustedProxies }, captureUpdated: false });
     expect(calls[2]).toMatchObject({ method: 'PUT', url: '/api/settings', body: '{"ja4":false}' });
+    // Only the fields the server can believe for scheme and host.
+    for (const fields of [['x-forwarded-port'], ['<b>'], 'x-forwarded-proto']) {
+      fakeApi(() => json(200, { ja4: true, trusted_proxies: { capture: { ranges: [], header: 'x-forwarded-for', fields }, ui: null } }));
+      expect((await failure(getSettings())).kind).toBe('invalid');
+    }
   });
 
   it('reads the client and the report of a proxy, and refuses values of another form', async () => {

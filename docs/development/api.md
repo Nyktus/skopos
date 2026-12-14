@@ -72,7 +72,7 @@ Package `internal/api` serves the JSON API under `/api/` on the UI listener. The
 | GET | `/api/requests/{id}/raw` | Every byte Skopos kept of the request, as it arrived |
 | GET | `/api/requests/{id}/har` | The request as a HAR 1.2 file |
 | GET | `/api/status` | Stored bytes, bytes on their way to the store, the limit, the counts of requests that were not recorded, and the requests that wait for the analysis after writing (`index`, `null` without it in the process) |
-| GET, PUT | `/api/settings` | The settings of the instance: `{"ja4": true, "trusted_proxies": {…}}`. `trusted_proxies` shows the trusted proxies of the `capture` and `ui` roles of this process (`ranges` and `header`; `capture` is `null` without the role); they come from the environment, and a PUT that sends them is refused as malformed. PUT requires every setting, so that a client that does not know a newer one cannot turn it off by leaving it out, and answers with `settings` and `capture_updated` |
+| GET, PUT | `/api/settings` | The settings of the instance: `{"ja4": true, "trusted_proxies": {…}}`. `trusted_proxies` shows the trusted proxies of the `capture` and `ui` roles of this process (`ranges`, `header` and `fields`, the fields believed for scheme and host; `capture` is `null` without the role); they come from the environment, and a PUT that sends them is refused as malformed. PUT requires every setting, so that a client that does not know a newer one cannot turn it off by leaving it out, and answers with `settings` and `capture_updated` |
 | GET | `/api/events` | A stream of Server-Sent Events that says which kinds of data changed |
 
 ## Live updates

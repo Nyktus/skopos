@@ -971,7 +971,11 @@ export interface Settings {
 export interface ProxyTrust {
   ranges: string[];
   header: string;
+  // The fields besides the header believed for scheme and host.
+  fields: string[];
 }
+
+const schemeHostFields = ['x-forwarded-proto', 'x-forwarded-host'];
 
 const rangeForm = /^[0-9a-f.:]{2,39}\/\d{1,3}$/;
 
@@ -979,8 +983,9 @@ function readTrust(v: unknown): ProxyTrust {
   const o = obj(v);
   const ranges = list(o.ranges, str);
   const header = str(o.header);
-  if (!ranges.every((r) => rangeForm.test(r)) || !fieldNameForm.test(header)) shape();
-  return { ranges, header };
+  const fields = list(o.fields, str);
+  if (!ranges.every((r) => rangeForm.test(r)) || !fieldNameForm.test(header) || !fields.every((f) => schemeHostFields.includes(f))) shape();
+  return { ranges, header, fields };
 }
 
 function readSettings(v: unknown): Settings {

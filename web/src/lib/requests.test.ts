@@ -425,8 +425,12 @@ describe('forwarding fields', () => {
     const xff = notesOf({ header: 'x-forwarded-for', problem: null, proto: 'https', host: null });
     expect(xff[0]).toEqual([]);
     expect(xff[2]).toEqual([]);
-    expect(xff[1]?.[0]).toContain('Skopos believes only x-forwarded-for, x-forwarded-proto, x-forwarded-host');
+    expect(xff[1]?.[0]).toContain('Skopos believes only x-forwarded-for, x-forwarded-proto from a trusted proxy');
     expect(xff[3]?.length).toBe(1);
+    // Without a scheme in the report, X-Forwarded-Proto was not believed.
+    const bare = notesOf({ header: 'x-forwarded-for', problem: null, proto: null, host: null });
+    expect(bare[0]).toEqual([]);
+    expect(bare[2]?.[0]).toContain('Skopos believes only x-forwarded-for from a trusted proxy');
     const fwd = notesOf({ header: 'forwarded', problem: null, proto: null, host: null });
     expect(fwd[1]).toEqual([]);
     expect([fwd[0], fwd[2], fwd[3]].every((n) => n?.length === 1)).toBe(true);
