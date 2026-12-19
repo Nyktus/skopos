@@ -4,7 +4,7 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryHistory } from 'vue-router';
-import { captureStaleNote } from '../api/client';
+import { captureStaleDeleteNote, captureStaleNote } from '../api/client';
 import { createAppRouter } from '../router';
 import { status } from '../stores/status';
 import { apiGroup, apiStatus, fakeApi, json, text, type Answer, type Call } from '../testing/api';
@@ -214,6 +214,17 @@ describe('GroupsView', () => {
     expect(w.find('.notice--done').text()).toContain('Every group was started.');
   });
 
+  it('names every question by its own title', async () => {
+    server([apiGroup()]);
+    const w = await view();
+    const named = w.findAll('dialog').map((d) => {
+      const id = d.attributes('aria-labelledby') ?? '';
+      const titles = w.findAll('h2').filter((h) => h.attributes('id') === id);
+      return titles.length === 1 && d.element.contains(titles[0]?.element ?? null);
+    });
+    expect(named).toEqual([true, true]);
+  });
+
   it('asks before deleting, with the number of requests, and says how many were deleted', async () => {
     const groups = [apiGroup({ id: 4, path_prefix: '/a', requests: 25 })];
     const { calls } = server(groups, [], (c) => {
@@ -234,6 +245,57 @@ describe('GroupsView', () => {
     expect(calls.find((c) => c.method === 'DELETE')?.url).toBe('/api/groups/4');
     expect(w.find('.notice--done').text()).toContain('Deleted /a with 26 captured requests.');
     expect(document.activeElement).toBe(w.find('#groups-title').element);
+  });
+
+  it('asks before emptying a group, deletes without a signal, keeps the group and says how many went', async () => {
+    const groups = [apiGroup({ id: 4, path_prefix: '/a', requests: 25 })];
+    const { calls, fetch } = server(groups, [], (c) => {
+      if (c.method === 'DELETE') {
+        groups[0] = apiGroup({ id: 4, path_prefix: '/a', requests: 0 });
+        return json(200, { deleted_requests: 25, capture_updated: false });
+      }
+      return undefined;
+    });
+    const w = await view();
+    await w.find('button[aria-label="Empty /a"]').trigger('click');
+    const dialog = w.findAll('dialog')[1];
+    expect(dialog?.attributes('open')).toBeDefined();
+    const text = dialog?.text() ?? '';
+    expect(text).toContain('25 captured requests');
+    expect(text).toContain('cannot be undone');
+    expect(text).toContain('settings and its place');
+    expect(text).toContain('counts towards the limit');
+    expect(text).toContain('requests that are on their way can still appear');
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
+    await dialog?.find('[data-answer="yes"]').trigger('click');
+    await flushPromises();
+    expect(calls.find((c) => c.method === 'DELETE')?.url).toBe('/api/groups/4/requests');
+    const sent = fetch.mock.calls.find((c) => c[1]?.method === 'DELETE')?.[1] as RequestInit;
+    expect(sent.signal).toBeUndefined();
+    expect(w.find('.notice--done').text()).toContain('Deleted 25 captured requests from /a.');
+    expect(w.text()).toContain(captureStaleDeleteNote);
+    const button = w.find('button[aria-label="Empty /a"]');
+    expect(button.attributes('aria-disabled')).toBe('true');
+    expect(w.find('button[aria-label="Delete /a"]').exists()).toBe(true);
+    expect(document.activeElement).toBe(button.element);
+  });
+
+  it('does not send a second deletion on a double click, and says when the group is gone', async () => {
+    let release: (() => void) | undefined;
+    const groups = [apiGroup({ id: 4, path_prefix: '/a', requests: 2 })];
+    const { calls } = server(groups, [], (c) =>
+      c.method === 'DELETE' ? new Promise((resolve) => (release = () => resolve(json(404, { error: { code: 'not_found', message: 'not found' } })))) : undefined,
+    );
+    const w = await view();
+    const empty = w.find('button[aria-label="Empty /a"]');
+    await empty.trigger('click');
+    await empty.trigger('click');
+    await w.findAll('dialog')[1]?.find('[data-answer="yes"]').trigger('click');
+    await empty.trigger('click');
+    expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1);
+    release?.();
+    await flushPromises();
+    expect(w.find('.notice--note').text()).toContain('The group no longer exists.');
   });
 
   it('keeps the group when the question is answered no, and gives the focus back', async () => {

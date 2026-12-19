@@ -3,12 +3,14 @@ SPDX-FileCopyrightText: The Skopos Authors
 SPDX-License-Identifier: Apache-2.0
 -->
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { RouterLink } from 'vue-router';
 import {
   ApiError,
+  captureStaleDeleteNote,
   captureStaleNote,
   deleteGroup,
+  emptyGroup,
   getStatus,
   isAborted,
   listGroups,
@@ -42,6 +44,17 @@ const asking = ref(false);
 const announcement = ref('');
 const deleting = ref<Group | null>(null);
 const confirm = ref<InstanceType<typeof ConfirmDialog> | null>(null);
+// The group being emptied, as it was when the question was asked: the count
+// in the question is the count of what the answer deletes.
+const emptying = ref<{ group: Group; stored: number } | null>(null);
+const confirmEmpty = ref<InstanceType<typeof ConfirmDialog> | null>(null);
+const board = ref<InstanceType<typeof GroupBoard> | null>(null);
+// Emptying must outlive a cancelled view, so its call carries no signal; a
+// late answer finds the view gone and touches nothing.
+let unmounted = false;
+onBeforeUnmount(() => {
+  unmounted = true;
+});
 const title = ref<HTMLElement | null>(null);
 const { notices, done, note, error, dismiss, clear } = useNotices();
 const signal = useAborts();
@@ -92,18 +105,19 @@ const anyStopped = computed(() => groups.value.some((g) => !g.running));
 
 // act runs one change at a time. A change the capture role did not take
 // over is a success with a note, not a failure.
-async function act<T>(run: () => Promise<Changed<T>>, after?: (r: Changed<T>) => void): Promise<boolean> {
+async function act<T>(run: () => Promise<Changed<T>>, after?: (r: Changed<T>) => void, stale = captureStaleNote): Promise<boolean> {
   if (busy.value) return false;
   busy.value = true;
   clear();
   let ok = false;
   try {
     const r = await run();
+    if (unmounted) return false;
     ok = true;
     after?.(r);
-    if (!r.captureUpdated) note(captureStaleNote);
+    if (!r.captureUpdated) note(stale);
   } catch (err) {
-    if (isAborted(err)) return false;
+    if (isAborted(err) || unmounted) return false;
     if (err instanceof ApiError && err.status === 404) {
       note('The group no longer exists. The list is reloaded.');
     } else {
@@ -192,10 +206,34 @@ async function remove(id: number) {
       groups.value = groups.value.filter((x) => x.id !== id);
       done(`Deleted ${name} with ${r.value} captured ${r.value === 1 ? 'request' : 'requests'}.`);
     },
+    captureStaleDeleteNote,
   );
   // The tile and its buttons are gone, so the focus goes to the title of
   // the page, right above the notice that says what happened.
   title.value?.focus();
+}
+
+async function empty(id: number) {
+  const g = find(id);
+  if (!g || g.requests === 0 || busy.value || asking.value) return;
+  emptying.value = { group: g, stored: g.requests };
+  asking.value = true;
+  const yes = (await confirmEmpty.value?.ask()) ?? false;
+  asking.value = false;
+  if (!yes) return;
+  const name = groupName(g);
+  const ok = await act(
+    () => emptyGroup(id),
+    (r) => {
+      // The group stays with everything but its stored requests.
+      groups.value = groups.value.map((x) => (x.id === id ? { ...x, requests: 0 } : x));
+      done(`Deleted ${r.value} captured ${r.value === 1 ? 'request' : 'requests'} from ${name}.`);
+    },
+    captureStaleDeleteNote,
+  );
+  // The dialog that held the focus is gone; the button that asked, now
+  // marked as having nothing to do, takes it back.
+  if (ok && !unmounted) board.value?.focusEmpty(id);
 }
 </script>
 
@@ -289,11 +327,13 @@ async function remove(id: number) {
         {{ groups.length }} of {{ maxGroups }} groups{{ groups.length >= maxGroups ? ': delete one to create another.' : '' }}
       </p>
       <GroupBoard
+        ref="board"
         :groups="views"
         :busy="busy"
         @reorder="reorder"
         @start="start"
         @stop="stop"
+        @empty="empty"
         @remove="remove"
         @dragging="dragging = $event"
       />
@@ -335,6 +375,23 @@ async function remove(id: number) {
       <p v-if="deleting">
         The group and its <strong>{{ deleting.requests }} captured {{ deleting.requests === 1 ? 'request' : 'requests' }}</strong> are
         deleted, with its capture windows and counts. This cannot be undone.
+      </p>
+    </ConfirmDialog>
+
+    <ConfirmDialog
+      ref="confirmEmpty"
+      :title="emptying ? `Empty ${groupName(emptying.group)}?` : 'Empty the group?'"
+      confirm="Delete requests"
+      cancel="Keep them"
+      danger
+    >
+      <p v-if="emptying">
+        <strong>{{ emptying.stored }} captured {{ emptying.stored === 1 ? 'request' : 'requests' }}</strong> of
+        {{ groupName(emptying.group) }} are deleted. This cannot be undone.
+      </p>
+      <p v-if="emptying">
+        The group stays, with its settings and its place in the order. What it recorded still counts towards the limit of its
+        capture window. While the group runs, requests that are on their way can still appear.
       </p>
     </ConfirmDialog>
   </section>

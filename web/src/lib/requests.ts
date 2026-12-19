@@ -16,8 +16,8 @@ import { exportNotes, exportRefusal } from './export';
 export const pageSize = 100;
 
 // The most requests one list request asks for, the limit of the API; a
-// check of the requests the list holds covers at most this many.
-export const maxHeldCheck = 1000;
+// check of the requests the list holds reads them in pages of this size.
+export const heldCheckPage = 1000;
 
 // The preview of a body: no more is loaded for the detail of a request.
 export const previewBytes = 64 * 1024;

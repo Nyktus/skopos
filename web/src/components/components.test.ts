@@ -164,6 +164,27 @@ describe('GroupBoard', () => {
     expect(w.emitted('start')?.[0]).toEqual([1]);
   });
 
+  it('says how many were recorded in the window when more than are stored, and what the last window recorded for a stopped group', () => {
+    const w = mount(GroupBoard, { props: { groups: [{ ...group(1, '/a'), captured: 25, stored: 3 }, { ...group(2, '/b'), state: 'limit', captured: 25, stored: 3, windowStarted: null }, group(3, '/')] }, ...stubs });
+    expect(w.findAll('.board__facts span:first-child').map((f) => f.text())).toEqual([
+      '25 recorded in the window, 3 stored',
+      '25 recorded in the last window, 3 stored',
+      '1 stored',
+    ]);
+  });
+
+  it('asks to empty a group, and cannot when nothing is stored or a change is on its way', async () => {
+    const w = mount(GroupBoard, { props: { groups: [group(1, '/a'), { ...group(2, '/b'), stored: 0 }] }, ...stubs });
+    await w.find('button[aria-label="Empty /a"]').trigger('click');
+    expect(w.emitted('empty')).toEqual([[1]]);
+    const none = w.find('button[aria-label="Empty /b"]');
+    expect(none.attributes('aria-disabled')).toBe('true');
+    await none.trigger('click');
+    await w.setProps({ busy: true });
+    await w.find('button[aria-label="Empty /a"]').trigger('click');
+    expect(w.emitted('empty')).toHaveLength(1);
+  });
+
   it('shows since when the capture window runs, in UTC', () => {
     const w = mount(GroupBoard, { props: { groups }, ...stubs });
     expect(w.find('.board__since').text()).toBe('window since 2026-12-12 13:58 UTC');
@@ -212,6 +233,138 @@ describe('RequestSlips', () => {
     expect(button.text()).toBe('3 new requests');
     await button.trigger('click');
     expect(mounted.emitted('showWaiting')).toHaveLength(1);
+  });
+});
+
+describe('RequestSlips selection', () => {
+  const requests = [slip('4', utf8('/d')), slip('3', utf8('/c')), slip('2', utf8(markup)), slip('1', null)];
+  let mounted: ReturnType<typeof mount> | undefined;
+  afterEach(() => mounted?.unmount());
+  const plugins = () => [createAppRouter(createMemoryHistory())];
+
+  it('offers no boxes unless the list can be ticked', () => {
+    mounted = mount(RequestSlips, { props: { requests, selected: null, waiting: 0 }, global: { plugins: plugins() } });
+    expect(mounted.find('input').exists()).toBe(false);
+    expect(mounted.find('.slips__keys').text()).not.toContain('X');
+  });
+
+  it('puts a real checkbox beside each link, never inside it, labelled by ID and time and no captured byte', () => {
+    mounted = mount(RequestSlips, { props: { requests, selected: null, waiting: 0, checked: [] }, global: { plugins: plugins() } });
+    const boxes = mounted.findAll('input[type="checkbox"]');
+    expect(boxes).toHaveLength(4);
+    expect(mounted.find('a input').exists()).toBe(false);
+    expect(boxes[0]?.element.parentElement).toBe(mounted.findAll('a.slip')[0]?.element.parentElement);
+    const labels = boxes.map((b) => b.attributes('aria-label') ?? '');
+    expect(labels[0]).toMatch(/^Select request 4, \d\d:\d\d:\d\d\.\d{3} UTC$/);
+    expect(labels.join()).not.toContain('img');
+    expect(mounted.find('.slips__keys').text()).toContain('X select');
+  });
+
+  it('reports a click and a Shift click, and shows the state it is given, also when the page refuses', async () => {
+    mounted = mount(RequestSlips, { props: { requests, selected: null, waiting: 0, checked: ['3'] }, global: { plugins: plugins() } });
+    const boxes = mounted.findAll<HTMLInputElement>('input[type="checkbox"]');
+    expect(boxes.map((b) => b.element.checked)).toEqual([false, true, false, false]);
+    await boxes[0]?.trigger('click');
+    await boxes[2]?.trigger('click', { shiftKey: true });
+    expect(mounted.emitted('check')).toEqual([['4', false], ['2', true]]);
+    // The page did not tick them: the boxes go back to its state.
+    await nextTick();
+    expect(boxes.map((b) => b.element.checked)).toEqual([false, true, false, false]);
+  });
+
+  it('toggles the open request with X, and not while typing in a field', () => {
+    mounted = mount(RequestSlips, { props: { requests, selected: '3', waiting: 0, checked: [] }, attachTo: document.body, global: { plugins: plugins() } });
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x' }));
+    expect(mounted.emitted('check')).toEqual([['3', false]]);
+    const input = document.createElement('input');
+    document.body.append(input);
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true }));
+    expect(mounted.emitted('check')).toHaveLength(1);
+    input.remove();
+  });
+
+  it('takes the keys while a box of the list has the focus', () => {
+    mounted = mount(RequestSlips, { props: { requests, selected: '3', waiting: 0, checked: [] }, attachTo: document.body, global: { plugins: plugins() } });
+    const box = mounted.find('input[type="checkbox"]').element;
+    for (const k of ['x', 'j']) box.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+    expect(mounted.emitted('check')).toEqual([['3', false]]);
+    expect(mounted.emitted('select')).toEqual([['2', 'key']]);
+  });
+
+  it('ignores the keys behind an open question', () => {
+    mounted = mount(RequestSlips, { props: { requests, selected: '3', waiting: 0, checked: [] }, attachTo: document.body, global: { plugins: plugins() } });
+    const dialog = document.createElement('dialog');
+    const button = document.createElement('button');
+    dialog.append(button);
+    document.body.append(dialog);
+    dialog.showModal();
+    for (const k of ['x', 'j', 'k']) button.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+    expect(mounted.emitted('check')).toBeUndefined();
+    expect(mounted.emitted('select')).toBeUndefined();
+    dialog.remove();
+  });
+
+  it('ignores X without an open request or without boxes', () => {
+    mounted = mount(RequestSlips, { props: { requests, selected: null, waiting: 0, checked: [] }, global: { plugins: plugins() } });
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x' }));
+    mounted.unmount();
+    mounted = mount(RequestSlips, { props: { requests, selected: '3', waiting: 0 }, global: { plugins: plugins() } });
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x' }));
+    expect(mounted.emitted('check')).toBeUndefined();
+  });
+
+  it('shows the bar with what can be done, and nothing while nothing is ticked', async () => {
+    mounted = mount(RequestSlips, { props: { requests, selected: null, waiting: 2, checked: [] }, global: { plugins: plugins() } });
+    expect(mounted.find('.slips__bar').exists()).toBe(false);
+    await mounted.setProps({ checked: ['3', '1'] });
+    const bar = mounted.find('.slips__bar');
+    expect(bar.text()).toContain('2 selected');
+    const tools = bar.findAll('button').map((b) => b.text());
+    expect(tools).toEqual(['Select all 4 loaded', 'Clear', 'Delete…']);
+    for (const b of bar.findAll('button')) await b.trigger('click');
+    expect(mounted.emitted('checkAll')).toHaveLength(1);
+    expect(mounted.emitted('clear')).toHaveLength(1);
+    expect(mounted.emitted('delete')).toHaveLength(1);
+    // The bar sits after the list and the waiting button stays at the top, so that neither moves the other.
+    const html = mounted.html();
+    expect(html.indexOf('slips__waiting')).toBeLessThan(html.indexOf('<ol'));
+    expect(html.indexOf('<ol')).toBeLessThan(html.indexOf('slips__bar'));
+  });
+
+  it('keeps the focus when the bar or its purpose goes', async () => {
+    mounted = mount(RequestSlips, { props: { requests, selected: '3', waiting: 0, checked: ['3'] }, attachTo: document.body, global: { plugins: plugins() } });
+    const [all, clear] = mounted.findAll<HTMLButtonElement>('.slips__bar button');
+    all?.element.focus();
+    // Everything is ticked: the button stays, so that the focus does, and
+    // does nothing more.
+    await mounted.setProps({ checked: ['4', '3', '2', '1'] });
+    expect(document.activeElement).toBe(all?.element);
+    expect(all?.attributes('aria-disabled')).toBe('true');
+    await all?.trigger('click');
+    expect(mounted.emitted('checkAll')).toBeUndefined();
+    clear?.element.focus();
+    await clear?.trigger('click');
+    await mounted.setProps({ checked: [] });
+    expect(document.activeElement?.getAttribute('href')).toContain('/requests/3');
+  });
+
+  it('does not delete over 1,000 selected, and says so', async () => {
+    const ids = Array.from({ length: 1001 }, (_, i) => String(i + 1));
+    mounted = mount(RequestSlips, { props: { requests, selected: null, waiting: 0, checked: ids }, global: { plugins: plugins() } });
+    const del = mounted.findAll('.slips__bar button').at(-1);
+    expect(del?.attributes('aria-disabled')).toBe('true');
+    expect(mounted.find('.slips__bar').text()).toContain('At most 1,000 can be deleted at a time.');
+    await del?.trigger('click');
+    expect(mounted.emitted('delete')).toBeUndefined();
+    await mounted.setProps({ checked: ids.slice(1) });
+    await mounted.findAll('.slips__bar button').at(-1)?.trigger('click');
+    expect(mounted.emitted('delete')).toHaveLength(1);
+  });
+
+  it('does not delete while a deletion is under way', async () => {
+    mounted = mount(RequestSlips, { props: { requests, selected: null, waiting: 0, checked: ['1'], deleteBusy: true }, global: { plugins: plugins() } });
+    await mounted.findAll('.slips__bar button').at(-1)?.trigger('click');
+    expect(mounted.emitted('delete')).toBeUndefined();
   });
 });
 

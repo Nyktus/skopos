@@ -5,8 +5,8 @@ SPDX-License-Identifier: Apache-2.0
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
-import { ApiError, getBody, getMatches, getRequest, isAborted, type BodyPart, type CapturedRequest, type Matches } from '../api/client';
-import { useAborts } from '../lib/live';
+import { ApiError, getBody, getMatches, getRequest, isAborted, listRequests, type BodyPart, type CapturedRequest, type Matches } from '../api/client';
+import { useAborts, useLive } from '../lib/live';
 import { detailOf, previewBytes } from '../lib/requests';
 import RequestDetailView from './RequestDetailView.vue';
 
@@ -17,7 +17,12 @@ import RequestDetailView from './RequestDetailView.vue';
 const props = defineProps<{
   id: string;
   groupName: (id: number) => string;
+  deleteBusy?: boolean;
 }>();
+
+// The page owns the question and the call; it gets the time of the request
+// for the question, because the list may not hold the request.
+const emit = defineEmits<{ delete: [id: string, received: string] }>();
 
 const captured = shallowRef<CapturedRequest | null>(null);
 const received = shallowRef<BodyPart>({ bytes: new Uint8Array(), total: 0 });
@@ -35,8 +40,10 @@ const gone = ref(false);
 let current: AbortController | null = null;
 let bodyCtrl: AbortController | null = null;
 
+const goneText = 'This request no longer exists. It was deleted, or its group was.';
+
 function errorText(err: unknown): string {
-  if (err instanceof ApiError && err.status === 404) return 'This request no longer exists. Its group may have been deleted.';
+  if (err instanceof ApiError && err.status === 404) return goneText;
   return err instanceof ApiError ? err.message : 'The request could not be loaded.';
 }
 
@@ -103,6 +110,27 @@ async function setMode(want: boolean) {
 }
 
 watch(() => props.id, load, { immediate: true });
+
+// A stored request never changes, but it can be deleted in another tab or
+// with its group. When groups changed, one cheap question says whether it
+// still exists: a list bounded on both sides (both bounds are exclusive)
+// holds at most that request. The detail is not loaded again, and the pane
+// stays as it is when the request exists or the question fails.
+useLive(
+  async (s) => {
+    if (loading.value || gone.value || !captured.value) return;
+    const asked = props.id;
+    const id = Number(asked);
+    const page = await listRequests({ after: id > 1 ? id - 1 : null, before: id + 1, limit: 1 }, s);
+    if (asked !== props.id || page.requests.length > 0) return;
+    current?.abort();
+    bodyCtrl?.abort();
+    captured.value = null;
+    gone.value = true;
+    error.value = goneText;
+  },
+  { kinds: ['groups'] },
+);
 
 // The search term of the list, from the address. The server says where it
 // occurs; the page never searches captured bytes itself. A failure only
@@ -174,7 +202,9 @@ const detail = computed(() => {
     :request="detail"
     :body-loading="bodyLoading"
     :body-error="bodyError"
+    :delete-busy="deleteBusy"
     @body-mode="setMode"
+    @delete="emit('delete', props.id, detail.received)"
   />
   <section
     v-else

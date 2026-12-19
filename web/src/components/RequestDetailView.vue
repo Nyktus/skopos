@@ -27,9 +27,12 @@ const props = defineProps<{
   // The body view waits for its bytes, or could not load them.
   bodyLoading?: boolean;
   bodyError?: string;
+  // A deletion is on its way or being asked about; the button waits.
+  deleteBusy?: boolean;
 }>();
 
-const emit = defineEmits<{ bodyMode: [decoded: boolean] }>();
+// The view asks the page to delete; the page owns the question and the call.
+const emit = defineEmits<{ bodyMode: [decoded: boolean]; delete: [] }>();
 
 type Tab = 'structured' | 'raw' | 'hex' | 'body';
 const tabs: { id: Tab; label: string }[] = [
@@ -504,6 +507,14 @@ function onTabKey(event: KeyboardEvent, i: number) {
           class="button"
           :href="request.exports.raw"
         ><AppIcon name="download" />Download raw</a>
+        <button
+          type="button"
+          class="button button--danger"
+          :aria-disabled="deleteBusy ? 'true' : undefined"
+          @click="!deleteBusy && emit('delete')"
+        >
+          <AppIcon name="trash" />Delete request
+        </button>
         <span
           class="detail__copied"
           role="status"

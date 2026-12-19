@@ -7,6 +7,10 @@ import {
   ApiError,
   createGroup,
   deleteGroup,
+  deleteRequest,
+  deleteRequests,
+  emptyGroup,
+  maxDeleteIDs,
   fromBase64,
   getBody,
   getMatches,
@@ -423,5 +427,30 @@ describe('Base64', () => {
     const e = await failure(getBody(5, true, 4));
     expect(e.message).toBe('The body is not chunked.');
     expect(e.status).toBe(409);
+  });
+
+  it('deletes one request, a list of requests and the requests of a group, and reads the count', async () => {
+    const { calls } = fakeApi(() => json(200, { deleted_requests: 2, capture_updated: false }));
+    expect(await deleteRequest(7)).toEqual({ value: 2, captureUpdated: false });
+    expect((await deleteRequests([1, 2])).value).toBe(2);
+    expect((await emptyGroup(5)).value).toBe(2);
+    expect(calls.map((c) => `${c.method} ${c.url} ${c.body}`)).toEqual([
+      'DELETE /api/requests/7 {}',
+      'POST /api/requests/delete {"ids":[1,2]}',
+      'DELETE /api/groups/5/requests {}',
+    ]);
+    expect(calls.every((c) => c.headers['content-type'] === 'application/json')).toBe(true);
+  });
+
+  it('refuses an empty list, more than the API takes and IDs that are no IDs, without a request', async () => {
+    const { calls } = fakeApi(() => json(200, { deleted_requests: 0, capture_updated: true }));
+    expect((await failure(deleteRequests([]))).kind).toBe('invalid');
+    expect((await failure(deleteRequests(Array.from({ length: maxDeleteIDs + 1 }, (_, i) => i + 1)))).kind).toBe('invalid');
+    expect((await failure(deleteRequests([1, 0]))).kind).toBe('invalid');
+    expect((await failure(deleteRequests([1.5]))).kind).toBe('invalid');
+    expect((await failure(deleteRequest(-1))).kind).toBe('invalid');
+    expect((await failure(emptyGroup(0))).kind).toBe('invalid');
+    await deleteRequests(Array.from({ length: maxDeleteIDs }, (_, i) => i + 1));
+    expect(calls).toHaveLength(1);
   });
 });

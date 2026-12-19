@@ -3,18 +3,24 @@ SPDX-FileCopyrightText: The Skopos Authors
 SPDX-License-Identifier: Apache-2.0
 -->
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { maxDeleteIDs } from '../api/client';
 import { size } from '../lib/bytes';
 import { clock } from '../lib/time';
 import type { RequestSlip } from '../model';
+import AppIcon from './AppIcon.vue';
 import ByteText from './ByteText';
 import ProofMark from './ProofMark.vue';
 
 // The captured requests, newest first, one slip each. New arrivals wait
 // behind a button instead of moving the list, so that nothing shifts while
 // the analyst reads. J and K step through the slips from anywhere outside a
-// text field; J on the last slip asks for older ones.
+// text field; J on the last slip asks for older ones. With `checked`, every
+// slip has a checkbox, beside its link and never inside it; X ticks the one
+// that is open, and a bar at the foot offers what to do with the ticked ones.
+// The bar sits at the foot, after the list, so that its appearing moves no
+// slip, and the button for waiting requests stays alone at the top.
 const props = defineProps<{
   requests: RequestSlip[];
   selected: string | null;
@@ -28,9 +34,34 @@ const props = defineProps<{
   older?: boolean | null;
   loadingOlder?: boolean;
   emptyText?: string;
+  // The IDs that are ticked; leave it out and the list cannot be ticked.
+  checked?: string[];
+  // A deletion is being asked about or on its way.
+  deleteBusy?: boolean;
 }>();
 
-const emit = defineEmits<{ select: [id: string, how: 'click' | 'key']; showWaiting: []; older: [how: 'click' | 'key'] }>();
+const emit = defineEmits<{
+  select: [id: string, how: 'click' | 'key'];
+  showWaiting: [];
+  older: [how: 'click' | 'key'];
+  // range is true when Shift was held: everything from the last one ticked.
+  check: [id: string, range: boolean];
+  checkAll: [];
+  clear: [];
+  delete: [];
+}>();
+
+const ticked = computed(() => new Set(props.checked));
+const overLimit = computed(() => (props.checked?.length ?? 0) > maxDeleteIDs);
+
+// The native box toggles itself on a click; the state belongs to the page,
+// which may tick a range or refuse, so the box is set back to it after.
+async function onCheck(event: MouseEvent, id: string) {
+  const box = event.target;
+  emit('check', id, event.shiftKey);
+  await nextTick();
+  if (box instanceof HTMLInputElement) box.checked = ticked.value.has(id);
+}
 
 // The day of each slip, in UTC like its time, and whether it starts a new
 // day in the list: an analyst who returns after weeks must not take
@@ -61,6 +92,22 @@ watch(
 );
 
 const links = new Map<string, HTMLElement>();
+const root = ref<HTMLElement | null>(null);
+
+// After a deletion the link that was focused is gone: the focus goes to the
+// link of the entry the page names, else to the list itself, never to the
+// page body.
+function focusLink(id: string | null) {
+  const el = id === null ? undefined : links.get(id);
+  (el ?? root.value)?.focus();
+}
+defineExpose({ focusLink });
+
+// The bar goes with the selection, and the button that had the focus with it.
+function clear() {
+  emit('clear');
+  focusLink(props.selected);
+}
 const router = useRouter();
 const route = useRoute();
 
@@ -99,11 +146,16 @@ watch(
 
 function onKey(event: KeyboardEvent) {
   if (event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+  // Behind an open question the list must not move or change its selection.
+  if (document.querySelector('dialog[open]')) return;
   const t = event.target;
-  if (t instanceof HTMLElement && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
+  // A box of the list keeps the focus after a click, but takes no text.
+  const box = t instanceof HTMLInputElement && t.type === 'checkbox';
+  if (!box && t instanceof HTMLElement && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
   const key = event.key.toLowerCase();
   if (key === 'j') step(1);
   else if (key === 'k') step(-1);
+  else if (key === 'x' && props.checked && props.selected && !event.repeat) emit('check', props.selected, false);
 }
 
 onMounted(() => window.addEventListener('keydown', onKey));
@@ -112,8 +164,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 
 <template>
   <nav
+    ref="root"
     class="slips"
+    :class="{ 'slips--check': checked }"
     aria-label="Captured requests"
+    tabindex="-1"
   >
     <button
       v-if="waiting > 0"
@@ -140,49 +195,59 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         >
           {{ days[at] }} UTC
         </p>
-        <a
-          :ref="(el) => setLink(el, r.id)"
-          class="slip"
-          :class="{ 'slip--fresh': fresh?.includes(r.id) }"
-          :href="hrefOf(r.id)"
-          :aria-current="selected === r.id ? 'true' : undefined"
-          @click.exact.prevent="emit('select', r.id, 'click')"
-        >
-          <span class="slip__meta">
-            <span class="mono">{{ clock(r.received) }}</span>
-            <span class="slip__group">{{ r.group }}</span>
-          </span>
-          <span
-            v-if="r.method === null && r.target === null"
-            class="slip__line slip__line--malformed"
-          >Malformed request</span>
-          <span
-            v-else
-            class="slip__line"
+        <div class="slips__row">
+          <input
+            v-if="checked"
+            type="checkbox"
+            class="slips__check"
+            :checked="ticked.has(r.id)"
+            :aria-label="`Select request ${r.id}, ${clock(r.received)} UTC`"
+            @click="onCheck($event, r.id)"
           >
-            <span class="slip__method"><ByteText
-              :bytes="r.method"
-              :max-chars="16"
-            /></span>
-            <span class="slip__target"><ByteText
-              :bytes="r.target"
-              :max-chars="60"
-            /></span>
-          </span>
-          <span class="slip__foot">
-            <span class="mono">{{ size(r.size) }}</span>
-            <span
-              v-if="r.marks.length"
-              class="slip__marks"
-            >
-              <ProofMark
-                v-for="(m, i) in r.marks"
-                :key="i"
-                :kind="m"
-              />
+          <a
+            :ref="(el) => setLink(el, r.id)"
+            class="slip"
+            :class="{ 'slip--fresh': fresh?.includes(r.id) }"
+            :href="hrefOf(r.id)"
+            :aria-current="selected === r.id ? 'true' : undefined"
+            @click.exact.prevent="emit('select', r.id, 'click')"
+          >
+            <span class="slip__meta">
+              <span class="mono">{{ clock(r.received) }}</span>
+              <span class="slip__group">{{ r.group }}</span>
             </span>
-          </span>
-        </a>
+            <span
+              v-if="r.method === null && r.target === null"
+              class="slip__line slip__line--malformed"
+            >Malformed request</span>
+            <span
+              v-else
+              class="slip__line"
+            >
+              <span class="slip__method"><ByteText
+                :bytes="r.method"
+                :max-chars="16"
+              /></span>
+              <span class="slip__target"><ByteText
+                :bytes="r.target"
+                :max-chars="60"
+              /></span>
+            </span>
+            <span class="slip__foot">
+              <span class="mono">{{ size(r.size) }}</span>
+              <span
+                v-if="r.marks.length"
+                class="slip__marks"
+              >
+                <ProofMark
+                  v-for="(m, i) in r.marks"
+                  :key="i"
+                  :kind="m"
+                />
+              </span>
+            </span>
+          </a>
+        </div>
       </li>
     </ol>
     <div
@@ -202,13 +267,61 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         No older requests.
       </p>
     </div>
-    <p class="slips__keys">
-      <kbd>J</kbd> next · <kbd>K</kbd> previous
-    </p>
+    <div class="slips__foot">
+      <div
+        v-if="checked && checked.length > 0"
+        class="slips__bar"
+      >
+        <span
+          class="slips__count"
+          role="status"
+        >{{ checked.length }} selected</span>
+        <button
+          type="button"
+          class="slips__tool"
+          :aria-disabled="checked.length >= requests.length ? 'true' : undefined"
+          @click="checked.length < requests.length && emit('checkAll')"
+        >
+          Select all {{ requests.length }} loaded
+        </button>
+        <button
+          type="button"
+          class="slips__tool"
+          @click="clear"
+        >
+          Clear
+        </button>
+        <button
+          type="button"
+          class="button button--danger"
+          :aria-disabled="overLimit || deleteBusy ? 'true' : undefined"
+          @click="!overLimit && !deleteBusy && emit('delete')"
+        >
+          <AppIcon name="trash" />Delete…
+        </button>
+        <p
+          v-if="overLimit"
+          class="slips__limit"
+        >
+          At most {{ maxDeleteIDs.toLocaleString('en-US') }} can be deleted at a time.
+        </p>
+      </div>
+      <p class="slips__keys">
+        <kbd>J</kbd> next · <kbd>K</kbd> previous<template v-if="checked">
+          · <kbd>X</kbd> select
+        </template>
+      </p>
+    </div>
   </nav>
 </template>
 
 <style scoped>
+/* The list takes the focus only from the page, when nothing in it can, and
+   does nothing with it, so it shows no frame. */
+.slips:focus {
+  outline: none;
+}
+
 .slips {
   display: flex;
   flex-direction: column;
@@ -263,6 +376,30 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 
 .slips__end .button[aria-disabled='true'] {
   cursor: progress;
+}
+
+/* A layer of its own, so that the box stays below what sticks to the top and
+   the foot of the list. */
+.slips__row {
+  position: relative;
+  isolation: isolate;
+}
+
+/* The box sits in the padding of the slip, 24 by 24 px at least, so that
+   ticking it never moves the text. */
+.slips__check {
+  position: absolute;
+  top: var(--space-2);
+  left: var(--space-2);
+  z-index: 1;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin: 0;
+  accent-color: var(--turquoise);
+}
+
+.slips--check .slip {
+  padding-left: calc(var(--space-2) * 2 + 1.5rem);
 }
 
 .slip {
@@ -368,10 +505,60 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
   gap: var(--space-1);
 }
 
-.slips__keys {
+.slips__foot {
   position: sticky;
   bottom: 0;
   margin-top: auto;
+  background: var(--stock);
+}
+
+.slips__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-5);
+  border-top: var(--rule-strong) solid var(--ink);
+  font-size: var(--size-small);
+}
+
+.slips__count {
+  font-weight: 700;
+}
+
+.slips__tool {
+  padding: var(--space-1) 0;
+  border: 0;
+  font-size: var(--size-small);
+  font-weight: 700;
+  color: var(--turquoise-ink);
+  background: none;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.slips__tool[aria-disabled='true'] {
+  color: var(--ink-2);
+  text-decoration: none;
+  cursor: default;
+}
+
+.slips__bar .button {
+  margin-left: auto;
+}
+
+.slips__bar .button[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.slips__limit {
+  flex-basis: 100%;
+  font-weight: 600;
+  color: var(--proof);
+}
+
+.slips__keys {
   padding: var(--space-2) var(--space-5);
   border-top: 1px solid var(--rule);
   font-size: var(--size-small);

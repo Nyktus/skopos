@@ -4,6 +4,7 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryHistory, type Router } from 'vue-router';
+import { captureStaleDeleteNote } from '../api/client';
 import App from '../App.vue';
 import { createAppRouter } from '../router';
 import { status } from '../stores/status';
@@ -628,7 +629,7 @@ describe('RequestsView detail', () => {
   it('says when a request no longer exists and leads back to the list', async () => {
     server({ requests: summaries(1) });
     const w = await open('/requests/1?group=1');
-    expect(w.find('.pane__error').text()).toBe('This request no longer exists. Its group may have been deleted.');
+    expect(w.find('.pane__error').text()).toBe('This request no longer exists. It was deleted, or its group was.');
     expect(w.find('.pane__state').text()).not.toContain('Try again');
     await w.find('.pane__back').trigger('click');
     await flushPromises();
@@ -700,5 +701,448 @@ describe('RequestsView detail', () => {
     server({ requests: summaries(1), details: { 1: apiDetail('GET / HTTP/1.1\r\n\r\n') } });
     await open('/requests/1');
     expect(FakeEventSource.open()).toHaveLength(1);
+  });
+});
+
+// Deleting: the server removes from the same memory the lists read.
+describe('RequestsView deleting', () => {
+  type State = { requests: Summary[]; details?: Record<number, unknown>; special?: Handler };
+  const detail = apiDetail('GET / HTTP/1.1\r\n\r\n');
+  const bar = (w: ReturnType<typeof mount>) => w.find('.slips__bar');
+  const boxes = (w: ReturnType<typeof mount>) => w.findAll<HTMLInputElement>('.slips__check');
+  const dialogOf = (w: ReturnType<typeof mount>) => w.find('dialog');
+  const yes = async (w: ReturnType<typeof mount>) => {
+    await dialogOf(w).find('[data-answer="yes"]').trigger('click');
+    await flushPromises();
+  };
+  const ticked = (w: ReturnType<typeof mount>) => boxes(w).flatMap((b, i) => (b.element.checked ? [i] : []));
+  const deleteButton = (w: ReturnType<typeof mount>) => bar(w).findAll('button').at(-1);
+  const hrefs = (w: ReturnType<typeof mount>) => w.findAll('a.slip').map((a) => a.attributes('href'));
+
+  // A server that deletes from the memory the lists read; a test can answer
+  // a call its own way through state.special.
+  function deleting(state: State) {
+    return server({
+      ...state,
+      get requests() {
+        return state.requests;
+      },
+      special: (c) => {
+        const own = state.special?.(c);
+        if (own) return own;
+        const one = /^\/api\/requests\/(\d+)$/.exec(c.url);
+        const ids = c.method === 'DELETE' && one ? [Number(one[1])] : c.method === 'POST' && c.url === '/api/requests/delete' ? (JSON.parse(c.body ?? '{}') as { ids: number[] }).ids : null;
+        if (!ids) return undefined;
+        const had = state.requests.filter((r) => ids.includes(r.id)).length;
+        if (c.method === 'DELETE' && had === 0) return json(404, { error: { code: 'not_found', message: 'not found' } });
+        state.requests = state.requests.filter((r) => !ids.includes(r.id));
+        return json(200, { deleted_requests: had, capture_updated: true });
+      },
+    });
+  }
+
+  it('deletes the ticked requests after a question that counts them, takes them out of the list and puts the focus on the next entry', async () => {
+    const state: State = { requests: summaries(5) };
+    const { calls } = deleting(state);
+    const w = await open('/');
+    expect(bar(w).exists()).toBe(false);
+    await boxes(w)[1]?.trigger('click');
+    await boxes(w)[2]?.trigger('click');
+    expect(bar(w).text()).toContain('2 selected');
+    await deleteButton(w)?.trigger('click');
+    expect(dialogOf(w).attributes('open')).toBeDefined();
+    expect(dialogOf(w).text()).toContain('2 requests');
+    expect(dialogOf(w).text()).toContain('This cannot be undone.');
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+    await yes(w);
+    const post = calls.find((c) => c.method === 'POST');
+    expect(post?.url).toBe('/api/requests/delete');
+    expect(new Set((JSON.parse(post?.body ?? '{}') as { ids: number[] }).ids)).toEqual(new Set([4, 3]));
+    expect(hrefs(w)).toEqual(['/requests/5', '/requests/2', '/requests/1']);
+    expect(bar(w).exists()).toBe(false);
+    expect(w.find('[role="status"].visually-hidden').text()).toBe('Deleted 2 requests.');
+    expect(document.activeElement?.getAttribute('href')).toBe('/requests/2');
+  });
+
+  it('sends the IDs the question counted, also when the list and the selection change while it is open', async () => {
+    const events = fakeEvents();
+    const state: State = { requests: summaries(5) };
+    const { calls } = deleting(state);
+    const w = await open('/');
+    await boxes(w)[0]?.trigger('click');
+    await boxes(w)[1]?.trigger('click');
+    await deleteButton(w)?.trigger('click');
+    // Meanwhile request 5 goes elsewhere and a new one arrives; the selection loses 5.
+    state.requests = state.requests.filter((r) => r.id !== 5);
+    state.requests.push(...summaries(1, 1, 6));
+    events.current().send('["groups","requests","status"]');
+    await flushPromises();
+    expect(dialogOf(w).text()).toContain('2 requests');
+    await yes(w);
+    const post = calls.find((c) => c.method === 'POST');
+    expect(new Set((JSON.parse(post?.body ?? '{}') as { ids: number[] }).ids)).toEqual(new Set([5, 4]));
+  });
+
+  it('keeps a request deleted before an older answer arrives from coming back', async () => {
+    const state: State = { requests: summaries(3), details: { 3: detail } };
+    const old = [...state.requests].reverse();
+    let release: (() => void) | undefined;
+    let again: (() => void) | undefined;
+    // The first load of the list is asked before the deletion and answers after it, with the list as it was.
+    // The load that follows waits, so that nothing but the old answer can show a request.
+    state.special = (c) => {
+      if (c.url !== '/api/requests?limit=100' && !c.url.startsWith('/api/requests?')) return undefined;
+      if (release === undefined) return new Promise((resolve) => (release = () => resolve(json(200, { requests: old, next_before: null }))));
+      if (again === undefined) return new Promise((resolve) => (again = () => resolve(json(200, { requests: old.filter((r) => r.id !== 3), next_before: null }))));
+      return undefined;
+    };
+    deleting(state);
+    const w = await open('/requests/3');
+    expect(release).toBeDefined();
+    await w.find('.detail__actions .button--danger').trigger('click');
+    await yes(w);
+    expect(hrefs(w)).toEqual([]);
+    release?.();
+    await flushPromises();
+    expect(hrefs(w)).not.toContain('/requests/3');
+    again?.();
+    await flushPromises();
+    expect(hrefs(w)).toEqual(['/requests/2', '/requests/1']);
+  });
+
+  it.each([
+    ['the last one', [1], '/requests/2'],
+    ['the newest', [3], '/requests/2'],
+  ])('moves the focus to the neighbour when %s is deleted', async (_name, ids, focus) => {
+    const state: State = { requests: summaries(3) };
+    deleting(state);
+    const w = await open('/');
+    for (const id of ids) await boxes(w)[3 - id]?.trigger('click');
+    await deleteButton(w)?.trigger('click');
+    await yes(w);
+    expect(document.activeElement?.getAttribute('href')).toBe(focus);
+  });
+
+  it('puts the focus on the list when nothing stays, never on the page body', async () => {
+    const state: State = { requests: summaries(2) };
+    deleting(state);
+    const w = await open('/');
+    await boxes(w)[0]?.trigger('click');
+    await bar(w).findAll('button').find((b) => b.text().startsWith('Select all'))?.trigger('click');
+    await deleteButton(w)?.trigger('click');
+    await yes(w);
+    expect(w.findAll('a.slip')).toHaveLength(0);
+    expect(document.activeElement).toBe(w.find('nav.slips').element);
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it('sends one deletion for a double click, and the button waits while it is on its way', async () => {
+    let release: (() => void) | undefined;
+    const state: State = {
+      requests: summaries(2),
+      special: (c) => (c.method !== 'GET' ? new Promise((resolve) => (release = () => resolve(json(200, { deleted_requests: 1, capture_updated: true })))) : undefined),
+    };
+    const { calls } = deleting(state);
+    const w = await open('/');
+    await boxes(w)[0]?.trigger('click');
+    const del = deleteButton(w);
+    await del?.trigger('click');
+    await del?.trigger('click');
+    await yes(w);
+    await del?.trigger('click');
+    await w.find('.slips__bar button:last-child').trigger('click');
+    expect(calls.filter((c) => c.method === 'POST' || c.method === 'DELETE')).toHaveLength(1);
+    expect(del?.attributes('aria-disabled')).toBe('true');
+    release?.();
+    await flushPromises();
+  });
+
+  it('removes a request that is already gone and says so after a 404', async () => {
+    const state: State = { requests: summaries(2), details: { 1: detail, 2: detail } };
+    deleting(state);
+    const w = await open('/requests/2');
+    state.requests = state.requests.filter((r) => r.id !== 2);
+    await w.find('.detail__actions .button--danger').trigger('click');
+    expect(dialogOf(w).text()).toContain('Request 2, received ');
+    expect(dialogOf(w).text()).toContain('2026-12-12 14:06:58.208 UTC');
+    await yes(w);
+    expect(hrefs(w)).toEqual(['/requests/1']);
+    expect(w.find('[role="status"].visually-hidden').text()).toBe('Request 2 was already deleted.');
+    expect(w.find('.desk__error').exists()).toBe(false);
+  });
+
+  it('shows the message of an error and loads again, because part of a large deletion may be gone', async () => {
+    const state: State = {
+      requests: summaries(4),
+      special: (c) => {
+        if (c.method !== 'POST') return undefined;
+        // Half of it went before the failure.
+        state.requests = state.requests.filter((r) => r.id > 2);
+        return json(500, { error: { code: 'internal', message: 'internal error' } });
+      },
+    };
+    const { calls } = deleting(state);
+    const w = await open('/');
+    await boxes(w)[0]?.trigger('click');
+    await boxes(w)[3]?.trigger('click');
+    await deleteButton(w)?.trigger('click');
+    const before = calls.filter((c) => c.url.startsWith('/api/requests?')).length;
+    await yes(w);
+    expect(w.find('.desk__error').text()).toContain('Its log says why.');
+    expect(calls.filter((c) => c.url.startsWith('/api/requests?')).length).toBeGreaterThan(before);
+    expect(hrefs(w)).toEqual(['/requests/4', '/requests/3']);
+  });
+
+  it('opens the next entry with a replace when the open request is deleted, and the list when there is none or it was not in the list', async () => {
+    const state: State = { requests: summaries(3), details: { 1: detail, 2: detail, 3: detail, 9: detail } };
+    deleting(state);
+    const w = await open('/requests/2?group=1');
+    const replace = vi.spyOn(router, 'replace');
+    const push = vi.spyOn(router, 'push');
+    await w.find('.detail__actions .button--danger').trigger('click');
+    await yes(w);
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(push).not.toHaveBeenCalled();
+    expect(router.currentRoute.value.fullPath).toBe('/requests/1?group=1');
+    // Not in the list: back to the list.
+    await router.push('/requests/9?group=1');
+    await flushPromises();
+    await w.find('.detail__actions .button--danger').trigger('click');
+    await yes(w);
+    expect(router.currentRoute.value.fullPath).toBe('/?group=1');
+  });
+
+  it('ticks a range with Shift, from the last one ticked', async () => {
+    deleting({ requests: summaries(6) });
+    const w = await open('/');
+    await boxes(w)[1]?.trigger('click');
+    await boxes(w)[4]?.trigger('click', { shiftKey: true });
+    expect(ticked(w)).toEqual([1, 2, 3, 4]);
+    await boxes(w)[2]?.trigger('click');
+    expect(ticked(w)).toEqual([1, 3, 4]);
+  });
+
+  it('ticks all that are loaded, and clears', async () => {
+    deleting({ requests: summaries(150) });
+    const w = await open('/');
+    await boxes(w)[0]?.trigger('click');
+    await bar(w).findAll('button')[0]?.trigger('click');
+    expect(bar(w).text()).toContain('100 selected');
+    await bar(w).findAll('button')[1]?.trigger('click');
+    expect(bar(w).exists()).toBe(false);
+  });
+
+  it('does not select an open request that the list does not show', async () => {
+    deleting({ requests: summaries(3), details: { 9: detail } });
+    const w = await open('/requests/9');
+    key('x');
+    await flushPromises();
+    expect(bar(w).exists()).toBe(false);
+  });
+
+  it('toggles the open request with X, but not while a field has the focus', async () => {
+    deleting({ requests: summaries(3), details: { 2: detail } });
+    const w = await open('/requests/2');
+    key('x');
+    await flushPromises();
+    expect(ticked(w)).toEqual([1]);
+    const input = w.find('input[type="search"], input[type="text"]');
+    (input.element as HTMLInputElement).focus();
+    input.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true }));
+    await flushPromises();
+    expect(ticked(w)).toEqual([1]);
+    key('x');
+    await flushPromises();
+    expect(ticked(w)).toEqual([]);
+  });
+
+  it('clears the selection when the filter changes, and drops IDs that leave the list', async () => {
+    const events = fakeEvents();
+    const state: State = { requests: [...summaries(3), apiSummary({ id: 4, group_id: 2 })] };
+    deleting(state);
+    const w = await open('/');
+    await boxes(w)[0]?.trigger('click');
+    await boxes(w)[1]?.trigger('click');
+    expect(bar(w).text()).toContain('2 selected');
+    state.requests = state.requests.filter((r) => r.id !== 3);
+    events.current().send('["groups"]');
+    await flushPromises();
+    expect(bar(w).text()).toContain('1 selected');
+    await router.push('/?group=1');
+    await flushPromises();
+    expect(bar(w).exists()).toBe(false);
+    expect(ticked(w)).toEqual([]);
+  });
+
+  it.each([1, 2])('does not cancel a deletion of %i request(s) when the view is left, and a late answer touches nothing', async (n) => {
+    let release: (() => void) | undefined;
+    const state: State = {
+      requests: summaries(2),
+      special: (c) => (c.method !== 'GET' ? new Promise((resolve) => (release = () => resolve(json(200, { deleted_requests: 1, capture_updated: true })))) : undefined),
+    };
+    const { calls, fetch } = deleting(state);
+    const w = await open('/');
+    for (let i = 0; i < n; i++) await boxes(w)[i]?.trigger('click');
+    await deleteButton(w)?.trigger('click');
+    await yes(w);
+    const call = fetch.mock.calls.find((c) => c[1]?.method !== 'GET' && String(c[0]).startsWith('/api/requests/'));
+    expect((call?.[1] as RequestInit).signal).toBeUndefined();
+    w.unmount();
+    release?.();
+    await flushPromises();
+    expect(calls.filter((c) => c.method !== 'GET')).toHaveLength(1);
+    expect(router.currentRoute.value.fullPath).toBe('/');
+  });
+
+  it('does not move the router when the answer comes after the view is gone', async () => {
+    let release: (() => void) | undefined;
+    const state: State = {
+      requests: summaries(3),
+      details: { 2: detail },
+      special: (c) => (c.method !== 'GET' ? new Promise((resolve) => (release = () => resolve(json(200, { deleted_requests: 1, capture_updated: true })))) : undefined),
+    };
+    deleting(state);
+    const w = await open('/requests/2');
+    await w.find('.detail__actions .button--danger').trigger('click');
+    await yes(w);
+    const replace = vi.spyOn(router, 'replace');
+    w.unmount();
+    release?.();
+    await flushPromises();
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it('says that capturing did not take a deletion over', async () => {
+    const state: State = {
+      requests: summaries(2),
+      special: (c) => (c.method !== 'GET' ? json(200, { deleted_requests: 1, capture_updated: false }) : undefined),
+    };
+    deleting(state);
+    const w = await open('/');
+    await boxes(w)[0]?.trigger('click');
+    await deleteButton(w)?.trigger('click');
+    await yes(w);
+    expect(w.find('.desk__note').text()).toBe(captureStaleDeleteNote);
+  });
+
+  it('names no captured byte in the question, the labels or the announcement', async () => {
+    deleting({ requests: [apiSummary({ id: 1, target: b64(enc.encode(markup)) })] });
+    const w = await open('/');
+    await boxes(w)[0]?.trigger('click');
+    await deleteButton(w)?.trigger('click');
+    expect(dialogOf(w).text()).not.toContain('img');
+    expect(boxes(w)[0]?.attributes('aria-label')).not.toContain('img');
+    await yes(w);
+    expect(w.find('[role="status"].visually-hidden').text()).not.toContain('img');
+  });
+
+  it('checks the whole list in pages of 1,000 after a change of groups, and drops what was deleted in the second page', async () => {
+    const events = fakeEvents();
+    const state: State = { requests: summaries(1100) };
+    const { calls } = deleting(state);
+    const w = await open('/');
+    for (let i = 0; i < 10; i++) {
+      await w.find('.slips__end .button').trigger('click');
+      await flushPromises();
+    }
+    expect(w.findAll('.slip')).toHaveLength(1100);
+    state.requests = state.requests.filter((r) => r.id !== 50);
+    calls.length = 0;
+    events.current().send('["groups"]');
+    await flushPromises();
+    const pages = calls.map((c) => c.url).filter((u) => u.includes('before=') && u.includes('limit=1000') || u === '/api/requests?before=101&limit=100');
+    expect(pages).toEqual(['/api/requests?before=1101&limit=1000', '/api/requests?before=101&limit=100']);
+    expect(w.findAll('.slip')).toHaveLength(1099);
+    expect(hrefs(w)).not.toContain('/requests/50');
+  });
+
+  it('loads older requests after the oldest held one was deleted', async () => {
+    const events = fakeEvents();
+    const state: State = { requests: summaries(150) };
+    const { calls } = deleting(state);
+    const w = await open('/');
+    state.requests = state.requests.filter((r) => r.id !== 51);
+    events.current().send('["groups"]');
+    await flushPromises();
+    expect(w.findAll('.slip')).toHaveLength(99);
+    await w.find('.slips__end .button').trigger('click');
+    await flushPromises();
+    expect(calls.some((c) => c.url === '/api/requests?before=51&limit=100')).toBe(true);
+    expect(w.findAll('.slip')).toHaveLength(149);
+  });
+
+  it('says that the captured requests of a chosen group were deleted when it recorded some and stores none', async () => {
+    server({
+      requests: [],
+      special: (c) => (c.url === '/api/groups' ? json(200, { groups: [apiGroup({ id: 1, requests: 0 })] }) : undefined),
+    });
+    const w = await open('/?group=1');
+    expect(w.find('.slips__empty').text()).toBe('No requests stored in /hooks. Its 3 captured requests were deleted.');
+  });
+
+  it('does not claim a deletion while the store holds requests that the list has not loaded', async () => {
+    server({
+      requests: [],
+      special: (c) => (c.url === '/api/groups' ? json(200, { groups: [apiGroup({ id: 1, requests: 3 })] }) : undefined),
+    });
+    const w = await open('/?group=1');
+    expect(w.find('.slips__empty').text()).not.toContain('deleted');
+  });
+});
+
+describe('RequestsView detail deleted elsewhere', () => {
+  it('says so when the request was deleted in another tab, without loading the detail again', async () => {
+    const events = fakeEvents();
+    const detail = apiDetail('GET / HTTP/1.1\r\n\r\n');
+    const state = { requests: summaries(6), details: { 5: detail } as Record<number, unknown> };
+    const { calls } = server(state);
+    const w = await open('/requests/5');
+    state.requests = state.requests.filter((r) => r.id !== 5);
+    events.current().send('["groups","requests","status"]');
+    await flushPromises();
+    expect(calls.some((c) => c.url === '/api/requests?before=6&after=4&limit=1')).toBe(true);
+    expect(w.find('.pane__error').text()).toBe('This request no longer exists. It was deleted, or its group was.');
+    expect(calls.filter((c) => c.url === '/api/requests/5')).toHaveLength(1);
+    expect(w.find('.pane__back').exists()).toBe(true);
+  });
+
+  it('leaves out the lower bound for request 1', async () => {
+    const events = fakeEvents();
+    const state = { requests: summaries(2), details: { 1: apiDetail('GET / HTTP/1.1\r\n\r\n') } as Record<number, unknown> };
+    const { calls } = server(state);
+    const w = await open('/requests/1');
+    events.current().send('["groups"]');
+    await flushPromises();
+    expect(calls.some((c) => c.url === '/api/requests?before=2&limit=1')).toBe(true);
+    expect(w.find('.detail').exists()).toBe(true);
+  });
+
+  it('keeps the detail, loaded once and without flicker, while the request exists', async () => {
+    const events = fakeEvents();
+    const state = { requests: summaries(6), details: { 5: apiDetail('GET / HTTP/1.1\r\n\r\n') } as Record<number, unknown> };
+    const { calls } = server(state);
+    const w = await open('/requests/5');
+    const detailEl = w.find('.detail').element;
+    events.current().send('["groups"]');
+    await flushPromises();
+    expect(calls.some((c) => c.url === '/api/requests?before=6&after=4&limit=1')).toBe(true);
+    expect(calls.filter((c) => c.url === '/api/requests/5')).toHaveLength(1);
+    expect(w.find('.detail').element).toBe(detailEl);
+    expect(w.find('.detail').attributes('aria-busy')).toBe('false');
+  });
+
+  it('changes nothing when the check fails', async () => {
+    const events = fakeEvents();
+    const state = {
+      requests: summaries(6),
+      details: { 5: apiDetail('GET / HTTP/1.1\r\n\r\n') } as Record<number, unknown>,
+      special: (c: Call) => (c.url === '/api/requests?before=6&after=4&limit=1' ? json(500, { error: { code: 'internal', message: 'internal error' } }) : undefined),
+    };
+    server(state);
+    const v = await open('/requests/5');
+    events.current().send('["groups"]');
+    await flushPromises();
+    expect(v.find('.detail').exists()).toBe(true);
+    expect(v.find('.pane__error').exists()).toBe(false);
   });
 });

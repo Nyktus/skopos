@@ -751,8 +751,36 @@ export async function updateGroup(id: number, s: GroupSettings, signal?: AbortSi
 }
 
 export async function deleteGroup(id: number, signal?: AbortSignal): Promise<Changed<number>> {
-  const o = obj(await call('DELETE', groupPath(id), signal));
+  return deleted(await call('DELETE', groupPath(id), signal));
+}
+
+// Deleting captured requests: a list of IDs is refused here when it is empty
+// or longer than the API takes, so that a mistake never costs a round trip.
+export const maxDeleteIDs = 1000;
+
+function deleted(v: unknown): Changed<number> {
+  const o = obj(v);
   return { value: int(o.deleted_requests), captureUpdated: bool(o.capture_updated) };
+}
+
+// The hint for a deletion that capturing did not take over: it may still
+// count the bytes of what was deleted against the storage limit.
+export const captureStaleDeleteNote = 'Deleted, but capturing did not take the change over, so it may still count the deleted bytes. The server log says why.';
+
+// A request that is already gone is a 404 here; deleteRequests ignores it.
+export async function deleteRequest(id: number, signal?: AbortSignal): Promise<Changed<number>> {
+  return deleted(await call('DELETE', `/api/requests/${requestID(id)}`, signal));
+}
+
+export async function deleteRequests(ids: number[], signal?: AbortSignal): Promise<Changed<number>> {
+  if (ids.length === 0 || ids.length > maxDeleteIDs) throw new ApiError('invalid', `Delete between 1 and ${maxDeleteIDs.toLocaleString('en-US')} requests at a time.`);
+  return deleted(await call('POST', '/api/requests/delete', signal, { ids: ids.map(requestID) }));
+}
+
+// Empties a group: its requests go, the group with its settings, place,
+// capture windows and counts stays.
+export async function emptyGroup(id: number, signal?: AbortSignal): Promise<Changed<number>> {
+  return deleted(await call('DELETE', groupPath(id, '/requests'), signal));
 }
 
 export async function reorderGroups(ids: number[], signal?: AbortSignal): Promise<Changed> {

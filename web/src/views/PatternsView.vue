@@ -34,6 +34,8 @@ const waiting = ref<RequestSlip[]>([...sample.arrivals]);
 const fresh = ref<string[]>([]);
 const selected = ref<string | null>('1042');
 const filter = ref<number | null>(null);
+// The slips that are ticked, to show the bar; nothing is deleted here.
+const checked = ref<string[]>(['1042']);
 
 const shown = computed(() => {
   const g = groups.value.find((x) => x.id === filter.value);
@@ -49,6 +51,10 @@ const linkRange = computed((): [number, number] => {
   return l ? [l.start, l.end] : [0, 0];
 });
 const globalTotal = sample.globalNotRecorded.reduce((n, r) => n + r.count, 0);
+
+function toggleChecked(id: string) {
+  checked.value = checked.value.includes(id) ? checked.value.filter((x) => x !== id) : [...checked.value, id];
+}
 
 function showWaiting() {
   fresh.value = waiting.value.map((s) => s.id);
@@ -121,6 +127,10 @@ onBeforeUnmount(() => {
           :selected="selected"
           :waiting="waiting.length"
           :fresh="fresh"
+          :checked="checked"
+          @check="toggleChecked"
+          @check-all="checked = shown.map((s) => s.id)"
+          @clear="checked = []"
           @select="selected = $event"
           @show-waiting="showWaiting"
         />

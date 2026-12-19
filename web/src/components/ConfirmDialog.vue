@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: The Skopos Authors
 SPDX-License-Identifier: Apache-2.0
 -->
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue';
+import { onBeforeUnmount, ref, useId } from 'vue';
 import AppIcon from './AppIcon.vue';
 
 // A question that has to be answered before anything else: the native modal
@@ -13,6 +13,8 @@ import AppIcon from './AppIcon.vue';
 // it, because what had the focus may be gone.
 defineProps<{ title: string; confirm: string; cancel?: string; danger?: boolean }>();
 
+// A page can hold several questions; each is named by its own title.
+const titleId = useId();
 const dialog = ref<HTMLDialogElement | null>(null);
 const keep = ref<HTMLButtonElement | null>(null);
 let answer: ((yes: boolean) => void) | null = null;
@@ -59,12 +61,12 @@ defineExpose({ ask });
   <dialog
     ref="dialog"
     class="dialog"
-    aria-labelledby="confirm-title"
+    :aria-labelledby="titleId"
     @close="onClose"
   >
     <div class="dialog__body">
       <h2
-        id="confirm-title"
+        :id="titleId"
         class="dialog__title"
       >
         {{ title }}

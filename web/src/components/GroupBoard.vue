@@ -21,6 +21,8 @@ const emit = defineEmits<{
   reorder: [ids: number[]];
   start: [id: number];
   stop: [id: number];
+  // Deletes the captured requests of the group; the group stays.
+  empty: [id: number];
   remove: [id: number];
   // While a tile is dragged, the caller holds back new data, so that the
   // tiles do not move under the pointer.
@@ -31,12 +33,29 @@ const announcement = ref('');
 const dragging = ref<number | null>(null);
 const over = ref<number | null>(null);
 const handles = new Map<number, HTMLButtonElement>();
+const emptyButtons = new Map<number, HTMLButtonElement>();
+
+// After emptying, the button that asked has the focus again: the dialog
+// that held it is gone.
+defineExpose({ focusEmpty: (id: number) => emptyButtons.get(id)?.focus() });
 
 // Handles are kept by group, so that the moved group's handle is found
 // after the list rendered in its new order.
 function setHandle(el: unknown, id: number) {
   if (el instanceof HTMLButtonElement) handles.set(id, el);
   else handles.delete(id);
+}
+
+function setEmpty(el: unknown, id: number) {
+  if (el instanceof HTMLButtonElement) emptyButtons.set(id, el);
+  else emptyButtons.delete(id);
+}
+
+// Deleting requests does not free room in a capture window, so a group can
+// have recorded more than it stores; the facts say both.
+function stored(g: GroupView): string {
+  if (g.captured !== null && g.captured > g.stored) return `${g.captured} recorded in the ${g.windowStarted ? '' : 'last '}window, ${g.stored} stored`;
+  return `${g.stored} stored`;
 }
 
 const ids = computed(() => props.groups.map((g) => g.id));
@@ -170,7 +189,7 @@ function dropped(g: GroupView) {
             </span>
           </template>
           <span class="board__facts">
-            <span>{{ g.stored }} stored</span>
+            <span>{{ stored(g) }}</span>
             <span>{{ dropped(g) }} not recorded</span>
             <span
               v-if="g.windowStarted"
@@ -193,6 +212,18 @@ function dropped(g: GroupView) {
               :to="{ name: 'group', params: { id: String(g.id) } }"
               :aria-label="`Edit ${g.pathPrefix}`"
             ><AppIcon name="edit" />Edit</RouterLink>
+            <button
+              :ref="(el) => setEmpty(el, g.id)"
+              type="button"
+              class="button"
+              :class="{ 'button--waiting': busy }"
+              :aria-label="`Empty ${g.pathPrefix}`"
+              :aria-disabled="busy || g.stored === 0 ? 'true' : undefined"
+              :title="g.stored === 0 ? 'Nothing is stored.' : undefined"
+              @click="!busy && g.stored > 0 && emit('empty', g.id)"
+            >
+              Empty
+            </button>
             <button
               type="button"
               class="button board__remove"
@@ -318,10 +349,16 @@ function dropped(g: GroupView) {
 
 .board__actions {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-2);
 }
 
-.board__remove {
+/* Narrower than elsewhere, so that the four stand in one row. */
+.board__actions .button {
+  padding: 0 var(--space-2);
+}
+
+.board__actions .board__remove {
   margin-left: auto;
   padding: 0 var(--space-3);
 }
