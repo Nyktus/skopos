@@ -123,10 +123,15 @@ func (w testWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// waitPending waits until the indexer reports no pending requests.
+// waitPending waits until the indexer reports no pending requests. It gives
+// up when the number stops falling, not after a fixed time: indexing large
+// text with the race detector on a busy machine is slow, but never stands
+// still.
 func waitPending(t *testing.T, x *Indexer) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	const patience = 30 * time.Second
+	deadline := time.Now().Add(patience)
+	last := int64(-1)
 	for {
 		n, err := x.Pending(t.Context())
 		if err != nil {
@@ -135,8 +140,11 @@ func waitPending(t *testing.T, x *Indexer) {
 		if n == 0 {
 			return
 		}
+		if last < 0 || n < last {
+			last, deadline = n, time.Now().Add(patience)
+		}
 		if time.Now().After(deadline) {
-			t.Fatalf("pending = %d, want 0", n)
+			t.Fatalf("pending = %d and not falling, want 0", n)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

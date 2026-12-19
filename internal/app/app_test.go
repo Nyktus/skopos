@@ -210,20 +210,64 @@ func (l brokenListener) Accept() (net.Conn, error) {
 	return nil, errors.New("accept failed")
 }
 
+// closeSignal calls closed when the listener is closed.
+type closeSignal struct {
+	net.Listener
+	closed func()
+}
+
+func (l *closeSignal) Close() error {
+	defer l.closed()
+	return l.Listener.Close()
+}
+
+// onError calls do for every record at error level, before the code that
+// logged it goes on.
+type onError struct {
+	slog.Handler
+	do func()
+}
+
+func (h onError) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h onError) Handle(_ context.Context, r slog.Record) error {
+	if r.Level >= slog.LevelError {
+		h.do()
+	}
+	return nil
+}
+
 func TestRunReportsEveryFailedListener(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	// A server that Run shuts down before it noticed its broken listener
+	// ends without an error. So Run is held where it logs the first
+	// failure, before it shuts anything down, until both servers gave up:
+	// Serve closes its listener when it returns.
+	var serving sync.WaitGroup
 	orig := listen
 	t.Cleanup(func() { listen = orig })
 	listen = func(ctx context.Context, addr string) (net.Listener, error) {
 		ln, err := orig(ctx, addr)
-		return brokenListener{ln}, err
+		if err != nil {
+			return nil, err
+		}
+		serving.Add(1)
+		return &closeSignal{Listener: brokenListener{ln}, closed: sync.OnceFunc(serving.Done)}, nil
 	}
+	gaveUp := make(chan struct{})
+	logger := slog.New(onError{slog.DiscardHandler, sync.OnceFunc(func() {
+		go func() { serving.Wait(); close(gaveUp) }()
+		select {
+		case <-gaveUp:
+		case <-ctx.Done():
+		}
+	})})
 
 	cfg := testConfig(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
 	// Run must return on its own, without the context ending, and name both
 	// listeners.
-	err := Run(ctx, cfg, slog.New(slog.DiscardHandler), nil)
+	err := Run(ctx, cfg, logger, nil)
 	if ctx.Err() != nil {
 		t.Fatal("Run waited for the context instead of returning on the failure")
 	}
