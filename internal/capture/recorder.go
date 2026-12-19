@@ -133,7 +133,7 @@ func (r *Recorder) take(e entry) entry {
 }
 
 // Resync sums the bytes the store holds again, after a change that the
-// writer did not make, such as a deleted group.
+// writer did not make, such as deleted requests.
 func (r *Recorder) Resync(ctx context.Context) error {
 	r.writeMu.Lock()
 	defer r.writeMu.Unlock()

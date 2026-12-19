@@ -49,7 +49,7 @@ func (u *Usage) Commit(written, reserved int64) {
 }
 
 // SetStored replaces the bytes in the store by a fresh sum, after the store
-// changed in other ways, such as a deleted group.
+// changed in other ways, such as deleted requests.
 func (u *Usage) SetStored(n int64) {
 	u.mu.Lock()
 	defer u.mu.Unlock()

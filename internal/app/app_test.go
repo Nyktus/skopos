@@ -754,3 +754,72 @@ func TestOpenAllClosesOnAFailedWrap(t *testing.T) {
 		}
 	}
 }
+
+// TestRunDeletesForGood sends a request with a secret, deletes it through
+// the API and waits until the files of the running process hold nothing of
+// it. The capture listener does not know the endpoints that delete.
+func TestRunDeletesForGood(t *testing.T) {
+	cfg := testConfig(t, config.EnvAdminPassword+"="+apiPassword)
+	addrs, stop := runApp(t, cfg)
+	ui, capture := "http://"+addrs[UI], "http://"+addrs[CaptureHTTP]
+	if c := apiCall(t, http.MethodPost, ui+"/api/groups", `{"path_prefix":"/hook"}`, nil); c != http.StatusCreated {
+		t.Fatalf("create: %d", c)
+	}
+	if c := apiCall(t, http.MethodPost, ui+"/api/groups/start-all", "", nil); c != http.StatusOK {
+		t.Fatalf("start-all: %d", c)
+	}
+	const secret = "SECRET-THAT-MUST-GO"
+	if c := apiCall(t, http.MethodPost, capture+"/hook/x", secret, nil); c != http.StatusOK {
+		t.Fatalf("capture: %d", c)
+	}
+	inFiles := func() bool {
+		for _, suffix := range []string{"", "-wal"} {
+			b, err := os.ReadFile(filepath.Join(cfg.DataDir, sqlite.FileName+suffix)) //nolint:gosec // G304: the directory of the test
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(b), secret) {
+				return true
+			}
+		}
+		return false
+	}
+	// wait asks until the condition holds.
+	wait := func(what string, holds func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(20 * time.Second)
+		for !holds() {
+			if time.Now().After(deadline) {
+				t.Fatalf("gave up waiting: %s", what)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	var list struct {
+		Requests []struct {
+			ID       int64 `json:"id"`
+			Analyzed bool  `json:"analyzed"`
+		} `json:"requests"`
+	}
+	wait("the request is stored and analyzed", func() bool {
+		apiCall(t, http.MethodGet, ui+"/api/requests?q=secret-that", "", &list)
+		return len(list.Requests) == 1 && list.Requests[0].Analyzed
+	})
+	if !inFiles() {
+		t.Fatal("the secret is not in the files before it is deleted; the test shows nothing")
+	}
+	path := "/api/requests/" + strconv.FormatInt(list.Requests[0].ID, 10)
+	if c := apiCall(t, http.MethodDelete, capture+path, "", nil); c != http.StatusNotFound {
+		t.Errorf("the capture listener answered %d to a deletion", c)
+	}
+	if c := apiCall(t, http.MethodGet, ui+path, "", nil); c != http.StatusOK {
+		t.Fatalf("a deletion on the capture listener had an effect: %d", c)
+	}
+	if c := apiCall(t, http.MethodDelete, ui+path, "", nil); c != http.StatusOK {
+		t.Fatalf("delete: %d", c)
+	}
+	wait("the files hold nothing of the request", func() bool { return !inFiles() })
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+}

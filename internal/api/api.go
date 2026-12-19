@@ -93,13 +93,16 @@ func Handler(opts Options) http.Handler {
 	mux.HandleFunc("GET /api/groups/{id}", a.getGroup)
 	mux.HandleFunc("PUT /api/groups/{id}", a.updateGroup)
 	mux.HandleFunc("DELETE /api/groups/{id}", a.deleteGroup)
+	mux.HandleFunc("DELETE /api/groups/{id}/requests", a.emptyGroup)
 	mux.HandleFunc("PUT /api/groups/order", a.reorderGroups)
 	mux.HandleFunc("POST /api/groups/{id}/start", a.startGroup)
 	mux.HandleFunc("POST /api/groups/{id}/stop", a.stopGroup)
 	mux.HandleFunc("POST /api/groups/start-all", a.startAll)
 	mux.HandleFunc("POST /api/groups/stop-all", a.stopAll)
 	mux.HandleFunc("GET /api/requests", a.listRequests)
+	mux.HandleFunc("POST /api/requests/delete", a.deleteRequests)
 	mux.HandleFunc("GET /api/requests/{id}", a.getRequest)
+	mux.HandleFunc("DELETE /api/requests/{id}", a.deleteRequest)
 	mux.HandleFunc("GET /api/requests/{id}/body", a.getBody)
 	mux.HandleFunc("GET /api/requests/{id}/body/decoded", a.getDecodedBody)
 	mux.HandleFunc("GET /api/requests/{id}/matches", a.matches)
@@ -267,7 +270,7 @@ func (a *api) internal(w http.ResponseWriter, r *http.Request, err error) {
 // change stays.
 func (a *api) applied(r *http.Request, err error) (captureUpdated bool, rest error) {
 	if errors.Is(err, group.ErrCaptureStale) {
-		a.logger.LogAttrs(r.Context(), slog.LevelError, "capture not updated after a change of groups",
+		a.logger.LogAttrs(r.Context(), slog.LevelError, "capture not updated after a change",
 			slog.String("pattern", r.Pattern), slog.String("error", err.Error()))
 		return false, nil
 	}

@@ -212,6 +212,11 @@ func Run(t *testing.T, f Factory) {
 		{"Search", testSearch},
 		{"ListFilters", testListFilters},
 		{"IndexFollowsDelete", testIndexFollowsDelete},
+		{"DeleteRequests", testDeleteRequests},
+		{"DeleteRequestsBounds", testDeleteRequestsBounds},
+		{"EmptyGroup", testEmptyGroup},
+		{"Purge", testPurge},
+		{"ConcurrentDeletes", testConcurrentDeletes},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) { tc.fn(open(t, f)) })

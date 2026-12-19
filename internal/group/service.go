@@ -71,8 +71,32 @@ func (s *Service) Update(ctx context.Context, id int64, spec store.GroupSpec) (s
 // Delete removes a group with its windows, requests and counts, and returns
 // the number of requests it removed.
 func (s *Service) Delete(ctx context.Context, id int64) (int64, error) {
-	n, err := s.st.DeleteGroup(ctx, id)
-	return n, s.notify(ctx, err)
+	n, err := s.st.DeleteGroup(context.WithoutCancel(ctx), id)
+	return n, s.deleted(ctx, n, err)
+}
+
+// Empty removes the requests of a group, which stays as it is, and returns
+// their number.
+func (s *Service) Empty(ctx context.Context, id int64) (int64, error) {
+	n, err := s.st.EmptyGroup(context.WithoutCancel(ctx), id)
+	return n, s.deleted(ctx, n, err)
+}
+
+// DeleteRequests removes captured requests and returns how many there were.
+func (s *Service) DeleteRequests(ctx context.Context, ids []int64) (int64, error) {
+	n, err := s.st.DeleteRequests(context.WithoutCancel(ctx), ids)
+	return n, s.deleted(ctx, n, err)
+}
+
+// deleted is notify for a deletion, which the store does in steps: one that
+// failed on the way has removed n requests, and capture and the views must
+// learn of them. For the same reason a deletion does not end with the
+// caller's context: an analyst who closes the tab ordered all of it.
+func (s *Service) deleted(ctx context.Context, n int64, err error) error {
+	if err != nil && n > 0 {
+		return errors.Join(err, s.changed(context.WithoutCancel(ctx)))
+	}
+	return s.notify(ctx, err)
 }
 
 // Reorder puts the groups in the order of ids.

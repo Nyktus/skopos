@@ -187,6 +187,10 @@ func dsn(path string, writer bool) string {
 		// Take the write lock when a transaction begins, so that a
 		// transaction never fails on upgrading a read lock.
 		q.Set("_txlock", "immediate")
+		// Overwrite what is deleted with zeros. Without it, a deleted
+		// request stays readable in the file until its pages are used
+		// again.
+		q.Add("_pragma", "secure_delete(1)")
 	} else {
 		q.Set("_query_only", "1")
 	}
@@ -202,7 +206,17 @@ func (s *Store) init(ctx context.Context) error {
 	if err := checkJournalMode(mode); err != nil {
 		return err
 	}
-	return s.migrate(ctx)
+	if err := s.migrate(ctx); err != nil {
+		return err
+	}
+	// FTS5 merges a segment on its own once a tenth of it is deleted, in
+	// the transaction that deletes; that held the write lock for seconds.
+	// Purge merges instead, in short steps. The option is kept in the
+	// database, outside the schema.
+	if _, err := s.w.ExecContext(ctx, "INSERT INTO request_text (request_text, rank) VALUES ('deletemerge', 0)"); err != nil {
+		return fmt.Errorf("configure the search index: %w", err)
+	}
+	return nil
 }
 
 // checkJournalMode refuses any mode but the write-ahead log. SQLite falls

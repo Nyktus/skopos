@@ -58,7 +58,7 @@ func (s *Store) WriteIndex(ctx context.Context, version int, entries []store.Ind
 }
 
 func writeIndexEntry(ctx context.Context, tx *sql.Tx, version int, e *store.IndexEntry) error {
-	// The request may have gone with its group since it was read; then
+	// The request may have been deleted since it was read; then
 	// nothing is inserted and the entry is discarded.
 	res, err := tx.ExecContext(ctx, `INSERT INTO request_index (request_id, version)
 		SELECT id, ? FROM requests WHERE id = ?

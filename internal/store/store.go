@@ -476,6 +476,18 @@ type IndexEntry struct {
 	HeadText, BodyText, DecodedText string
 }
 
+// PurgeState is the result of one step of Store.Purge.
+type PurgeState int
+
+const (
+	// PurgeMore means that the step did its part and more is left.
+	PurgeMore PurgeState = iota
+	// PurgeBlocked means that a reader was in the way.
+	PurgeBlocked
+	// PurgeDone means that nothing is left that Purge can remove.
+	PurgeDone
+)
+
 // Store keeps the state of Skopos. All methods are safe for concurrent use.
 type Store interface {
 	// CreateGroup adds a stopped group. It goes to the end of the order,
@@ -486,8 +498,16 @@ type Store interface {
 	// the limit it started with.
 	UpdateGroup(ctx context.Context, id int64, spec GroupSpec) (Group, error)
 	// DeleteGroup removes a group with its windows, requests and counts,
-	// and returns the number of requests it removed.
+	// and returns the number of requests it removed. Like EmptyGroup, it
+	// may remove the requests step by step.
 	DeleteGroup(ctx context.Context, id int64) (int64, error)
+	// EmptyGroup removes the requests the group holds at the time of the
+	// call. The group, its windows with what they counted, and its counts
+	// of requests that were not recorded stay. It may work in several
+	// transactions, so that a large group does not keep WriteBatch
+	// waiting; when it fails, it returns how many requests are gone
+	// already, and calling it again removes the rest.
+	EmptyGroup(ctx context.Context, id int64) (int64, error)
 	// Groups lists all groups in their order.
 	Groups(ctx context.Context) ([]Group, error)
 	// GroupRequestCounts returns the number of stored requests of each
@@ -519,6 +539,18 @@ type Store interface {
 	Request(ctx context.Context, id int64) (Request, error)
 	// Requests lists captured requests, newest first, without raw bytes.
 	Requests(ctx context.Context, f RequestFilter) ([]RequestSummary, error)
+	// DeleteRequests removes at most MaxListRequests requests and returns
+	// how many there were; an ID without a request is no error. A window
+	// keeps what it counted, so that deleting makes no room in it. It may
+	// work in several transactions, as EmptyGroup.
+	DeleteRequests(ctx context.Context, ids []int64) (int64, error)
+	// Purge removes what deleted requests left behind in the files of the
+	// store, such as their text in the index of the search, as far as the
+	// store can, in steps that keep WriteBatch waiting only for a moment. The caller calls it
+	// again until it reports PurgeDone, at once after PurgeMore and after
+	// a pause after PurgeBlocked. It keeps no state of its own, so that a
+	// purge that a restart interrupted goes on.
+	Purge(ctx context.Context) (PurgeState, error)
 	// IndexBacklog returns, in ascending order, at most limit IDs above
 	// after of requests that have no index entry of this version.
 	IndexBacklog(ctx context.Context, version int, after int64, limit int) ([]int64, error)

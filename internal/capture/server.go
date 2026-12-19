@@ -199,16 +199,15 @@ func (s *Server) Close(ctx context.Context) error {
 
 // Changed brings the capture role up to date after groups changed, as the
 // callback of group.Service: the router reloads the groups, and the sum of
-// stored bytes is taken again, because a deleted group took its requests
-// with it.
+// stored bytes is taken again, because requests may have been deleted. One
+// failing does not keep the other from being done: without a fresh sum,
+// storage would stay full although there is room.
 func (s *Server) Changed(ctx context.Context) error {
-	if err := s.router.Reload(ctx); err != nil {
-		return err
-	}
+	rerr := s.router.Reload(ctx)
 	if err := s.rec.Resync(ctx); err != nil {
-		return fmt.Errorf("capture: %w", err)
+		return errors.Join(rerr, fmt.Errorf("capture: %w", err))
 	}
-	return nil
+	return rerr
 }
 
 // SettingsChanged brings the capture role up to date after the settings

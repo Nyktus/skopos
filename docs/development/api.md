@@ -13,7 +13,8 @@ Package `internal/api` serves the JSON API under `/api/` on the UI listener. The
 
 - Every answer but a download of captured bytes is `application/json`, errors of downloads included, with `<`, `>`, `&`, U+2028 and U+2029 escaped. Errors have the form `{"error":{"code":"…","message":"…"}}`. Messages are fixed sentences and never repeat the input, so that a client can show them as they are.
 - Members are in `snake_case`. Times are RFC 3339 in UTC with microseconds, the precision of the store.
-- A change to the groups or the settings that the store accepted, but the capture role in the process did not take over, is a success: the answer carries `"capture_updated": false`, and the log says why. The change stays.
+- A deletion of requests answers `{"deleted_requests": n, "capture_updated": true}`. It goes on when the client goes away. A large one runs in steps; when it fails on the way, the answer is a `500`, part of the requests is gone, and sending it again deletes the rest. The log names the kind and the number, never a captured byte.
+- A change to the groups, the settings or the stored requests that the store accepted, but the capture role in the process did not take over, is a success: the answer carries `"capture_updated": false`, and the log says why. The change stays.
 
 ## Captured bytes
 
@@ -61,12 +62,15 @@ Package `internal/api` serves the JSON API under `/api/` on the UI listener. The
 |---|---|---|
 | GET | `/api/groups` | All groups in their order, with their number of stored requests, the open capture window (`window`) and, while stopped, the last one (`last_window`) |
 | POST | `/api/groups` | Create a group; only `path_prefix` is required |
-| GET, PUT, DELETE | `/api/groups/{id}` | Read, replace (every setting required), delete |
+| GET, PUT, DELETE | `/api/groups/{id}` | Read, replace (every setting required), delete with its requests |
+| DELETE | `/api/groups/{id}/requests` | Empty a group: delete the requests it holds. The group, its order, its capture window with what it counted, and its counts stay; a running group goes on recording |
 | PUT | `/api/groups/order` | New order, `{"ids":[…]}` naming every group once |
 | POST | `/api/groups/{id}/start`, `/stop` | Start or stop one group |
 | POST | `/api/groups/start-all`, `/stop-all` | Start or stop every group |
 | GET | `/api/requests?group=&before=&after=&limit=` and the filters | Captured requests, newest first; `after` lists only newer ones, `next_before` continues the list. Filters: `q`, `method`, `since`, `until`, `body_min`, `body_max`, `finding`, `anomaly`, `ja4`, `client` (see [search.md](search.md)) |
+| POST | `/api/requests/delete` | Delete a selection, `{"ids":[…]}` with 1 to 1000 IDs; an ID that is gone already is no error |
 | GET | `/api/requests/{id}` | One request: summary, head, trailing bytes, structure, anomalies, findings, exports |
+| DELETE | `/api/requests/{id}` | Delete one request; `404` if there is none |
 | GET | `/api/requests/{id}/body`, `/body/decoded` | The body as stored, or decoded |
 | GET | `/api/requests/{id}/matches?q=` | Where a search term occurs in the parts the search covers |
 | GET | `/api/requests/{id}/raw` | Every byte Skopos kept of the request, as it arrived |
@@ -77,7 +81,7 @@ Package `internal/api` serves the JSON API under `/api/` on the UI listener. The
 
 ## Live updates
 
-`GET /api/events` keeps the response open and sends an event named `change` whenever data changed, with the kinds as a JSON array: `requests` (new requests are stored), `groups` (a group was changed through the API, including the requests a deleted group took with it; the counts of a capture window and a stop at its limit come with `requests`, because they change with every stored request) and `status` (stored bytes or counts of requests that were not recorded). An event carries no data of its own and never a byte of a captured request: the client reads the data through the endpoints above. The stream reads nothing from the store, so it never holds a read transaction open.
+`GET /api/events` keeps the response open and sends an event named `change` whenever data changed, with the kinds as a JSON array: `requests` (new requests are stored), `groups` (a group was changed or requests were deleted through the API; the counts of a capture window and a stop at its limit come with `requests`, because they change with every stored request) and `status` (stored bytes or counts of requests that were not recorded). An event carries no data of its own and never a byte of a captured request: the client reads the data through the endpoints above. The stream reads nothing from the store, so it never holds a read transaction open.
 
 - In one process, the capture role reports every batch it wrote and the group service every change. Separate processes will report through the database; the stream stays the same.
 - A stream sends at most one event per second. The first change after a quiet second goes out at once; later ones are merged into the next event, so that a stream that cannot keep up costs no memory and a busy capture listener does not flood the UI with reads.

@@ -5,7 +5,8 @@
 // what the list filters and searches by: the codes of findings and anomalies
 // and the text of the search. It runs apart from the writer of the capture
 // role, so that the analysis never slows down capturing, and it analyzes
-// stored requests again when the analysis changes.
+// stored requests again when the analysis changes. After a deletion, it also
+// has the store purge what the deleted requests left behind.
 package indexer
 
 import (
@@ -30,6 +31,13 @@ const (
 // retryAfter is the pause after a failure of the store; tests shorten it.
 var retryAfter = 5 * time.Second
 
+// purgeRetry is the pause before the next step of a purge that a reader of
+// the store is in the way of; tests shorten it.
+var purgeRetry = time.Second
+
+// maxPurgeRetry bounds the growing pause between purges that fail.
+const maxPurgeRetry = 5 * time.Minute
+
 // Options configure an Indexer.
 type Options struct {
 	Store store.Store
@@ -47,6 +55,8 @@ type Options struct {
 type Indexer struct {
 	opts Options
 	wake chan struct{}
+	// purge is set while the store may hold remains of deleted requests.
+	purge atomic.Bool
 	// done is the highest ID up to which every request is indexed or gone.
 	done atomic.Int64
 	// started is set once the first look at the backlog has placed done.
@@ -58,7 +68,16 @@ func New(opts Options) *Indexer {
 	if opts.Store == nil || opts.Derive == nil || opts.Logger == nil || opts.Version <= 0 {
 		panic("indexer: store, derive, logger and a version are required")
 	}
-	return &Indexer{opts: opts, wake: make(chan struct{}, 1)}
+	x := &Indexer{opts: opts, wake: make(chan struct{}, 1)}
+	// The process before may have stopped before it was done.
+	x.purge.Store(true)
+	return x
+}
+
+// Purge tells the indexer that requests were deleted. It never blocks.
+func (x *Indexer) Purge() {
+	x.purge.Store(true)
+	x.Wake()
 }
 
 // Wake tells the indexer that requests were stored. It never blocks.
@@ -75,67 +94,129 @@ func (x *Indexer) Pending(ctx context.Context) (int64, error) {
 	return x.opts.Store.CountRequests(ctx, x.done.Load())
 }
 
-// Run indexes the backlog, then whatever Wake announces, until ctx ends.
+// Run indexes the backlog, then whatever Wake announces, until ctx ends. It
+// takes turns between a batch of the backlog and a step of a purge, so that
+// neither waits for the end of the other: a backlog can be long, or grow as
+// fast as it is worked off.
 func (x *Indexer) Run(ctx context.Context) {
+	var (
+		backlog  = true // the backlog may hold something
+		indexAt  time.Time
+		purgeAt  time.Time
+		failures int // of the purge, in a row
+	)
 	for {
-		if err := x.catchUp(ctx); err != nil {
-			if ctx.Err() != nil {
+		select {
+		case <-x.wake:
+			backlog = true
+		default:
+		}
+		if backlog && !time.Now().Before(indexAt) {
+			more, err := x.batch(ctx)
+			switch {
+			case ctx.Err() != nil:
 				return
+			case err != nil:
+				x.opts.Logger.LogAttrs(ctx, slog.LevelError, "analysis of stored requests failed; trying again",
+					slog.String("error", err.Error()))
+				indexAt = time.Now().Add(retryAfter)
+			default:
+				backlog = more
 			}
-			x.opts.Logger.LogAttrs(ctx, slog.LevelError, "analysis of stored requests failed; trying again",
-				slog.String("error", err.Error()))
-			select {
-			case <-ctx.Done():
+		}
+		if x.purge.Load() && !time.Now().Before(purgeAt) {
+			pause, err := x.purgeStep(ctx)
+			switch {
+			case ctx.Err() != nil:
 				return
-			case <-time.After(retryAfter):
+			case err != nil:
+				// What was deleted is still in the files, so this never
+				// gives up, but a failure that lasts does not fill the log.
+				pause = min(retryAfter<<min(failures, 10), maxPurgeRetry)
+				failures++
+				x.opts.Logger.LogAttrs(ctx, slog.LevelError, "removing the remains of deleted requests failed; trying again",
+					slog.String("error", err.Error()), slog.Duration("after", pause))
+			default:
+				failures = 0
 			}
-			continue
+			purgeAt = time.Now().Add(pause)
+		}
+
+		// Sleep until something is due; without a timer when nothing is.
+		var due <-chan time.Time
+		next, waiting := time.Time{}, false
+		if backlog {
+			next, waiting = indexAt, true
+		}
+		if x.purge.Load() && (!waiting || purgeAt.Before(next)) {
+			next, waiting = purgeAt, true
+		}
+		if waiting {
+			wait := time.Until(next)
+			if wait <= 0 {
+				continue
+			}
+			due = time.After(wait)
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-x.wake:
+			backlog = true
+		case <-due:
 		}
 	}
 }
 
-// catchUp indexes every request that is due, batch by batch.
-func (x *Indexer) catchUp(ctx context.Context) error {
-	for ctx.Err() == nil {
-		// The newest request is read before the backlog: when nothing is
-		// due, every request up to it is indexed. Read after, it could be
-		// a request that arrived in between and was never looked at.
-		var newest int64
-		if !x.started.Load() {
-			list, err := x.opts.Store.Requests(ctx, store.RequestFilter{Limit: 1})
-			if err != nil {
-				return err
-			}
-			if len(list) > 0 {
-				newest = list[0].ID
-			}
-		}
-		ids, err := x.opts.Store.IndexBacklog(ctx, x.opts.Version, x.done.Load(), batchRequests)
+// purgeStep lets the store do one step and returns how long to wait before
+// the next one.
+func (x *Indexer) purgeStep(ctx context.Context) (time.Duration, error) {
+	// Cleared before the step: a deletion during it sets it again.
+	x.purge.Store(false)
+	state, err := x.opts.Store.Purge(ctx)
+	if err == nil && state == store.PurgeDone {
+		return 0, nil
+	}
+	x.purge.Store(true)
+	if state == store.PurgeBlocked {
+		return purgeRetry, err
+	}
+	return 0, err
+}
+
+// batch indexes the next requests that are due and reports whether there
+// were any.
+func (x *Indexer) batch(ctx context.Context) (bool, error) {
+	// The newest request is read before the backlog: when nothing is due,
+	// every request up to it is indexed. Read after, it could be a request
+	// that arrived in between and was never looked at.
+	var newest int64
+	if !x.started.Load() {
+		list, err := x.opts.Store.Requests(ctx, store.RequestFilter{Limit: 1})
 		if err != nil {
-			return err
+			return false, err
 		}
-		if len(ids) == 0 {
-			if !x.started.Load() {
-				// Pending must not count requests that were indexed
-				// before the start.
-				x.done.Store(max(x.done.Load(), newest))
-				x.started.Store(true)
-			}
-			return nil
-		}
-		// Every request between done and the first due one is indexed.
-		x.done.Store(ids[0] - 1)
-		x.started.Store(true)
-		if err := x.index(ctx, ids); err != nil {
-			return err
+		if len(list) > 0 {
+			newest = list[0].ID
 		}
 	}
-	return ctx.Err()
+	ids, err := x.opts.Store.IndexBacklog(ctx, x.opts.Version, x.done.Load(), batchRequests)
+	if err != nil {
+		return false, err
+	}
+	if len(ids) == 0 {
+		if !x.started.Load() {
+			// Pending must not count requests that were indexed before the
+			// start.
+			x.done.Store(max(x.done.Load(), newest))
+			x.started.Store(true)
+		}
+		return false, nil
+	}
+	// Every request between done and the first due one is indexed.
+	x.done.Store(ids[0] - 1)
+	x.started.Store(true)
+	return true, x.index(ctx, ids)
 }
 
 // index analyzes the requests and writes their entries in transactions of
@@ -163,7 +244,7 @@ func (x *Indexer) index(ctx context.Context, ids []int64) error {
 		req, err := x.opts.Store.Request(ctx, id)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
-			// Deleted with its group since the backlog was read.
+			// Deleted since the backlog was read.
 		case err != nil:
 			return err
 		default:

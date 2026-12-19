@@ -25,6 +25,39 @@ type spy struct {
 	writes  [][]store.IndexEntry
 	fail    int // the next fail writes fail
 	missing map[int64]bool
+	// purge, if set, answers Purge instead of the store; purges counts
+	// the calls.
+	purge  func(call int) (store.PurgeState, error)
+	purges int
+}
+
+func (s *spy) Purge(ctx context.Context) (store.PurgeState, error) {
+	s.mu.Lock()
+	s.purges++
+	n, f := s.purges, s.purge
+	s.mu.Unlock()
+	if f == nil {
+		return s.Store.Purge(ctx)
+	}
+	return f(n)
+}
+
+// waitPurges waits for the n-th call of Purge.
+func (f *fixture) waitPurges(n int) {
+	f.t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		f.st.mu.Lock()
+		got := f.st.purges
+		f.st.mu.Unlock()
+		if got >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			f.t.Fatalf("%d steps of purging, want %d", got, n)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func (s *spy) WriteIndex(ctx context.Context, version int, entries []store.IndexEntry) error {
@@ -313,5 +346,165 @@ func TestRecordsAFailedAnalysis(t *testing.T) {
 	waitPending(t, x)
 	if v := f.versions()[later[0]]; v != 1 {
 		t.Errorf("request after the failure has version %d", v)
+	}
+}
+
+// The store is purged at the start, because the process before may have
+// stopped before it was done, and after every deletion, step by step until
+// nothing is left.
+func TestPurgesAtTheStartAndAfterDeletions(t *testing.T) {
+	f := newFixture(t)
+	f.st.purge = func(call int) (store.PurgeState, error) {
+		if call == 3 || call >= 5 {
+			return store.PurgeDone, nil
+		}
+		return store.PurgeMore, nil
+	}
+	x, _ := f.start(1, derive, nil)
+	f.waitPurges(3)
+	// New requests alone do not purge.
+	f.write(1)
+	x.Wake()
+	waitPending(t, x)
+	f.st.mu.Lock()
+	if f.st.purges != 3 {
+		t.Errorf("%d steps, want 3: the store said it was done", f.st.purges)
+	}
+	f.st.mu.Unlock()
+	x.Purge()
+	f.waitPurges(5)
+}
+
+// New requests are indexed between two steps, not after the last one.
+func TestIndexesWhilePurging(t *testing.T) {
+	f := newFixture(t)
+	var finish atomic.Bool
+	f.st.purge = func(int) (store.PurgeState, error) {
+		if finish.Load() {
+			return store.PurgeDone, nil
+		}
+		return store.PurgeMore, nil
+	}
+	x, _ := f.start(1, derive, nil)
+	f.waitPurges(2)
+	ids := f.write(1)
+	x.Wake()
+	waitPending(t, x)
+	if v := f.versions()[ids[0]]; v != 1 {
+		t.Errorf("request has version %d while purging", v)
+	}
+	finish.Store(true)
+}
+
+// A long backlog does not hold up the purge: what an analyst deleted must
+// not stay in the files until everything else is analyzed.
+func TestPurgesDuringTheBacklog(t *testing.T) {
+	f := newFixture(t)
+	f.write(3 * batchRequests)
+	finish := make(chan struct{})
+	held := make(chan struct{}, 1)
+	// The analysis stops in its second batch until the test has seen a
+	// step of the purge, which must come before that batch.
+	var seen atomic.Int32
+	slow := func(r store.Request) store.IndexEntry {
+		if seen.Add(1) == batchRequests+1 {
+			held <- struct{}{}
+			<-finish
+		}
+		return derive(r)
+	}
+	x, _ := f.start(1, slow, nil)
+	<-held
+	f.st.mu.Lock()
+	if f.st.purges == 0 {
+		t.Error("no step of the purge before the second batch")
+	}
+	f.st.mu.Unlock()
+	close(finish)
+	waitPending(t, x)
+}
+
+// While the analysis keeps failing, the purge goes on.
+func TestPurgesWhileTheAnalysisFails(t *testing.T) {
+	f := newFixture(t)
+	f.write(1)
+	f.st.fail = 1 // and the next try is retryAfter away
+	f.st.purge = func(call int) (store.PurgeState, error) {
+		if call >= 5 {
+			return store.PurgeDone, nil
+		}
+		return store.PurgeMore, nil
+	}
+	start := time.Now()
+	f.start(1, derive, nil)
+	f.waitPurges(5)
+	if d := time.Since(start); d >= retryAfter {
+		t.Errorf("the purge waited %s, as long as the analysis", d)
+	}
+}
+
+// A reader in the way makes the next step wait a little. A failure makes it
+// wait longer each time, but never ends the purge: new requests do not bring
+// it forward, and it goes on without another deletion.
+func TestPurgeWaitsAndTriesAgain(t *testing.T) {
+	oldPurge, oldRetry := purgeRetry, retryAfter
+	purgeRetry, retryAfter = 20*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { purgeRetry, retryAfter = oldPurge, oldRetry })
+	f := newFixture(t)
+	var (
+		mu    sync.Mutex
+		times []time.Time
+	)
+	f.st.purge = func(call int) (store.PurgeState, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		times = append(times, time.Now())
+		switch call {
+		case 1:
+			return store.PurgeBlocked, nil
+		case 2, 3:
+			return store.PurgeMore, errors.New("disk full")
+		}
+		return store.PurgeDone, nil
+	}
+	x, _ := f.start(1, derive, nil)
+	f.waitPurges(2)
+	for range 5 {
+		f.write(1)
+		x.Wake()
+		waitPending(t, x)
+	}
+	f.waitPurges(4)
+	mu.Lock()
+	defer mu.Unlock()
+	for i, want := range []time.Duration{purgeRetry, retryAfter, 2 * retryAfter} {
+		if got := times[i+1].Sub(times[i]); got < want {
+			t.Errorf("step %d came after %s, want %s or more", i+2, got, want)
+		}
+	}
+}
+
+// A request deleted between the look at the backlog and the writing of its
+// entry is no failure, and nothing stays pending.
+func TestDeletedBeforeItsEntryIsWritten(t *testing.T) {
+	f := newFixture(t)
+	ids := f.write(5)
+	gone := func(r store.Request) store.IndexEntry {
+		if r.ID == ids[1] {
+			if n, err := f.st.DeleteRequests(t.Context(), []int64{ids[1], ids[3]}); err != nil || n != 2 {
+				t.Errorf("DeleteRequests = %d, %v", n, err)
+			}
+		}
+		return derive(r)
+	}
+	x, _ := f.start(1, gone, nil)
+	waitPending(t, x)
+	v := f.versions()
+	if len(v) != 3 || v[ids[0]] != 1 || v[ids[2]] != 1 || v[ids[4]] != 1 {
+		t.Errorf("versions = %v", v)
+	}
+	list, err := f.st.Requests(t.Context(), store.RequestFilter{Limit: 10, Finding: "seen"})
+	if err != nil || len(list) != 3 {
+		t.Errorf("found %d, %v, want the 3 that are left", len(list), err)
 	}
 }

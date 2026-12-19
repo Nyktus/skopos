@@ -123,31 +123,6 @@ func (s *Store) UpdateGroup(ctx context.Context, id int64, spec store.GroupSpec)
 	return g, err
 }
 
-// DeleteGroup removes a group; the schema removes its windows, requests and
-// counts with it. The requests are counted in the same transaction, so that
-// the number is what was removed.
-func (s *Store) DeleteGroup(ctx context.Context, id int64) (int64, error) {
-	var removed int64
-	err := s.tx(ctx, func(tx *sql.Tx) error {
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM requests WHERE group_id = ?", id).Scan(&removed); err != nil {
-			return err
-		}
-		var pos int64
-		err := tx.QueryRowContext(ctx, "DELETE FROM groups WHERE id = ? RETURNING position", id).Scan(&pos)
-		if errors.Is(err, sql.ErrNoRows) {
-			return store.ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		return shift(ctx, tx, pos+1, -1)
-	})
-	if err != nil {
-		return 0, err
-	}
-	return removed, nil
-}
-
 // GroupRequestCounts counts the requests of each group on the index
 // requests_group, without reading a row.
 func (s *Store) GroupRequestCounts(ctx context.Context) (map[int64]int64, error) {

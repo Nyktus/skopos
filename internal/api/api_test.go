@@ -774,7 +774,10 @@ func TestEveryRouteBehindTheUIChecks(t *testing.T) {
 		{http.MethodGet, "/api/requests?ja4=t13d1516h2_8daaf6152771_e5627efa2ab1"},
 		{http.MethodGet, "/api/requests?client=192.0.2.1"},
 		{http.MethodGet, "/api/nope"},
-		// Last, so that the group exists for the others.
+		// Last, so that the request and the group exist for the others.
+		{http.MethodPost, "/api/requests/delete"},
+		{http.MethodDelete, fmt.Sprintf("/api/requests/%d", id)},
+		{http.MethodDelete, fmt.Sprintf("/api/groups/%d/requests", g.ID)},
 		{http.MethodDelete, fmt.Sprintf("/api/groups/%d", g.ID)},
 	}
 	send := func(method, path, host string, headers ...string) *httptest.ResponseRecorder {

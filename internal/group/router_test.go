@@ -437,3 +437,53 @@ func TestServiceErrors(t *testing.T) {
 		t.Error("service without capture failed")
 	}
 }
+
+// partStore fails every deletion after some requests are gone, and reports
+// whether the context it was called with had ended.
+type partStore struct {
+	store.Store
+	removed int64
+	ended   bool
+}
+
+func (s *partStore) fail(ctx context.Context) (int64, error) {
+	s.ended = ctx.Err() != nil
+	return s.removed, errors.New("disk full")
+}
+
+func (s *partStore) DeleteGroup(ctx context.Context, _ int64) (int64, error) { return s.fail(ctx) }
+
+func (s *partStore) EmptyGroup(ctx context.Context, _ int64) (int64, error) { return s.fail(ctx) }
+
+func (s *partStore) DeleteRequests(ctx context.Context, _ []int64) (int64, error) { return s.fail(ctx) }
+
+// TestPartialDeletionIsTold: a deletion that failed on the way has removed
+// requests, so capture and the views are told; and it does not stop because
+// the client went away.
+func TestPartialDeletionIsTold(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, removed := range []int64{0, 3} {
+		st := &partStore{removed: removed}
+		calls := int64(0)
+		svc := NewService(st, func(context.Context) error { calls++; return nil })
+		for what, del := range map[string]func() (int64, error){
+			"Delete":         func() (int64, error) { return svc.Delete(ctx, 1) },
+			"Empty":          func() (int64, error) { return svc.Empty(ctx, 1) },
+			"DeleteRequests": func() (int64, error) { return svc.DeleteRequests(ctx, []int64{1}) },
+		} {
+			calls = 0
+			n, err := del()
+			if n != removed || err == nil || errors.Is(err, ErrCaptureStale) {
+				t.Errorf("%s = %d, %v", what, n, err)
+			}
+			if want := min(removed, 1); calls != want {
+				t.Errorf("%s with %d removed told capture %d times, want %d", what, removed, calls, want)
+			}
+			if st.ended {
+				t.Errorf("%s ended with the context of the client", what)
+			}
+		}
+	}
+}

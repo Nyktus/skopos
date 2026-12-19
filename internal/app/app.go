@@ -206,8 +206,11 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 		}
 		// Every change of the groups is published, also one that the
 		// capture role failed to take over: the store has it.
+		// Any of them may have deleted requests, so the indexer looks
+		// for what they left behind.
 		publish := func(ctx context.Context) error {
 			defer hub.Publish(events.Groups | events.Requests | events.Status)
+			defer idx.Purge()
 			if changed != nil {
 				return changed(ctx)
 			}

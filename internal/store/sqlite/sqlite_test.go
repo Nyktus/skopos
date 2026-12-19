@@ -170,7 +170,7 @@ func TestConnectionSettings(t *testing.T) {
 	}{
 		{"writer", s.w, map[string]string{
 			"journal_mode": "wal", "foreign_keys": "1", "synchronous": "1", "temp_store": "2",
-			"trusted_schema": "0", "busy_timeout": "5000", "query_only": "0",
+			"trusted_schema": "0", "busy_timeout": "5000", "query_only": "0", "secure_delete": "1",
 		}},
 		{"reader", s.r, map[string]string{
 			"journal_mode": "wal", "foreign_keys": "1", "synchronous": "1", "temp_store": "2",
@@ -189,6 +189,11 @@ func TestConnectionSettings(t *testing.T) {
 	}
 	if _, err := s.r.ExecContext(t.Context(), "DELETE FROM groups"); err == nil {
 		t.Error("the reader pool can write")
+	}
+	// With its default, FTS5 merges inside the transaction that deletes.
+	var deletemerge int
+	if err := s.r.QueryRowContext(t.Context(), "SELECT v FROM request_text_config WHERE k = 'deletemerge'").Scan(&deletemerge); err != nil || deletemerge != 0 {
+		t.Errorf("deletemerge = %d, %v, want 0", deletemerge, err)
 	}
 }
 

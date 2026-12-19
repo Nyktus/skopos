@@ -276,23 +276,6 @@ func (a *api) updateGroup(w http.ResponseWriter, r *http.Request) {
 	a.answerGroup(w, r, http.StatusOK, id, updated)
 }
 
-func (a *api) deleteGroup(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok || !decode(w, r, &struct{}{}, true) {
-		return
-	}
-	n, err := a.groups.Delete(r.Context(), id)
-	updated, err := a.applied(r, err)
-	if err != nil {
-		a.fail(w, r, err, "")
-		return
-	}
-	writeJSON(w, http.StatusOK, struct {
-		DeletedRequests int64 `json:"deleted_requests"`
-		CaptureUpdated  bool  `json:"capture_updated"`
-	}{n, updated})
-}
-
 func (a *api) reorderGroups(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		IDs *[]int64 `json:"ids"`
