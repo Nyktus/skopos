@@ -284,10 +284,11 @@ func (a *api) matches(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid", err.Error())
 		return
 	}
-	req, ok := a.request(w, r)
+	p, ok := a.parts(w, r)
 	if !ok {
 		return
 	}
+	req := p.req
 	out := struct {
 		Matches []matchJSON `json:"matches"`
 		Count   int         `json:"count"`
@@ -300,11 +301,12 @@ func (a *api) matches(w http.ResponseWriter, r *http.Request) {
 		out.Count += n
 	}
 	find(inHead, req.Head)
-	find(inBody, searchedPart(req.Body))
-	h := rawhttp.ParseHead(req.Head)
-	if framingOf(&h) == framingChunked {
-		c := rawhttp.DecodeChunked(req.Body)
-		find(string(analysis.InBodyDecoded), searchedPart(c.Data))
+	find(inBody, search.BodyPart(req.Body))
+	if p.chunked != nil {
+		find(string(analysis.InBodyDecoded), search.BodyPart(p.chunked.Data))
+	}
+	if d := p.decompressed; d != nil {
+		find(string(analysis.InBodyDecompressed), search.DecompressedPart(d.Data, len(req.Body)))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -323,12 +325,28 @@ func (a *api) request(w http.ResponseWriter, r *http.Request) (store.Request, bo
 	return req, true
 }
 
-func (a *api) getRequest(w http.ResponseWriter, r *http.Request) {
+// parts reads a captured request and takes it apart, its content codings
+// included.
+func (a *api) parts(w http.ResponseWriter, r *http.Request) (*parts, bool) {
 	req, ok := a.request(w, r)
+	if !ok {
+		return nil, false
+	}
+	p := partsOf(req)
+	if err := a.decompress(r.Context(), p); err != nil {
+		// The client is gone, or the server shuts down.
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "the request was ended")
+		return nil, false
+	}
+	return p, true
+}
+
+func (a *api) getRequest(w http.ResponseWriter, r *http.Request) {
+	p, ok := a.parts(w, r)
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, detailOf(req))
+	writeJSON(w, http.StatusOK, detailOf(p))
 }
 
 func (a *api) getBody(w http.ResponseWriter, r *http.Request) {
@@ -353,6 +371,21 @@ func (a *api) getDecodedBody(w http.ResponseWriter, r *http.Request) {
 	// the detail of the request says how far it went.
 	c := rawhttp.DecodeChunked(req.Body)
 	serveBytes(w, r, export.BodyFileName(req.ID, true), c.Data)
+}
+
+// getDecompressedBody serves what came out of the content codings, also of a
+// body that was cut off or broken; the detail of the request says how far it
+// went and whether a coding is left.
+func (a *api) getDecompressedBody(w http.ResponseWriter, r *http.Request) {
+	p, ok := a.parts(w, r)
+	if !ok {
+		return
+	}
+	if p.decompressed == nil || p.decompressed.Undone == 0 {
+		writeError(w, http.StatusConflict, "conflict", "the body was not decompressed")
+		return
+	}
+	serveBytes(w, r, export.DecompressedFileName(p.req.ID), p.decompressed.Data)
 }
 
 // getRaw serves every byte Skopos kept of the request, as it arrived: the

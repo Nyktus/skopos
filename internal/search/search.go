@@ -4,8 +4,8 @@
 // Package search defines what the search over captured requests finds and
 // where: text, as strings(1) finds it, in the head, in the first
 // IndexedBodyBytes of the body as received and of the decoded data of a
-// chunked body. Letters A to Z match in either case; every other byte
-// matches exactly.
+// chunked body, and in the beginning of a decompressed body. Letters A to Z
+// match in either case; every other byte matches exactly.
 //
 // Text is every run of characters that are valid UTF-8 and not control
 // characters. A search term is text itself, so every place it occurs in the
@@ -22,9 +22,9 @@ import (
 	"unicode/utf8"
 )
 
-// Version changes whenever Text changes what it returns for the same bytes,
-// so that the index of stored requests is built again.
-const Version = 1
+// Version changes whenever Text or the parts that are searched change, so
+// that the index of stored requests is built again.
+const Version = 2
 
 // Limits of the search.
 const (
@@ -36,7 +36,25 @@ const (
 	// IndexedBodyBytes of a body, as received and decoded, are searched:
 	// what the detail of a request shows of it.
 	IndexedBodyBytes = 64 << 10
+	// MaxIndexRatio bounds the decompressed bytes that are searched to this
+	// many times the stored body. 30 stored bytes can expand to 64 KiB, so
+	// without it a sender could fill the disk with the index while the
+	// limit of stored bytes is far away. Text and JSON shrink to a tenth or
+	// so and stay searchable.
+	MaxIndexRatio = 16
 )
+
+// BodyPart returns the part of a body that is searched, as received or
+// decoded from its chunks.
+func BodyPart(b []byte) []byte {
+	return b[:min(len(b), IndexedBodyBytes)]
+}
+
+// DecompressedPart returns the part of a decompressed body that is searched;
+// stored is the size of the stored body it comes from.
+func DecompressedPart(b []byte, stored int) []byte {
+	return b[:min(len(b), IndexedBodyBytes, MaxIndexRatio*stored)]
+}
 
 // Errors of ParseTerm. Their texts are fixed sentences.
 var (

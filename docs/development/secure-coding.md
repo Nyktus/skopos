@@ -7,7 +7,7 @@ Skopos exists to receive hostile input and show it to people. Every byte of a ca
 - Read with limits. Every reader of request data has a byte limit; nothing reads to the end of an unbounded stream. Header size, body size, line length, number of headers and connection time are configured and enforced.
 - Set `ReadHeaderTimeout`, `ReadTimeout`, `IdleTimeout` and `MaxHeaderBytes` on every server. A slow client must not hold a connection open indefinitely.
 - Record the real size, store at most the configured number of bytes, and mark what was truncated.
-- Decompress only for analysis, never in place of the original bytes, and only up to a limit on the decompressed size. Stop at the limit and record that it was reached. The ratio of decompressed to compressed size is a finding in its own right.
+- Decompress only for analysis, never in place of the original bytes, and only up to a limit on the decompressed size. Limit the compressed bytes read as well, because data can cost time and yield nothing. Stop at the limit and record that it was reached. The ratio of decompressed to compressed size is a finding in its own right.
 - Keep the raw bytes as they arrived. The parsed view is derived from them and never replaces them.
 - Answer before the store has finished writing. Capturing hands the request to a bounded queue; when the queue is full, the request is dropped and counted.
 - Every request that is not recorded gets the same response, so that a sender cannot learn the state of a group.
@@ -72,5 +72,6 @@ Skopos exists to receive hostile input and show it to people. Every byte of a ca
 ## Dependencies and supply chain
 
 - Prefer the standard library. A new dependency needs a reason and the approval of a maintainer.
+- A dependency that reads captured bytes runs as plain Go: no cgo, and no assembly or `unsafe` where a build tag can turn them off, so that an error is a panic that can be recovered.
 - Pin every tool in the `Makefile` and every package version exactly. In `web/`, packages must be at least seven days old (`min-release-age=7`) and install scripts are disabled.
 - Pin base images by digest.

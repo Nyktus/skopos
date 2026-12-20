@@ -471,9 +471,10 @@ type IndexEntry struct {
 	// underscores, at most MaxCodes each.
 	Findings  []string
 	Anomalies []string
-	// HeadText, BodyText and DecodedText are the text of the head, of the
-	// body as received and of the decoded data of a chunked body.
-	HeadText, BodyText, DecodedText string
+	// HeadText, BodyText, DecodedText and DecompressedText are the text of
+	// the head, of the body as received, of the decoded data of a chunked
+	// body and of the body without its content codings.
+	HeadText, BodyText, DecodedText, DecompressedText string
 }
 
 // PurgeState is the result of one step of Store.Purge.
@@ -622,7 +623,7 @@ func (e *IndexEntry) Check() error {
 			}
 		}
 	}
-	for _, t := range []string{e.HeadText, e.BodyText, e.DecodedText} {
+	for _, t := range []string{e.HeadText, e.BodyText, e.DecodedText, e.DecompressedText} {
 		if len(t) > MaxIndexTextBytes || !ValidText(t) {
 			return fmt.Errorf("%w: index text must be valid UTF-8 without NUL, at most %d bytes", ErrInvalid, MaxIndexTextBytes)
 		}

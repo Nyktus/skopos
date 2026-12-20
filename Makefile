@@ -8,6 +8,11 @@ GOLANGCI_LINT := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$
 GOVULNCHECK   := go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 GITLEAKS      := go run github.com/zricethezav/gitleaks/v8@$(GITLEAKS_VERSION)
 
+# The zstd decoder reads hostile bytes. These tags replace its assembly and
+# unsafe code by plain Go, where an error is a panic that Skopos recovers from
+# and not a read or write out of bounds. The Dockerfile sets the same tags.
+GO_TAGS := noasm,nounsafe
+
 .DEFAULT_GOAL := help
 
 .PHONY: help
@@ -16,7 +21,7 @@ help: ## Show this help
 
 .PHONY: test
 test: ## Run unit tests with the race detector
-	go test -race -count=1 ./...
+	go test -tags=$(GO_TAGS) -race -count=1 ./...
 
 .PHONY: lint
 lint: ## Run linters and formatting checks
@@ -28,7 +33,7 @@ fmt: ## Format the code
 
 .PHONY: vuln
 vuln: ## Scan the dependencies for known vulnerabilities
-	$(GOVULNCHECK) ./...
+	$(GOVULNCHECK) -tags=$(GO_TAGS) ./...
 
 .PHONY: secrets
 secrets: ## Scan the working tree for secrets
@@ -69,7 +74,7 @@ web-audit: $(WEB_DIR)/node_modules ## Report known vulnerabilities in the npm pa
 
 .PHONY: build
 build: web-build ## Build the web UI, then the binary into bin/
-	CGO_ENABLED=0 go build -trimpath -o bin/skopos ./cmd/skopos
+	CGO_ENABLED=0 go build -tags=$(GO_TAGS) -trimpath -o bin/skopos ./cmd/skopos
 
 # check builds the web UI first and requires the build, so that the tests of
 # the build in package web run instead of skipping.

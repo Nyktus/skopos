@@ -561,6 +561,8 @@ func checkResult(t *testing.T, head, body []byte, r Result) {
 		switch f.In {
 		case InHead:
 			limit = len(head)
+		case InBodyDecompressed:
+			t.Fatalf("finding %d in a body that was not decompressed", i)
 		case InBody, InBodyDecoded:
 			limit = analyzed
 			if f.Code == CodePartial {

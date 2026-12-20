@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"slices"
 
+	"github.com/Koebes26/skopos/internal/decompress"
 	"github.com/Koebes26/skopos/internal/rawhttp"
 )
 
@@ -77,15 +78,40 @@ func analyzeHead(c *collector, list *[]*node, head []byte, h *rawhttp.Head) {
 }
 
 // analyzeBody finds patterns in a body; in a form body also in its values
-// once they are percent-decoded.
-func analyzeBody(c *collector, list *[]*node, body []byte, in Part, h *rawhttp.Head) {
-	if len(body) >= minEntropyBody && bodyEntropyOf(body) >= bodyEntropy {
+// once they are percent-decoded. compressed says that the body is known to be
+// compressed, which explains a high entropy of all of it.
+func analyzeBody(c *collector, list *[]*node, body []byte, in Part, h *rawhttp.Head, compressed bool) {
+	if !compressed && len(body) >= minEntropyBody && bodyEntropyOf(body) >= bodyEntropy {
 		c.add(list, Finding{Code: CodeHighEntropy, Variant: "body", In: in, Start: 0, End: len(body)}, nil)
 	}
 	scan(c, list, body, in, scopeBody, nil)
 	if ct, ok := h.Get("Content-Type"); ok && bytes.HasPrefix(lowerASCII(bytes.TrimSpace(ct)), []byte("application/x-www-form-urlencoded")) {
 		params, _ := rawhttp.Form(body)
 		decodedValues(c, list, body, in, paramValues(params, 0, true), commonDetectors)
+	}
+}
+
+// unpacked reports a body that was decompressed as far as its data and the
+// limits go. Data that breaks off or is followed by something else does not
+// explain the whole body.
+func unpacked(d *decompress.Result) bool {
+	return d != nil && d.Undone > 0 && (d.Reason == decompress.None || d.Reason.Limited())
+}
+
+// analyzeDecompressed finds patterns in a body without its content codings,
+// and reports how much it expands. bodyIn is the part that was decompressed.
+func analyzeDecompressed(c *collector, list *[]*node, d *decompress.Result, bodyIn Part, h *rawhttp.Head) {
+	if d == nil {
+		return
+	}
+	if d.Largest() >= minBombOutput && d.Ratio() >= bombRatio {
+		c.add(list, Finding{Code: CodeCompressionRatio, In: bodyIn, Start: 0, End: d.Stages[0].In}, nil)
+	}
+	if d.Reason == decompress.OutputLimit || d.Reason == decompress.InputLimit {
+		c.add(list, Finding{Code: CodePartial, In: InBodyDecompressed, Start: len(d.Data), End: len(d.Data)}, nil)
+	}
+	if len(d.Data) > 0 {
+		analyzeBody(c, list, d.Data, InBodyDecompressed, h, false)
 	}
 }
 

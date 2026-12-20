@@ -138,6 +138,7 @@ func testWriteIndex(e *env) {
 		"too many codes":    {RequestID: ids[0], Findings: tooMany},
 		"NUL in text":       {RequestID: ids[0], HeadText: "a\x00b"},
 		"invalid UTF-8":     {RequestID: ids[0], BodyText: "\xff"},
+		"NUL decompressed":  {RequestID: ids[0], DecompressedText: "a\x00b"},
 		"long text":         {RequestID: ids[0], DecodedText: strings.Repeat("a", store.MaxIndexTextBytes+1)},
 	} {
 		err := e.s.WriteIndex(e.ctx(), 5, []store.IndexEntry{{RequestID: ids[1]}, entry})
@@ -157,7 +158,7 @@ func testSearch(e *env) {
 		store.IndexEntry{RequestID: ids[0], HeadText: "get /a?q=1' or 1=1 -- http/1.1\nhost: x"},
 		store.IndexEntry{RequestID: ids[1], BodyText: `{"user":"admin" near(a b) or x*}`},
 		store.IndexEntry{RequestID: ids[2], DecodedText: "union select ünïcode"},
-		store.IndexEntry{RequestID: ids[3], HeadText: "abc\ndef"},
+		store.IndexEntry{RequestID: ids[3], HeadText: "abc\ndef", DecompressedText: "packed needle\nghi"},
 	)
 	// ids[4] has no index entry and is never found. Every character of a
 	// term stands for itself, also those of the query syntax of a store.
@@ -179,6 +180,8 @@ func testSearch(e *env) {
 		"select ünïcode":  {ids[2]},
 		"abc":             {ids[3]},
 		"c d":             {},
+		"packed needle":   {ids[3]},
+		"def packed":      {},
 		"get /r4":         {},
 		`admin" OR "x`:    {},
 		"UNION":           {},

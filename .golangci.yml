@@ -1,5 +1,11 @@
 version: "2"
 
+run:
+  # The tags of the Makefile.
+  build-tags:
+    - noasm
+    - nounsafe
+
 linters:
   default: standard
   enable:
@@ -61,6 +67,8 @@ linters:
               desc: the capture role holds no code of the web UI
             - pkg: github.com/Koebes26/skopos/internal/auth
               desc: the capture role holds no code of the web UI
+            - pkg: github.com/Koebes26/skopos/internal/decompress
+              desc: the capture role decompresses nothing
 
     exhaustive:
       default-signifies-exhaustive: true

@@ -250,7 +250,7 @@ func (x *Indexer) index(ctx context.Context, ids []int64) error {
 		default:
 			e := x.derive(ctx, req)
 			batch = append(batch, e)
-			text += len(e.HeadText) + len(e.BodyText) + len(e.DecodedText)
+			text += len(e.HeadText) + len(e.BodyText) + len(e.DecodedText) + len(e.DecompressedText)
 		}
 		last = id
 		if text >= batchText {

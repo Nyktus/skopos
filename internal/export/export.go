@@ -288,9 +288,18 @@ func unique(codes []string) []string {
 // curl command reads its body from. It is made of the ID alone, never of
 // captured data.
 func BodyFileName(id int64, decoded bool) string {
-	part := "body"
 	if decoded {
-		part = "body-decoded"
+		return bodyFileName(id, "body-decoded")
 	}
+	return bodyFileName(id, "body")
+}
+
+// DecompressedFileName names the download of a body without its content
+// codings, which no export refers to.
+func DecompressedFileName(id int64) string {
+	return bodyFileName(id, "body-decompressed")
+}
+
+func bodyFileName(id int64, part string) string {
 	return "request-" + strconv.FormatInt(id, 10) + "-" + part + ".bin"
 }

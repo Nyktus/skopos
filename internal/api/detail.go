@@ -10,7 +10,6 @@ import (
 	"github.com/Koebes26/skopos/internal/analysis"
 	"github.com/Koebes26/skopos/internal/export"
 	"github.com/Koebes26/skopos/internal/rawhttp"
-	"github.com/Koebes26/skopos/internal/store"
 )
 
 // maxRanges bounds the ranges of one anomaly; count says how many there are.
@@ -140,6 +139,9 @@ type bodyJSON struct {
 	ErrorAt         *int        `json:"error_at"`
 	TrailerFields   []fieldJSON `json:"trailer_fields"`
 	TrailersDropped int         `json:"trailers_dropped"`
+	// Decompressed describes the body without its content codings, after
+	// its chunks; null without a Content-Encoding or without a body.
+	Decompressed *decompressedJSON `json:"decompressed"`
 }
 
 // chunkJSON is one chunk. The declared size is not sent: it can exceed what
@@ -184,22 +186,21 @@ type findingJSON struct {
 	Truncated   bool   `json:"truncated"`
 }
 
-func detailOf(req store.Request) detailJSON {
-	h := rawhttp.ParseHead(req.Head)
+func detailOf(p *parts) detailJSON {
+	req, h := p.req, &p.head
 	d := detailJSON{
 		Request:  summaryOf(req.RequestSummary),
 		Head:     nonNil(req.Head),
 		Trailing: nonNil(req.Trailing),
 		ALPN:     req.ALPN,
-		Parsed:   parsedOf(&h),
+		Parsed:   parsedOf(h),
 
 		ClientHello: clientHelloOf(&req),
 	}
-	var chunked *rawhttp.Chunked
-	d.Body, chunked = bodyOf(req.Body, &h)
-	d.Anomalies = anomaliesOf(req, &h, chunked)
-	d.Findings, d.FindingsDropped = findingsOf(req, &h, chunked)
-	d.Export = exportOf(export.Input{Request: req, Head: &h, Chunked: chunked})
+	d.Body = bodyOf(p)
+	d.Anomalies = anomaliesOf(p)
+	d.Findings, d.FindingsDropped = findingsOf(p.analyze())
+	d.Export = exportOf(export.Input{Request: req, Head: h, Chunked: p.chunked})
 	return d
 }
 
@@ -226,14 +227,7 @@ func refusalOf(r *export.Refusal) *refusalJSON {
 	return rj
 }
 
-// findingsOf analyzes the head and the body; a chunked body is analyzed in
-// its decoded form, which is what the receiver reads.
-func findingsOf(req store.Request, h *rawhttp.Head, c *rawhttp.Chunked) ([]findingJSON, int) {
-	in := analysis.Input{Head: req.Head, Parsed: h, Body: req.Body, BodyIn: analysis.InBody}
-	if c != nil {
-		in.Body, in.BodyIn = c.Data, analysis.InBodyDecoded
-	}
-	res := analysis.Analyze(in)
+func findingsOf(res analysis.Result) ([]findingJSON, int) {
 	out := make([]findingJSON, 0, len(res.Findings))
 	for _, f := range res.Findings {
 		out = append(out, findingOf(f))
@@ -354,12 +348,12 @@ func beforeHTTP11(h *rawhttp.Head) bool {
 	return ok && (major < 1 || major == 1 && minor < 1)
 }
 
-func bodyOf(body []byte, h *rawhttp.Head) (bodyJSON, *rawhttp.Chunked) {
-	b := bodyJSON{Framing: framingOf(h)}
-	if b.Framing != framingChunked {
-		return b, nil
+func bodyOf(p *parts) bodyJSON {
+	b := bodyJSON{Framing: framingOf(&p.head), Decompressed: decompressedOf(p.decompressed)}
+	c := p.chunked
+	if c == nil {
+		return b
 	}
-	c := rawhttp.DecodeChunked(body)
 	b.Chunks = make([]chunkJSON, 0, len(c.Chunks))
 	for _, ch := range c.Chunks {
 		b.Chunks = append(b.Chunks, chunkJSON{
@@ -382,7 +376,7 @@ func bodyOf(body []byte, h *rawhttp.Head) (bodyJSON, *rawhttp.Chunked) {
 	b.Decode = &state
 	b.TrailerFields = fieldsOf(c.Trailers)
 	b.TrailersDropped = c.TrailersDropped
-	return b, &c
+	return b
 }
 
 // anomalies collects the structural oddities of a request in a fixed order.
@@ -437,7 +431,8 @@ const (
 	inBody = "body"
 )
 
-func anomaliesOf(req store.Request, h *rawhttp.Head, c *rawhttp.Chunked) []anomalyJSON {
+func anomaliesOf(p *parts) []anomalyJSON {
+	req, h, c := p.req, &p.head, p.chunked
 	as := anomalies{}
 	head := req.Head
 	if !h.Complete() {
@@ -529,7 +524,15 @@ func anomaliesOf(req store.Request, h *rawhttp.Head, c *rawhttp.Chunked) []anoma
 			as.add("chunked_malformed", inBody, []span{{c.ErrAt, min(c.ErrAt+1, len(req.Body))}}, 1)
 		}
 	}
-	if req.BodyStored < req.BodySize || !req.BodySizeExact {
+	if d := p.decompressed; d != nil {
+		switch {
+		case d.Reason.Unsupported():
+			as.addFields("content_encoding_unsupported", h.Fields, isContentEncoding)
+		case d.Reason.Broken():
+			as.add("content_encoding_malformed", "", nil, 1)
+		}
+	}
+	if bodyCut(req) {
 		as.add("body_truncated", "", nil, 1)
 	}
 	if req.TrailingSize > 0 {

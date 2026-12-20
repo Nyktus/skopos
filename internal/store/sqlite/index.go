@@ -86,8 +86,8 @@ func writeIndexEntry(ctx context.Context, tx *sql.Tx, version int, e *store.Inde
 	if _, err := tx.ExecContext(ctx, "DELETE FROM request_text WHERE rowid = ?", e.RequestID); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO request_text (rowid, head, body, body_decoded) VALUES (?, ?, ?, ?)",
-		e.RequestID, e.HeadText, e.BodyText, e.DecodedText)
+	_, err = tx.ExecContext(ctx, `INSERT INTO request_text (rowid, head, body, body_decoded, body_decompressed)
+		VALUES (?, ?, ?, ?, ?)`, e.RequestID, e.HeadText, e.BodyText, e.DecodedText, e.DecompressedText)
 	return err
 }
 

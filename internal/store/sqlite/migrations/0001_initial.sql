@@ -143,12 +143,12 @@ CREATE TABLE request_codes (
 
 CREATE INDEX request_codes_code ON request_codes (kind, code, request_id);
 
--- The search: text of the head, of the body and of the decoded data of a
--- chunked body, as package search derives it, indexed by sequences of three
--- characters. The text itself is not kept (content=''); the trigger removes
+-- The search: text of the head, of the body, of the decoded data of a chunked
+-- body and of the body without its content codings, as package search derives
+-- it, indexed by sequences of three characters. The text itself is not kept (content=''); the trigger removes
 -- the entry with its request, also when a group takes its requests along.
 CREATE VIRTUAL TABLE request_text USING fts5 (
-    head, body, body_decoded,
+    head, body, body_decoded, body_decompressed,
     tokenize = 'trigram case_sensitive 1',
     content = '',
     contentless_delete = 1

@@ -75,18 +75,29 @@ type api struct {
 	indexPending    func(context.Context) (int64, error)
 	settingsChanged func(context.Context) error
 	proxies         proxiesJSON
+
+	// decompressions holds a token for every body being decompressed.
+	decompressions chan struct{}
 }
 
 // Handler returns the handler of every path under /api/.
 func Handler(opts Options) http.Handler {
+	return newAPI(opts).handler(opts.Events)
+}
+
+func newAPI(opts Options) *api {
 	if opts.Store == nil || opts.Groups == nil || opts.Usage == nil || opts.Logger == nil {
 		panic("api: store, groups, usage and logger are required")
 	}
-	a := &api{
+	return &api{
 		st: opts.Store, groups: opts.Groups, usage: opts.Usage, limit: opts.StorageLimit, logger: opts.Logger,
 		indexPending: opts.IndexPending, settingsChanged: opts.SettingsChanged,
-		proxies: proxiesJSON{Capture: trustOf(opts.CaptureProxies), UI: trustOf(opts.UIProxies)},
+		proxies:        proxiesJSON{Capture: trustOf(opts.CaptureProxies), UI: trustOf(opts.UIProxies)},
+		decompressions: make(chan struct{}, maxDecompressions),
 	}
+}
+
+func (a *api) handler(events http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/groups", a.listGroups)
 	mux.HandleFunc("POST /api/groups", a.createGroup)
@@ -105,14 +116,15 @@ func Handler(opts Options) http.Handler {
 	mux.HandleFunc("DELETE /api/requests/{id}", a.deleteRequest)
 	mux.HandleFunc("GET /api/requests/{id}/body", a.getBody)
 	mux.HandleFunc("GET /api/requests/{id}/body/decoded", a.getDecodedBody)
+	mux.HandleFunc("GET /api/requests/{id}/body/decompressed", a.getDecompressedBody)
 	mux.HandleFunc("GET /api/requests/{id}/matches", a.matches)
 	mux.HandleFunc("GET /api/requests/{id}/raw", a.getRaw)
 	mux.HandleFunc("GET /api/requests/{id}/har", a.getHAR)
 	mux.HandleFunc("GET /api/status", a.status)
 	mux.HandleFunc("GET /api/settings", a.getSettings)
 	mux.HandleFunc("PUT /api/settings", a.updateSettings)
-	if opts.Events != nil {
-		mux.Handle("GET /api/events", opts.Events)
+	if events != nil {
+		mux.Handle("GET /api/events", events)
 	}
 	// Every other path and method, so that a client always gets JSON.
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {

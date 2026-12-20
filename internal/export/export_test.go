@@ -481,6 +481,9 @@ func TestBodyFileName(t *testing.T) {
 	if BodyFileName(12, false) != "request-12-body.bin" || BodyFileName(12, true) != "request-12-body-decoded.bin" {
 		t.Error(BodyFileName(12, false), BodyFileName(12, true))
 	}
+	if got := DecompressedFileName(12); got != "request-12-body-decompressed.bin" {
+		t.Error(got)
+	}
 }
 
 func FuzzCurlCommand(f *testing.F) {

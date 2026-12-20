@@ -8,7 +8,11 @@ toolchain go1.27.5
 // of this module and must not match ./...
 ignore ./web/node_modules
 
-require modernc.org/sqlite v1.64.0
+require (
+	github.com/andybalholm/brotli v1.3.0
+	github.com/klauspost/compress v1.20.5
+	modernc.org/sqlite v1.64.0
+)
 
 require (
 	github.com/dustin/go-humanize v1.1.0 // indirect

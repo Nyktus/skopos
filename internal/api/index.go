@@ -7,14 +7,13 @@ import (
 	"slices"
 
 	"github.com/Koebes26/skopos/internal/analysis"
-	"github.com/Koebes26/skopos/internal/rawhttp"
 	"github.com/Koebes26/skopos/internal/search"
 	"github.com/Koebes26/skopos/internal/store"
 )
 
 // anomalyVersion changes whenever the anomalies of a stored request can
 // change, through anomaliesOf or the parser.
-const anomalyVersion = 1
+const anomalyVersion = 2
 
 // IndexVersion is the version of what IndexEntryOf derives. It changes with
 // the analysis, the anomalies and the text of the search, so that a change
@@ -25,36 +24,28 @@ const IndexVersion = analysis.Version*10000 + anomalyVersion*100 + search.Versio
 // the findings and anomalies that the detail of the request shows, and the
 // text that package search finds terms in.
 func IndexEntryOf(req store.Request) store.IndexEntry {
-	h := rawhttp.ParseHead(req.Head)
-	var chunked *rawhttp.Chunked
-	if framingOf(&h) == framingChunked {
-		c := rawhttp.DecodeChunked(req.Body)
-		chunked = &c
-	}
+	p := partsOf(req)
+	// Not bounded by the API: the pass after writing takes one request at a
+	// time.
+	p.decompress()
 	e := store.IndexEntry{RequestID: req.ID, Findings: []string{}, Anomalies: []string{}}
-	for _, a := range anomaliesOf(req, &h, chunked) {
+	for _, a := range anomaliesOf(p) {
 		e.Anomalies = append(e.Anomalies, a.Code)
-	}
-	in := analysis.Input{Head: req.Head, Parsed: &h, Body: req.Body, BodyIn: analysis.InBody}
-	if chunked != nil {
-		in.Body, in.BodyIn = chunked.Data, analysis.InBodyDecoded
 	}
 	// The codes of every finding, also of those beyond the limit of the
 	// report, so that no filter misses a marker a sender buried.
-	e.Findings = codesOf(append(e.Findings, analysis.Analyze(in).Codes...))
+	e.Findings = codesOf(append(e.Findings, p.analyze().Codes...))
 	e.Anomalies = codesOf(e.Anomalies)
 
 	e.HeadText = search.Text(req.Head)
-	e.BodyText = search.Text(searchedPart(req.Body))
-	if chunked != nil {
-		e.DecodedText = search.Text(searchedPart(chunked.Data))
+	e.BodyText = search.Text(search.BodyPart(req.Body))
+	if p.chunked != nil {
+		e.DecodedText = search.Text(search.BodyPart(p.chunked.Data))
+	}
+	if d := p.decompressed; d != nil {
+		e.DecompressedText = search.Text(search.DecompressedPart(d.Data, len(req.Body)))
 	}
 	return e
-}
-
-// searchedPart is the part of a body that the search covers.
-func searchedPart(b []byte) []byte {
-	return b[:min(len(b), search.IndexedBodyBytes)]
 }
 
 // codesOf sorts codes, keeps each once and at most store.MaxCodes of them.

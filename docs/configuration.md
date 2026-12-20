@@ -92,7 +92,7 @@ Captured requests go to the store through a queue, so that an answer never waits
 
 A request is admitted when its largest possible size fits: its head, its body up to the stored limit (or its `Content-Length`, if smaller), 4 KiB of trailing bytes and what it keeps of its ClientHello. Once admitted, it counts with its real size.
 
-The search indexes the text of every head and of the first 64 KiB of every body (and of its decoded chunks). Its index does not count towards `SKOPOS_MAX_STORAGE_BYTES`. Text in requests makes an index of about one to two times its size; random printable characters, the worst case a sender can choose, make about seven times. Plan the disk of the data directory for up to eight times `SKOPOS_MAX_STORAGE_BYTES` when hostile senders can fill the store.
+The search indexes the text of every head and of the first 64 KiB of every body (and of its decoded chunks), and for a compressed body also the decompressed text, up to 64 KiB and 16 times the size of the stored body. Its index does not count towards `SKOPOS_MAX_STORAGE_BYTES`. Text makes an index of about one to two times its size, which for compressed JSON is about ten times the stored bytes; random printable characters make about seven times. The worst case a sender can choose is compressed text that expands a lot: measured, the database grew to 45 times the stored bytes. Plan the disk of the data directory for up to 50 times `SKOPOS_MAX_STORAGE_BYTES` when hostile senders can fill the store, or set a lower limit.
 
 ## Storage and logging
 

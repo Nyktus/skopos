@@ -18,13 +18,14 @@ import (
 	"cmp"
 	"slices"
 
+	"github.com/Koebes26/skopos/internal/decompress"
 	"github.com/Koebes26/skopos/internal/rawhttp"
 )
 
 // Version changes whenever a change of a detector can change the codes it
 // reports for a stored request. The codes are stored for the filters of the
 // list; a new version makes Skopos analyze stored requests again.
-const Version = 1
+const Version = 2
 
 // Limits of one analysis. They bound the work and the size of the result,
 // so that a hostile request cannot make reading it slow or its detail large.
@@ -44,6 +45,12 @@ const (
 	// maxCollected bounds the findings held while analyzing, before they
 	// are ordered and cut to MaxFindings; beyond it they are only counted.
 	maxCollected = 10000
+
+	// bombRatio and minBombOutput mark a body that is made to exhaust who
+	// decompresses it. Text and JSON shrink to a tenth or so; a short run of
+	// spaces reaches the ratio without harm, hence the least output.
+	bombRatio     = 100
+	minBombOutput = 64 << 10
 )
 
 // Part names the bytes that the offsets of a finding count in.
@@ -57,6 +64,9 @@ const (
 	// InBodyDecoded counts from the start of the decoded data of a chunked
 	// body.
 	InBodyDecoded Part = "body_decoded"
+	// InBodyDecompressed counts from the start of the body without its
+	// content codings.
+	InBodyDecompressed Part = "body_decompressed"
 	// InDecoded counts from the start of the decoded bytes of the parent.
 	InDecoded Part = "decoded"
 	// InNone is a finding that has no place in the bytes.
@@ -83,8 +93,10 @@ const (
 	CodeCRLF            = "crlf_injection"
 	CodeShell           = "shell_injection"
 	CodeProbePath       = "probe_path"
-	CodePartial         = "analysis_partial"
-	CodeFailed          = "analysis_failed"
+	// CodeCompressionRatio is a body that expands like a decompression bomb.
+	CodeCompressionRatio = "compression_ratio"
+	CodePartial          = "analysis_partial"
+	CodeFailed           = "analysis_failed"
 	// CodeJWTAlgNone appears only in Result.Codes, for a JWT of the variant
 	// alg_none, so that a filter and a mark in a list can tell it from a
 	// signed token.
@@ -97,6 +109,7 @@ const (
 var attackCodes = map[string]bool{
 	CodeScannerAgent: true, CodeOASTDomain: true, CodePathTraversal: true, CodeSQLInjection: true, CodeXSS: true,
 	CodeTemplate: true, CodeLog4Shell: true, CodeCRLF: true, CodeShell: true, CodeProbePath: true,
+	CodeCompressionRatio: true,
 }
 
 func isAttack(f *Finding) bool {
@@ -146,6 +159,11 @@ type Input struct {
 	// a chunked body. BodyIn says which.
 	Body   []byte
 	BodyIn Part
+	// Decompressed is Body without its content codings, nil when it has
+	// none. It is analyzed besides Body, not instead of it: a receiver that
+	// ignores the coding reads Body, and bytes that are not compressed can
+	// stand before or behind those that are.
+	Decompressed *decompress.Result
 }
 
 // node is a finding while it is collected, with the decoded bytes in full,
@@ -217,7 +235,8 @@ func Analyze(in Input) (res Result) {
 			c.add(&top, Finding{Code: CodePartial, In: bodyIn, Start: MaxBodyBytes, End: len(body)}, nil)
 			body = body[:MaxBodyBytes]
 		}
-		analyzeBody(c, &top, body, bodyIn, h)
+		analyzeBody(c, &top, body, bodyIn, h, unpacked(in.Decompressed))
+		analyzeDecompressed(c, &top, in.Decompressed, bodyIn, h)
 	}
 	for _, n := range top {
 		if n.full != nil && !n.noScan {
@@ -310,9 +329,11 @@ func partRank(p Part) int {
 		return 1
 	case InBodyDecoded:
 		return 2
-	case InDecoded:
+	case InBodyDecompressed:
 		return 3
-	default:
+	case InDecoded:
 		return 4
+	default:
+		return 5
 	}
 }
