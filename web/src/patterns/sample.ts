@@ -183,7 +183,7 @@ export const detail: RequestDetail = {
   notes: [{ kind: 'differs', title: 'Bytes after the request.', text: '9 B arrived after the request. Raw shows them.' }],
   trailing: utf8('GET / HTT'),
   sizes: { head: login.bytes.length, body: loginBody.length, bodyExact: true, bodyStored: loginBody.length, trailing: 9 },
-  bodyView: { decoded: false, chunked: true, total: loginBody.length, download: null },
+  compression: null, bodyView: { mode: 'received', modes: ['received', 'decoded'], total: loginBody.length, download: null },
   exports: {
     curl: null,
     curlRefused: exportRefusal({ code: 'unsafe', in: 'field', field: 6 }, 'curl'),
@@ -230,7 +230,7 @@ export const malformed: RequestDetail = {
   notes: [{ kind: 'cut', title: 'Head incomplete.', text: 'The head ended before its empty line; everything that was read is shown.' }],
   trailing: new Uint8Array(),
   sizes: { head: malformedRaw.length, body: 0, bodyExact: true, bodyStored: 0, trailing: 0 },
-  bodyView: { decoded: false, chunked: false, total: 0, download: null },
+  compression: null, bodyView: { mode: 'received', modes: ['received'], total: 0, download: null },
   exports: {
     curl: null,
     curlRefused: exportRefusal({ code: 'unreadable', in: 'head', field: null }, 'curl'),
@@ -331,7 +331,7 @@ export function detailFor(s: RequestSlip): RequestDetail {
     notes: [],
     trailing: new Uint8Array(),
     sizes: { head: raw.length, body: 0, bodyExact: true, bodyStored: 0, trailing: 0 },
-    bodyView: { decoded: false, chunked: false, total: 0, download: null },
+    compression: null, bodyView: { mode: 'received', modes: ['received'], total: 0, download: null },
     exports: {
       curl: utf8(`curl --http1.1 -X 'GET' --globoff --request-target '/' -H 'User-Agent:' -H 'Accept:' --url 'http://shop.example/'`),
       curlRefused: null,

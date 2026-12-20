@@ -4,7 +4,7 @@
 // The shapes the components show. They are made for display: captured values
 // stay bytes until ByteText shows them, and nothing here is markup.
 
-import type { ClientHello } from './api/client';
+import type { BodyMode, ClientHello } from './api/client';
 
 export type GroupState = 'running' | 'stopped' | 'limit';
 
@@ -112,8 +112,8 @@ export interface RequestDetail {
   raw: Uint8Array;
   headEnd: number;
   lines: GalleyLine[];
-  // The body as the body view shows it: as received, or decoded from its
-  // chunked framing; at most the preview.
+  // The body as the body view shows it: as received, decoded from its
+  // chunked framing, or decompressed; at most the preview.
   body: Uint8Array;
   // What the findings mark in the body as the body view shows it, and in
   // the raw bytes for the hex view.
@@ -139,12 +139,14 @@ export interface RequestDetail {
     bodyStored: number;
     trailing: number;
   };
+  // What the content codings of the body are and how far they were undone,
+  // in words of the UI; null without any.
+  compression: { facts: string; reason: string } | null;
   bodyView: {
-    // The body view shows the decoded data of a chunked body.
-    decoded: boolean;
-    // The body is chunked, so a decoded view exists.
-    chunked: boolean;
-    // The size of the body in the view, as stored or decoded.
+    // The form the body view shows, and the forms there are.
+    mode: BodyMode;
+    modes: BodyMode[];
+    // The size of the body in that form.
     total: number;
     // Where the full body is downloaded; null for the pattern page.
     download: string | null;

@@ -167,7 +167,7 @@ export function apiDetail(head: string | Uint8Array, over: { request?: Record<st
       cookies: [],
       cookies_dropped: 0,
     },
-    body: { framing: 'none', chunks: null, chunks_dropped: 0, decoded_size: null, decode: null, error_at: null, trailer_fields: null, trailers_dropped: 0, ...over.body },
+    body: { framing: 'none', chunks: null, chunks_dropped: 0, decoded_size: null, decode: null, error_at: null, trailer_fields: null, trailers_dropped: 0, decompressed: null, ...over.body },
     anomalies: over.anomalies ?? [],
     findings: over.findings ?? [],
     findings_dropped: over.findingsDropped ?? 0,

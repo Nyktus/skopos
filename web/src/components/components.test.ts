@@ -554,7 +554,7 @@ function detailOfRaw(raw: Uint8Array, over: Partial<RequestDetail> = {}): Reques
     notes: [],
     trailing: new Uint8Array(),
     sizes: { head: raw.length, body: 0, bodyExact: true, bodyStored: 0, trailing: 0 },
-    bodyView: { decoded: false, chunked: false, total: 0, download: null },
+    compression: null, bodyView: { mode: 'received', modes: ['received'], total: 0, download: null },
     exports: { curl: null, curlRefused: null, curlNotes: [], curlBodyFile: null, har: null, harRefused: null, harNotes: [], raw: null },
     ...over,
   };
@@ -789,7 +789,7 @@ describe('RequestDetailView', () => {
             { kind: 'attack', title: 'Script injection marker.', text: 'At byte 0 of the decoded bytes above.', inner: true },
           ],
           sizes: { head: raw.length, body: body.length, bodyExact: true, bodyStored: body.length, trailing: 0 },
-          bodyView: { decoded: false, chunked: false, total: body.length, download: null },
+          compression: null, bodyView: { mode: 'received', modes: ['received'], total: body.length, download: null },
         }),
       },
     });

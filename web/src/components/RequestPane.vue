@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
-import { ApiError, getBody, getMatches, getRequest, isAborted, listRequests, type BodyPart, type CapturedRequest, type Matches } from '../api/client';
+import { ApiError, getBody, getMatches, getRequest, isAborted, listRequests, type BodyMode, type BodyPart, type CapturedRequest, type Matches } from '../api/client';
 import { useAborts, useLive } from '../lib/live';
 import { detailOf, previewBytes } from '../lib/requests';
 import RequestDetailView from './RequestDetailView.vue';
@@ -13,7 +13,8 @@ import RequestDetailView from './RequestDetailView.vue';
 // The detail of one captured request, loaded from the API: the request with
 // its structure, and the first part of its body. A request does not change
 // once it is stored, so the pane loads it once per ID; the body view loads
-// the decoded data of a chunked body when the analyst asks for it.
+// the decoded data of a chunked body or the decompressed body when the
+// analyst asks for it.
 const props = defineProps<{
   id: string;
   groupName: (id: number) => string;
@@ -26,8 +27,9 @@ const emit = defineEmits<{ delete: [id: string, received: string] }>();
 
 const captured = shallowRef<CapturedRequest | null>(null);
 const received = shallowRef<BodyPart>({ bytes: new Uint8Array(), total: 0 });
-const decodedPart = shallowRef<BodyPart | null>(null);
-const decoded = ref(false);
+// The derived forms of the body that were loaded.
+const derived = shallowRef<Partial<Record<BodyMode, BodyPart>>>({});
+const mode = ref<BodyMode>('received');
 const loading = ref(true);
 const error = ref('');
 const bodyLoading = ref(false);
@@ -57,14 +59,15 @@ async function load() {
   error.value = '';
   gone.value = false;
   bodyError.value = '';
-  decoded.value = false;
-  decodedPart.value = null;
+  bodyLoading.value = false;
+  mode.value = 'received';
+  derived.value = {};
   try {
     const c = await getRequest(Number(props.id), signal);
     let body: BodyPart = { bytes: new Uint8Array(), total: 0 };
     if (c.request.bodyStored > 0) {
       try {
-        body = await getBody(c.request.id, false, previewBytes, signal);
+        body = await getBody(c.request.id, 'received', previewBytes, signal);
       } catch (err) {
         if (isAborted(err)) throw err;
         bodyError.value = `The body could not be loaded. ${errorText(err)}`;
@@ -83,27 +86,35 @@ async function load() {
   }
 }
 
-async function setMode(want: boolean) {
+// The size of a derived form of the body, which the detail tells.
+function derivedSize(c: CapturedRequest, want: BodyMode): number {
+  return (want === 'decoded' ? c.body.decodedSize : c.body.decompressed?.size) ?? 0;
+}
+
+async function setMode(want: BodyMode) {
   const c = captured.value;
-  if (!c || want === decoded.value) return;
-  decoded.value = want;
+  if (!c || want === mode.value) return;
+  mode.value = want;
   bodyError.value = '';
-  if (!want || decodedPart.value) return;
-  // An empty decoded body needs no request.
-  if (c.body.decodedSize === 0) {
-    decodedPart.value = { bytes: new Uint8Array(), total: 0 };
+  // The form asked for before is not wanted any more.
+  bodyCtrl?.abort();
+  bodyCtrl = null;
+  bodyLoading.value = false;
+  if (want === 'received' || derived.value[want]) return;
+  // An empty body needs no request.
+  if (derivedSize(c, want) === 0) {
+    derived.value = { ...derived.value, [want]: { bytes: new Uint8Array(), total: 0 } };
     return;
   }
-  bodyCtrl?.abort();
   const ctrl = new AbortController();
   bodyCtrl = ctrl;
   bodyLoading.value = true;
   try {
-    const part = await getBody(c.request.id, true, previewBytes, AbortSignal.any([ctrl.signal, viewSignal]));
-    if (bodyCtrl === ctrl) decodedPart.value = part;
+    const part = await getBody(c.request.id, want, previewBytes, AbortSignal.any([ctrl.signal, viewSignal]));
+    if (bodyCtrl === ctrl) derived.value = { ...derived.value, [want]: part };
   } catch (err) {
     if (isAborted(err) || bodyCtrl !== ctrl) return;
-    bodyError.value = `The decoded body could not be loaded. ${errorText(err)}`;
+    bodyError.value = `The ${want} body could not be loaded. ${errorText(err)}`;
   } finally {
     if (bodyCtrl === ctrl) bodyLoading.value = false;
   }
@@ -159,8 +170,9 @@ watch(
 const detail = computed(() => {
   const c = captured.value;
   if (!c) return null;
-  const shown = decoded.value ? (decodedPart.value ?? { bytes: new Uint8Array(), total: c.body.decodedSize ?? 0 }) : received.value;
-  return detailOf(c, props.groupName(c.request.groupId), received.value, { part: shown, decoded: decoded.value }, found.value);
+  const m = mode.value;
+  const shown = m === 'received' ? received.value : (derived.value[m] ?? { bytes: new Uint8Array(), total: derivedSize(c, m) });
+  return detailOf(c, props.groupName(c.request.groupId), received.value, { part: shown, mode: m }, found.value);
 });
 </script>
 

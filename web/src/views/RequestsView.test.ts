@@ -612,6 +612,70 @@ describe('RequestsView detail', () => {
     expect(w.find('a[href="/api/requests/1/body/decoded"]').exists()).toBe(true);
   });
 
+  it('shows a decompressed body as text, with its download and what is known about it', async () => {
+    const stages = [{ coding: 'gzip', form: null, in: 30, out: 25 }];
+    const { calls } = server({
+      requests: summaries(1),
+      details: {
+        1: apiDetail('POST / HTTP/1.1\r\nContent-Encoding: gzip\r\n\r\n', {
+          request: { body_size: 34, body_stored: 34 },
+          body: { framing: 'content_length', decompressed: { stages, undone: 1, size: 25, ratio: 0.83, reason: 'trailing_data' } },
+        }),
+      },
+      special: (c) => {
+        if (c.url === '/api/requests/1/body') return bytesAnswer(206, new Uint8Array(34), { 'Content-Range': 'bytes 0-33/34' });
+        if (c.url === '/api/requests/1/body/decompressed') return bytesAnswer(206, enc.encode('<script>alert(1)</script>'), { 'Content-Range': 'bytes 0-24/25' });
+        return undefined;
+      },
+    });
+    const w = await open('/requests/1');
+    expect(w.find('.detail__compression').text()).toBe('gzip · 30 B to 25 B · 0.8:1. More bytes follow the end of the compressed data; they are in the body before decompression.');
+    await w.findAll('[role="tab"]')[3]?.trigger('click');
+    const modes = w.findAll('.detail__mode');
+    expect(modes.map((m) => m.text())).toEqual(['As received', 'Decompressed']);
+    // As received is what the view starts with; nothing was asked for yet.
+    expect(calls.some((c) => c.url.endsWith('/decompressed'))).toBe(false);
+    await modes[1]?.trigger('click');
+    await flushPromises();
+    expect(modes[1]?.attributes('aria-pressed')).toBe('true');
+    expect(w.find('.detail__body').text()).toBe('<script>alert(1)</script>');
+    expect(w.find('.detail__body script').exists()).toBe(false);
+    expect(w.find('.detail__panel').text()).toContain('Decompressed as Content-Encoding says: derived, not the bytes as they arrived. More bytes follow');
+    expect(w.find('a[href="/api/requests/1/body/decompressed"]').text()).toBe('Download decompressed body');
+    expect(w.findAll('.detail__actions .button')[1]?.text()).toBe('Copy decompressed body');
+  });
+
+  it('shows the form picked last, whatever answer comes late', async () => {
+    let late: (a: Answer) => void = () => undefined;
+    server({
+      requests: summaries(1),
+      details: {
+        1: apiDetail('POST / HTTP/1.1\r\n\r\n', {
+          request: { body_size: 9, body_stored: 9 },
+          body: { framing: 'chunked', chunks: [], decoded_size: 3, decode: 'complete', trailer_fields: [], decompressed: { stages: [{ coding: 'br', form: null, in: 3, out: 4 }], undone: 1, size: 4, ratio: 1.33, reason: null } },
+        }),
+      },
+      special: (c) => {
+        if (c.url === '/api/requests/1/body') return bytesAnswer(200, enc.encode('received!'));
+        if (c.url === '/api/requests/1/body/decoded') return new Promise<Answer>((resolve) => { late = resolve; });
+        if (c.url === '/api/requests/1/body/decompressed') return bytesAnswer(200, enc.encode('text'));
+        return undefined;
+      },
+    });
+    const w = await open('/requests/1');
+    await w.findAll('[role="tab"]')[3]?.trigger('click');
+    const modes = w.findAll('.detail__mode');
+    await modes[1]?.trigger('click');
+    expect(w.find('.detail__body').text()).toBe('Loading the body…');
+    await modes[0]?.trigger('click');
+    expect(w.find('.detail__body').text()).toBe('received!');
+    await modes[2]?.trigger('click');
+    await flushPromises();
+    late(bytesAnswer(200, enc.encode('old')));
+    await flushPromises();
+    expect(w.find('.detail__body').text()).toBe('text');
+  });
+
   it('shows an empty decoded body as empty, without asking for it', async () => {
     const { calls } = server({
       requests: summaries(1),

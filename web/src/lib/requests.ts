@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The Skopos Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import type { Anomaly, BodyPart, CapturedRequest, Field, Finding, Matches, ProxyReport, RequestSummary, Span } from '../api/client';
+import type { Anomaly, BodyMode, BodyPart, CapturedRequest, Decompressed, Field, Finding, Matches, ProxyReport, RequestSummary, Span } from '../api/client';
 import { bodyPath, harPath, rawPath } from '../api/client';
 import type { ByteMark, GalleyLine, MarginNote, MarkKind, RequestDetail, RequestSlip } from '../model';
 import { alarmKinds } from '../model';
@@ -47,6 +47,8 @@ const anomalyWords: Record<string, { kind: MarkKind; title: string; text: (a: An
   chunk_extension: { kind: 'differs', title: 'Chunk extensions.', text: (a) => `${a.count} chunk size ${a.count === 1 ? 'line carries' : 'lines carry'} an extension.` },
   chunked_trailer_fields: { kind: 'differs', title: 'Trailer fields.', text: (a) => `${a.count} ${a.count === 1 ? 'field' : 'fields'} after the last chunk.` },
   chunked_malformed: { kind: 'conflict', title: 'Chunked framing broken.', text: () => 'The decoded view ends where the framing broke.' },
+  content_encoding_unsupported: { kind: 'differs', title: 'Not decompressed.', text: () => 'Skopos does not undo what Content-Encoding says; the facts above say why.' },
+  content_encoding_malformed: { kind: 'conflict', title: 'Compressed data broken.', text: () => 'The body does not decompress to its end as Content-Encoding says.' },
   body_truncated: { kind: 'cut', title: 'Body cut.', text: () => 'Only part of the body was stored.' },
   trailing_bytes: { kind: 'differs', title: 'Bytes after the request.', text: () => 'More bytes arrived after the request; Raw shows them.' },
 };
@@ -162,8 +164,16 @@ export function findingWords(f: Finding): { kind: MarkKind; title: string; text:
       return f.variant === 'jndi'
         ? { kind: 'attack', title: 'Log4Shell.', text: 'A Log4j JNDI lookup, which makes a vulnerable logger load code from the address it names.' }
         : { kind: 'attack', title: 'Log4j lookup.', text: 'A Log4j lookup that reads data from the server or hides a JNDI lookup.' };
+    case 'compression_ratio':
+      return { kind: 'attack', title: 'Compression bomb.', text: 'The body expands to 100 times its compressed size or more, which exhausts a server that decompresses without a limit.' };
     case 'analysis_partial':
-      return { kind: 'cut', title: 'Analyzed in part.', text: 'Only the first 1 MiB of the body was searched for findings.' };
+      return {
+        kind: 'cut',
+        title: 'Analyzed in part.',
+        text: f.in === 'body_decompressed'
+          ? 'The body was decompressed only up to the limit of Skopos; what lies beyond was not searched for findings.'
+          : 'Only the first 1 MiB of the body was searched for findings.',
+      };
     case 'analysis_failed':
       return { kind: 'conflict', title: 'Analysis failed.', text: 'A detector failed on this request, so it shows no findings. The bytes are all there.' };
     default:
@@ -176,7 +186,7 @@ export function findingWords(f: Finding): { kind: MarkKind; title: string; text:
 // filtered by the finding they belong to.
 const findingCodes = [
   'path_traversal', 'sql_injection', 'xss', 'template_injection', 'shell_injection', 'crlf_injection', 'log4shell',
-  'probe_path', 'scanner_user_agent', 'oast_domain', 'jwt_alg_none', 'jwt', 'base64', 'percent_encoding', 'hex', 'hash', 'high_entropy',
+  'probe_path', 'scanner_user_agent', 'oast_domain', 'compression_ratio', 'jwt_alg_none', 'jwt', 'base64', 'percent_encoding', 'hex', 'hash', 'high_entropy',
   'analysis_partial', 'analysis_failed',
 ];
 
@@ -221,6 +231,22 @@ function findingNote(f: Finding, where: string): MarginNote {
   if (f.decoded !== null) note.decoded = f.decoded;
   if (f.in === 'decoded') note.inner = true;
   return note;
+}
+
+// The parts of the body a finding can be in, as the notes name them.
+const bodyParts: Record<string, string> = {
+  body: 'body',
+  body_decoded: 'decoded body',
+  body_decompressed: 'decompressed body',
+};
+
+// The part of the body each form of the body view shows.
+const partOfMode: Record<BodyMode, string> = { received: 'body', decoded: 'body_decoded', decompressed: 'body_decompressed' };
+
+// aboutWhole tells a finding about a body as a whole, whose place says
+// nothing and whose mark would cover every byte.
+function aboutWhole(f: Finding): boolean {
+  return f.code === 'analysis_partial' || f.code === 'compression_ratio' || (f.code === 'high_entropy' && f.variant === 'body');
 }
 
 // A note that stands for several findings of one kind on one line or in
@@ -271,8 +297,8 @@ export function placeFindings(lines: GalleyLine[], findings: Finding[], dropped:
       home[i] = line.notes;
       return;
     }
-    const body = f.in === 'body' ? 'body' : f.in === 'body_decoded' ? 'decoded body' : '';
-    if (body && f.range && f.code !== 'analysis_partial' && !(f.code === 'high_entropy' && f.variant === 'body')) {
+    const body = bodyParts[f.in];
+    if (body && f.range && !aboutWhole(f)) {
       const key = `${f.in} ${f.code} ${f.variant}`;
       const same = lone ? merged.get(key) : undefined;
       if (same) {
@@ -301,12 +327,42 @@ export function placeFindings(lines: GalleyLine[], findings: Finding[], dropped:
 export function findingMarks(findings: Finding[], part: string, base: number, length: number): ByteMark[] {
   const marks: ByteMark[] = [];
   for (const f of findings) {
-    if (f.in !== part || !f.range || f.code === 'analysis_partial' || (f.code === 'high_entropy' && f.variant === 'body')) continue;
+    if (f.in !== part || !f.range || aboutWhole(f)) continue;
     const from = base + f.range[0];
     const to = Math.min(base + f.range[1], length);
     if (from < to) marks.push({ range: [from, to], alarm: alarmKinds.includes(findingWords(f).kind) });
   }
   return marks;
+}
+
+// Why a body was not decompressed, or not to its end.
+const decompressWords: Record<string, string> = {
+  output_limit: 'Skopos decompresses at most 1 MiB; there is more.',
+  input_limit: 'Skopos reads only about 1 MiB of compressed data; there is more.',
+  body_cut: 'Only part of the body was stored, so the end is missing.',
+  truncated: 'The compressed data ends early.',
+  malformed: 'The data breaks the format, or its checksum is wrong.',
+  trailing_data: 'More bytes follow the end of the compressed data; they are in the body before decompression.',
+  failed: 'The decoder of Skopos failed on this data.',
+  unknown_coding: 'Content-Encoding names a coding that Skopos does not undo.',
+  too_many_codings: 'Content-Encoding names more than three codings, so Skopos undoes none.',
+  window_too_large: 'The zstd data asks for a window above 8 MiB, the limit in HTTP.',
+  dictionary_needed: 'The data was compressed with a dictionary, which the request does not hold.',
+};
+
+// compressionOf says what was decompressed and how much it grew, and why it
+// is not the whole body. Every word is fixed or comes from the fixed lists
+// of the server.
+export function compressionOf(d: Decompressed | null): RequestDetail['compression'] {
+  if (!d) return null;
+  let reason = d.reason === null ? '' : (decompressWords[d.reason] ?? `Reported as ${d.reason}.`);
+  const undone = d.stages.slice(0, d.undone);
+  const first = undone[0];
+  if (!first) return { facts: 'not decompressed', reason };
+  if (d.undone < d.stages.length || d.reason === 'unknown_coding') reason += ' What is shown still has that coding.';
+  const names = undone.map((s) => (s.form ? `${s.coding} (${s.form})` : s.coding)).join(', then ');
+  const ratio = d.ratio === null ? '' : ` · ${d.ratio < 10 ? d.ratio.toFixed(1) : Math.round(d.ratio)}:1`;
+  return { facts: `${names} · ${size(first.in)} to ${size(d.size)}${ratio}`, reason };
 }
 
 // What the codes of a recorded request mean that Skopos could not read whole.
@@ -425,7 +481,7 @@ function markForwarding(lines: GalleyLine[], head: Uint8Array, fields: Field[], 
 }
 
 // detailOf builds the detail of a captured request. body is the preview as
-// received; shown is the part the body view shows, decoded or as received.
+// received; shown is the part the body view shows, in the form it shows.
 // matchesIn lists the places of a search in one part, shifted by base and
 // cut to the length of what a view shows.
 function matchesIn(m: Matches | null, part: string, base: number, length: number): [number, number][] {
@@ -443,13 +499,15 @@ export function detailOf(
   c: CapturedRequest,
   group: string,
   body: BodyPart,
-  shown: { part: BodyPart; decoded: boolean },
+  shown: { part: BodyPart; mode: BodyMode },
   search: { term: string; matches: Matches } | null = null,
 ): RequestDetail {
   const r = c.request;
   const headEnd = c.head.length;
   const { lines, rest } = galleyLines(c.head, c.parsed.end, c.anomalies);
   const notes: MarginNote[] = [];
+  const compression = compressionOf(c.body.decompressed);
+  const shownPart = partOfMode[shown.mode];
   if (r.parseError) {
     notes.push({ kind: 'conflict', title: 'Not read whole.', text: parseErrorText(r) });
   }
@@ -460,6 +518,8 @@ export function detailOf(
     let text = w.text(a);
     if (a.code === 'head_incomplete' && c.head.length < r.headSize) {
       text = `The head ended before its empty line; ${size(c.head.length)} of ${size(r.headSize)} are kept.`;
+    } else if (a.code === 'content_encoding_malformed' && compression) {
+      text = compression.reason;
     } else if (a.code === 'body_truncated') {
       text = `${size(r.bodyStored)} of ${r.bodySizeExact ? '' : 'at least '}${size(r.bodySize)} stored; the rest is not kept.`;
     } else if (a.code === 'trailing_bytes') {
@@ -516,20 +576,25 @@ export function detailOf(
     headEnd,
     lines,
     body: shown.part.bytes,
-    bodyMarks: findingMarks(c.findings, shown.decoded ? 'body_decoded' : 'body', 0, shown.part.bytes.length),
+    bodyMarks: findingMarks(c.findings, shownPart, 0, shown.part.bytes.length),
     rawMarks: [...findingMarks(c.findings, 'head', 0, headEnd), ...findingMarks(c.findings, 'body', headEnd, raw.length)],
     search: search ? { term: search.term, count: search.matches.count, listed: search.matches.matches.length } : null,
     rawMatches: search ? [...matchesIn(search.matches, 'head', 0, headEnd), ...matchesIn(search.matches, 'body', headEnd, raw.length)] : [],
-    bodyMatches: search ? matchesIn(search.matches, shown.decoded ? 'body_decoded' : 'body', 0, shown.part.bytes.length) : [],
+    bodyMatches: search ? matchesIn(search.matches, shownPart, 0, shown.part.bytes.length) : [],
     malformed: c.parsed.method === null,
     notes,
     trailing: c.trailing,
     sizes: { head: r.headSize, body: r.bodySize, bodyExact: r.bodySizeExact, bodyStored: r.bodyStored, trailing: r.trailingSize },
+    compression,
     bodyView: {
-      decoded: shown.decoded,
-      chunked: c.body.framing === 'chunked',
+      mode: shown.mode,
+      modes: [
+        'received',
+        ...(c.body.framing === 'chunked' ? (['decoded'] as const) : []),
+        ...(c.body.decompressed && c.body.decompressed.undone > 0 ? (['decompressed'] as const) : []),
+      ],
       total: shown.part.total,
-      download: r.bodyStored > 0 ? bodyPath(r.id, shown.decoded) : null,
+      download: r.bodyStored > 0 ? bodyPath(r.id, shown.mode) : null,
     },
     exports: exportsOf(c),
   };
@@ -542,7 +607,7 @@ function exportsOf(c: CapturedRequest): RequestDetail['exports'] {
     curl: curl.command,
     curlRefused: curl.refused ? exportRefusal(curl.refused, 'curl') : null,
     curlNotes: exportNotes(curl.notes, 'curl'),
-    curlBodyFile: curl.bodyFile ? bodyPath(id, curl.bodyFile === 'body_decoded') : null,
+    curlBodyFile: curl.bodyFile ? bodyPath(id, curl.bodyFile === 'body_decoded' ? 'decoded' : 'received') : null,
     har: har.refused ? null : harPath(id),
     harRefused: har.refused ? exportRefusal(har.refused, 'har') : null,
     harNotes: exportNotes(har.notes, 'har'),

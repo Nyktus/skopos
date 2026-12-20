@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CapturedRequest, Field, Finding, ProxyReport, RequestSummary } from '../api/client';
 import { utf8 } from './bytes';
-import { anomalyChoices, anomalyTitle, detailOf, findingChoices, findingMarks, findingTitle, findingWords, galleyLines, placeFindings, slipOf } from './requests';
+import { anomalyChoices, anomalyTitle, compressionOf, detailOf, findingChoices, findingMarks, findingTitle, findingWords, galleyLines, placeFindings, slipOf } from './requests';
 
 const markup = '<img src=x onerror=alert(1)>';
 
@@ -60,7 +60,7 @@ function captured(head: Uint8Array, over: Partial<CapturedRequest> = {}, sum: Pa
       cookies: [],
       cookiesDropped: 0,
     },
-    body: { framing: 'none', chunks: null, chunksDropped: 0, decodedSize: null, decode: null, errorAt: null, trailerFields: null, trailersDropped: 0 },
+    body: { framing: 'none', chunks: null, chunksDropped: 0, decodedSize: null, decode: null, errorAt: null, trailerFields: null, trailersDropped: 0, decompressed: null },
     anomalies: [],
     findings: [],
     findingsDropped: 0,
@@ -136,14 +136,14 @@ describe('detailOf', () => {
         har: { refused: { code: 'not_utf8', in: 'target', field: null }, notes: [] },
       },
     }, { id: 9 });
-    const x = detailOf(c, '/', empty, { part: empty, decoded: false }).exports;
+    const x = detailOf(c, '/', empty, { part: empty, mode: 'received' }).exports;
     expect(x.curl).toEqual(utf8("curl --url 'http://a/'"));
     expect(x.curlNotes).toHaveLength(1);
     expect(x.curlBodyFile).toBe('/api/requests/9/body/decoded');
     expect(x.har).toBeNull();
     expect(x.harRefused).toBe('No HAR file: the target is not UTF-8, which HAR cannot carry as text. Download it raw.');
     expect(x.raw).toBe('/api/requests/9/raw');
-    const ok = detailOf(captured(head, {}, { id: 9 }), '/', empty, { part: empty, decoded: false }).exports;
+    const ok = detailOf(captured(head, {}, { id: 9 }), '/', empty, { part: empty, mode: 'received' }).exports;
     expect(ok.har).toBe('/api/requests/9/har');
     expect(ok.curl).toBeNull();
     expect(ok.curlRefused).toBe('No curl command: the head is incomplete or has no request line.');
@@ -154,7 +154,7 @@ describe('detailOf', () => {
     const c = captured(head);
     c.parsed.target = [4, 5 + markup.length];
     c.parsed.proto = [6 + markup.length, 14 + markup.length];
-    const d = detailOf(c, '/ (catch-all)', empty, { part: empty, decoded: false });
+    const d = detailOf(c, '/ (catch-all)', empty, { part: empty, mode: 'received' });
     expect(new TextDecoder().decode(d.target ?? new Uint8Array())).toBe(`/${markup}`);
     expect(d.malformed).toBe(false);
     expect(d.group).toBe('/ (catch-all)');
@@ -168,7 +168,7 @@ describe('detailOf', () => {
     c.parsed.proto = null;
     c.parsed.complete = false;
     c.parsed.end = 0;
-    const d = detailOf(c, 'g', empty, { part: empty, decoded: false });
+    const d = detailOf(c, 'g', empty, { part: empty, mode: 'received' });
     expect(d.malformed).toBe(true);
     expect(d.method).toBeNull();
   });
@@ -188,7 +188,7 @@ describe('detailOf', () => {
       { bodySize: 70000, bodySizeExact: false, bodyStored: 65536, trailingSize: 9000, parseError: 'body_incomplete' },
     );
     const body = { bytes: new Uint8Array(100), total: 65536 };
-    const d = detailOf(c, 'g', body, { part: body, decoded: false });
+    const d = detailOf(c, 'g', body, { part: body, mode: 'received' });
     expect(d.notes.map((n) => n.title)).toEqual(['Not read whole.', 'Chunked framing broken.', 'Body cut.', 'Bytes after the request.']);
     expect(d.notes[0]?.text).toContain('timed out before the body was complete');
     expect(d.notes[1]?.text).toContain('At byte 7 of the body.');
@@ -208,22 +208,87 @@ describe('detailOf', () => {
     c.parsed.complete = false;
     c.parsed.end = 0;
     const empty = { bytes: new Uint8Array(), total: 0 };
-    const d = detailOf(c, 'g', empty, { part: empty, decoded: false });
+    const d = detailOf(c, 'g', empty, { part: empty, mode: 'received' });
     expect(d.notes.map((n) => n.title)).toEqual(['Not read whole.', 'Head incomplete.']);
     expect(d.notes[0]?.text).toContain('answered it itself with 431;');
     expect(d.notes[1]?.text).toBe('The head ended before its empty line; 23 B of 68.4 KiB are kept.');
 
-    const whole = detailOf(captured(head, { anomalies: [{ code: 'head_incomplete', in: '', ranges: [], count: 1 }] }, { parseError: 'request_rejected', responseStatus: 0 }), 'g', empty, { part: empty, decoded: false });
+    const whole = detailOf(captured(head, { anomalies: [{ code: 'head_incomplete', in: '', ranges: [], count: 1 }] }, { parseError: 'request_rejected', responseStatus: 0 }), 'g', empty, { part: empty, mode: 'received' });
     expect(whole.notes[0]?.text).toContain('answered it itself;');
     expect(whole.notes[1]?.text).toBe('The head ended before its empty line; everything that was read is shown.');
   });
 
   it('points the download at the decoded body when the view shows it', () => {
     const head = utf8('POST / HTTP/1.1\r\n\r\n');
-    const c = captured(head, { body: { framing: 'chunked', chunks: [], chunksDropped: 0, decodedSize: 3, decode: 'complete', errorAt: null, trailerFields: [], trailersDropped: 0 } }, { bodyStored: 10, bodySize: 10 });
-    const d = detailOf(c, 'g', { bytes: utf8('3\r\nabc\r\n0\r\n'), total: 10 }, { part: { bytes: utf8('abc'), total: 3 }, decoded: true });
-    expect(d.bodyView).toEqual({ decoded: true, chunked: true, total: 3, download: '/api/requests/5/body/decoded' });
+    const c = captured(head, { body: { framing: 'chunked', chunks: [], chunksDropped: 0, decodedSize: 3, decode: 'complete', errorAt: null, trailerFields: [], trailersDropped: 0, decompressed: null } }, { bodyStored: 10, bodySize: 10 });
+    const d = detailOf(c, 'g', { bytes: utf8('3\r\nabc\r\n0\r\n'), total: 10 }, { part: { bytes: utf8('abc'), total: 3 }, mode: 'decoded' });
+    expect(d.bodyView).toEqual({ mode: 'decoded', modes: ['received', 'decoded'], total: 3, download: '/api/requests/5/body/decoded' });
     expect(new TextDecoder().decode(d.body)).toBe('abc');
+  });
+});
+
+describe('decompressed bodies', () => {
+  const gzip = { coding: 'gzip', form: null, in: 100, out: 1180 };
+  const body = (decompressed: CapturedRequest['body']['decompressed'], framing = 'none'): CapturedRequest['body'] => ({
+    framing, chunks: null, chunksDropped: 0, decodedSize: framing === 'chunked' ? 100 : null, decode: null, errorAt: null, trailerFields: null, trailersDropped: 0, decompressed,
+  });
+
+  it('says what was undone, how much it grew and why it is not all', () => {
+    expect(compressionOf(null)).toBeNull();
+    expect(compressionOf({ stages: [gzip], undone: 1, size: 1180, ratio: 11.8, reason: null })).toEqual({ facts: 'gzip · 100 B to 1.2 KiB · 12:1', reason: '' });
+    const two = { stages: [{ coding: 'deflate', form: 'raw', in: 10, out: 20 }, { coding: 'br', form: null, in: 20, out: 45 }], undone: 2, size: 45, ratio: 4.5 };
+    expect(compressionOf({ ...two, reason: 'truncated' })).toEqual({ facts: 'deflate (raw), then br · 10 B to 45 B · 4.5:1', reason: 'The compressed data ends early.' });
+    expect(compressionOf({ ...two, undone: 1, size: 20, reason: 'malformed' })).toEqual({
+      facts: 'deflate (raw) · 10 B to 20 B · 4.5:1',
+      reason: 'The data breaks the format, or its checksum is wrong. What is shown still has that coding.',
+    });
+    expect(compressionOf({ stages: [], undone: 0, size: 0, ratio: null, reason: 'unknown_coding' })).toEqual({
+      facts: 'not decompressed', reason: 'Content-Encoding names a coding that Skopos does not undo.',
+    });
+  });
+
+  it('has words for every reason the server sends', () => {
+    for (const reason of ['output_limit', 'input_limit', 'body_cut', 'truncated', 'malformed', 'trailing_data', 'failed', 'unknown_coding', 'too_many_codings', 'window_too_large', 'dictionary_needed']) {
+      expect(compressionOf({ stages: [gzip], undone: 1, size: 1, ratio: 1, reason })?.reason, reason).not.toContain('Reported as');
+    }
+  });
+
+  it('offers the forms there are, and marks and frames what is in the one shown', () => {
+    const head = utf8('POST / HTTP/1.1\r\n\r\n');
+    const part = { bytes: utf8('<script>'), total: 8 };
+    const c = captured(
+      head,
+      {
+        body: body({ stages: [gzip], undone: 1, size: 8, ratio: 0.1, reason: null }, 'chunked'),
+        findings: [
+          finding({ code: 'xss', in: 'body_decompressed', range: [0, 7] }),
+          finding({ code: 'compression_ratio', in: 'body', range: [0, 100] }),
+          finding({ code: 'analysis_partial', in: 'body_decompressed', range: [8, 8] }),
+        ],
+      },
+      { id: 5, bodyStored: 100, bodySize: 100 },
+    );
+    const matches = { matches: [{ in: 'body_decompressed' as const, range: [1, 4] as [number, number] }, { in: 'body' as const, range: [0, 3] as [number, number] }], count: 2 };
+    const d = detailOf(c, 'g', { bytes: utf8('raw'), total: 100 }, { part, mode: 'decompressed' }, { term: 'scr', matches });
+    expect(d.bodyView).toEqual({ mode: 'decompressed', modes: ['received', 'decoded', 'decompressed'], total: 8, download: '/api/requests/5/body/decompressed' });
+    expect(d.bodyMarks).toEqual([{ range: [0, 7], alarm: true }]);
+    expect(d.bodyMatches).toEqual([[1, 4]]);
+    // A finding about the body as a whole marks none of its bytes.
+    expect(d.rawMarks).toEqual([]);
+    const texts = d.notes.map((n) => `${n.title} ${n.text}`);
+    expect(texts.find((t) => t.startsWith('Script injection'))).toContain('At byte 0 of the decompressed body.');
+    expect(texts.find((t) => t.startsWith('Compression bomb.'))).not.toContain('At byte');
+    expect(texts.find((t) => t.startsWith('Analyzed in part.'))).toContain('decompressed only up to the limit');
+  });
+
+  it('offers no decompressed form when nothing came out, and says why the data is broken', () => {
+    const c = captured(utf8('POST / HTTP/1.1\r\n\r\n'), {
+      body: body({ stages: [{ ...gzip, out: 0 }], undone: 0, size: 0, ratio: null, reason: 'malformed' }),
+      anomalies: [{ code: 'content_encoding_malformed', in: '', ranges: [], count: 1 }],
+    }, { bodyStored: 100, bodySize: 100 });
+    const d = detailOf(c, 'g', empty, { part: empty, mode: 'received' });
+    expect(d.bodyView.modes).toEqual(['received']);
+    expect(d.notes[0]).toMatchObject({ kind: 'conflict', title: 'Compressed data broken.', text: 'The data breaks the format, or its checksum is wrong.' });
   });
 });
 
@@ -234,7 +299,7 @@ function finding(over: Partial<Finding>): Finding {
 describe('findingWords', () => {
   it('has fixed words for every code the server sends, red marks only for attacks', () => {
     const recognized = ['base64', 'percent_encoding', 'hex', 'hash', 'jwt', 'jwt_header', 'jwt_payload', 'high_entropy'];
-    const attacks = ['scanner_user_agent', 'oast_domain', 'path_traversal', 'sql_injection', 'xss', 'template_injection', 'log4shell', 'crlf_injection', 'shell_injection', 'probe_path'];
+    const attacks = ['scanner_user_agent', 'oast_domain', 'path_traversal', 'sql_injection', 'xss', 'template_injection', 'log4shell', 'crlf_injection', 'shell_injection', 'probe_path', 'compression_ratio'];
     for (const code of recognized) expect(findingWords(finding({ code })).kind, code).toBe('recognized');
     for (const code of attacks) expect(findingWords(finding({ code })).kind, code).toBe('attack');
     expect(findingWords(finding({ code: 'analysis_partial' })).kind).toBe('cut');
@@ -341,13 +406,13 @@ describe('findingMarks', () => {
   it('marks the body view by the part it shows', () => {
     const head = utf8('POST / HTTP/1.1\r\n\r\n');
     const c = captured(head, {
-      body: { framing: 'chunked', chunks: [], chunksDropped: 0, decodedSize: 3, decode: 'complete', errorAt: null, trailerFields: [], trailersDropped: 0 },
+      body: { framing: 'chunked', chunks: [], chunksDropped: 0, decodedSize: 3, decode: 'complete', errorAt: null, trailerFields: [], trailersDropped: 0, decompressed: null },
       findings: [finding({ code: 'xss', in: 'body_decoded', range: [0, 3] }), finding({ code: 'hex', in: 'body', range: [3, 5] })],
     });
     const asReceived = { bytes: utf8('3\r\nabc\r\n0\r\n'), total: 10 };
-    const decoded = detailOf(c, 'g', asReceived, { part: { bytes: utf8('abc'), total: 3 }, decoded: true });
+    const decoded = detailOf(c, 'g', asReceived, { part: { bytes: utf8('abc'), total: 3 }, mode: 'decoded' });
     expect(decoded.bodyMarks).toEqual([{ range: [0, 3], alarm: true }]);
-    const raw = detailOf(c, 'g', asReceived, { part: asReceived, decoded: false });
+    const raw = detailOf(c, 'g', asReceived, { part: asReceived, mode: 'received' });
     expect(raw.bodyMarks).toEqual([{ range: [3, 5], alarm: false }]);
     expect(raw.rawMarks).toEqual([{ range: [head.length + 3, head.length + 5], alarm: false }]);
   });
@@ -411,7 +476,7 @@ describe('forwarding fields', () => {
     const { head, fields } = forwardingHead(all);
     const c = captured(head, {}, { proxy });
     c.parsed.fields = fields;
-    const d = detailOf(c, 'g', empty, { part: empty, decoded: false });
+    const d = detailOf(c, 'g', empty, { part: empty, mode: 'received' });
     return d.lines.slice(1, 6).map((l) => l.notes.filter((n) => n.kind === 'untrusted').map((n) => n.text));
   }
 
@@ -443,7 +508,7 @@ describe('forwarding fields', () => {
 
   it('carries the client and the report of the proxy into the detail', () => {
     const proxy: ProxyReport = { header: 'x-forwarded-for', problem: null, proto: 'https', host: 'shop.example' };
-    const d = detailOf(captured(utf8('GET / HTTP/1.1\r\n\r\n'), {}, { peerAddr: '10.0.0.5:1', clientAddr: '203.0.113.9', proxy }), 'g', empty, { part: empty, decoded: false });
+    const d = detailOf(captured(utf8('GET / HTTP/1.1\r\n\r\n'), {}, { peerAddr: '10.0.0.5:1', clientAddr: '203.0.113.9', proxy }), 'g', empty, { part: empty, mode: 'received' });
     expect(d.peer).toBe('10.0.0.5:1');
     expect(d.client).toBe('203.0.113.9');
     expect(d.proxy).toEqual(proxy);
@@ -463,7 +528,7 @@ describe('detailOf with a search', () => {
       ],
       count: 7,
     };
-    const d = detailOf(captured(head), 'g', body, { part: body, decoded: false }, { term: 'union', matches });
+    const d = detailOf(captured(head), 'g', body, { part: body, mode: 'received' }, { term: 'union', matches });
     expect(d.search).toEqual({ term: 'union', count: 7, listed: 4 });
     expect(d.rawMatches).toEqual([
       [5, 10],
@@ -474,9 +539,9 @@ describe('detailOf with a search', () => {
       [2, 7],
       [8, 9],
     ]);
-    const decoded = detailOf(captured(head), 'g', body, { part: body, decoded: true }, { term: 'union', matches });
+    const decoded = detailOf(captured(head), 'g', body, { part: body, mode: 'decoded' }, { term: 'union', matches });
     expect(decoded.bodyMatches).toEqual([[0, 3]]);
-    const none = detailOf(captured(head), 'g', body, { part: body, decoded: false });
+    const none = detailOf(captured(head), 'g', body, { part: body, mode: 'received' });
     expect(none.search).toBeNull();
     expect(none.rawMatches).toEqual([]);
   });

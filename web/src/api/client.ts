@@ -188,7 +188,7 @@ export interface Anomaly {
 
 // A pattern the analysis recognized. range counts in the part named by in:
 // 'head', 'body' (as stored), 'body_decoded' (decoded from the chunked
-// framing), 'decoded' (the decoded bytes of the finding at parent), or ''
+// framing), 'body_decompressed' (without its content codings), 'decoded' (the decoded bytes of the finding at parent), or ''
 // with range null for a finding without a place. decoded holds what the
 // bytes decode to, at most a limit; null when nothing was decoded or the
 // server kept no more for this request.
@@ -253,12 +253,33 @@ export interface CapturedRequest {
     errorAt: number | null;
     trailerFields: Field[] | null;
     trailersDropped: number;
+    // null without a body or a Content-Encoding.
+    decompressed: Decompressed | null;
   };
   anomalies: Anomaly[];
   findings: Finding[];
   findingsDropped: number;
   export: RequestExport;
 }
+
+// The body without its content codings, as far as the server got. Codings,
+// forms and the reason come from fixed lists of the server.
+export interface Decompressed {
+  // The codings that were undone, the outermost first; the last one may
+  // have failed. form is 'zlib' or 'raw' for deflate.
+  stages: { coding: string; form: string | null; in: number; out: number }[];
+  // The number of stages whose output the download holds, and its size.
+  undone: number;
+  size: number;
+  // The largest output to the compressed bytes it was made from.
+  ratio: number | null;
+  // Why this is not the whole body without any coding; null when it is.
+  reason: string | null;
+}
+
+// The forms a body can be loaded in: as stored, decoded from its chunked
+// framing, or without its content codings.
+export type BodyMode = 'received' | 'decoded' | 'decompressed';
 
 // The first bytes of a body and how many there are in all.
 export interface BodyPart {
@@ -611,6 +632,7 @@ function readCaptured(v: unknown): CapturedRequest {
       errorAt: nullable(b.error_at, int),
       trailerFields: nullable(b.trailer_fields, (x) => list(x, readField)),
       trailersDropped: int(b.trailers_dropped),
+      decompressed: nullable(b.decompressed, readDecompressed),
     },
     anomalies: list(o.anomalies, (a) => {
       const x = obj(a);
@@ -619,6 +641,21 @@ function readCaptured(v: unknown): CapturedRequest {
     findings: list(o.findings, readFinding),
     findingsDropped: int(o.findings_dropped),
     export: readExport(o.export),
+  };
+}
+
+function readDecompressed(v: unknown): Decompressed {
+  const o = obj(v);
+  const ratio = nullable(o.ratio, (x) => (typeof x === 'number' && Number.isFinite(x) && x >= 0 ? x : shape()));
+  return {
+    stages: list(o.stages, (s) => {
+      const x = obj(s);
+      return { coding: str(x.coding), form: nullable(x.form, str), in: int(x.in), out: int(x.out) };
+    }),
+    undone: int(o.undone),
+    size: int(o.size),
+    ratio,
+    reason: nullable(o.reason, str),
   };
 }
 
@@ -862,7 +899,7 @@ export async function listRequests(q: RequestQuery = {}, signal?: AbortSignal): 
 }
 
 export interface Match {
-  in: 'head' | 'body' | 'body_decoded';
+  in: 'head' | 'body' | 'body_decoded' | 'body_decompressed';
   range: Span;
 }
 
@@ -880,7 +917,7 @@ export async function getMatches(id: number, q: string, signal?: AbortSignal): P
     matches: list(o.matches, (m) => {
       const x = obj(m);
       const part = str(x.in);
-      if (part !== 'head' && part !== 'body' && part !== 'body_decoded') shape();
+      if (part !== 'head' && part !== 'body' && part !== 'body_decoded' && part !== 'body_decompressed') shape();
       return { in: part, range: span(x.range) };
     }),
     count: int(o.count),
@@ -891,10 +928,10 @@ export async function getRequest(id: number, signal?: AbortSignal): Promise<Capt
   return readCaptured(await call('GET', `/api/requests/${requestID(id)}`, signal));
 }
 
-// The path of the body as stored, or decoded from its chunked framing. The
-// server sends it as a download with a name of its own.
-export function bodyPath(id: number, decoded: boolean): string {
-  return `/api/requests/${requestID(id)}/body${decoded ? '/decoded' : ''}`;
+// The path of the body in one of its forms. The server sends it as a download
+// with a name of its own.
+export function bodyPath(id: number, mode: BodyMode): string {
+  return `/api/requests/${requestID(id)}/body${mode === 'received' ? '' : `/${mode}`}`;
 }
 
 // The paths of the downloads of a whole request: every byte as it arrived,
@@ -910,11 +947,11 @@ export function harPath(id: number): string {
 // getBody reads at most max bytes from the start of a body, with a range, so
 // that a large body is never loaded whole. Reading stops at max bytes even
 // if the server sends more.
-export async function getBody(id: number, decoded: boolean, max: number, signal?: AbortSignal): Promise<BodyPart> {
+export async function getBody(id: number, mode: BodyMode, max: number, signal?: AbortSignal): Promise<BodyPart> {
   if (!Number.isSafeInteger(max) || max < 1) throw new ApiError('invalid', 'The preview size is not valid.');
   let res: globalThis.Response;
   try {
-    res = await fetch(bodyPath(id, decoded), {
+    res = await fetch(bodyPath(id, mode), {
       method: 'GET',
       credentials: 'same-origin',
       headers: { Accept: 'application/octet-stream', Range: `bytes=0-${max - 1}` },

@@ -73,7 +73,7 @@ const longTerm = computed(() => new TextEncoder().encode(q.value).length > 256);
 const termHint = computed(() => {
   if (shortTerm.value) return 'Type at least 3 characters.';
   if (longTerm.value) return 'The term is longer than 256 bytes.';
-  return 'Text in the head or the first 64 KiB of the body, also decoded from chunks. A to Z match in either case.';
+  return 'Text in the head or the first 64 KiB of the body, also decoded from chunks or decompressed. A to Z match in either case.';
 });
 
 // A time the field shows unchanged keeps its value from the address, with

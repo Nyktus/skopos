@@ -7,6 +7,7 @@ import { computed, ref, watch } from 'vue';
 import { RouterLink } from 'vue-router';
 import { clipboardText, plainText, size } from '../lib/bytes';
 import { stamp } from '../lib/time';
+import type { BodyMode } from '../api/client';
 import type { RequestDetail } from '../model';
 import { alarmKinds } from '../model';
 import AppIcon from './AppIcon.vue';
@@ -20,7 +21,8 @@ import ProofMark from './ProofMark.vue';
 // what Skopos noticed about it as a whole, and four views of the same
 // bytes. Structured is the galley with the margin; Raw is every byte of the
 // head as it arrived, and the bytes that followed; Hex is the head and body
-// in hexadecimal; Body is the body as text, as received or decoded. Only the
+// in hexadecimal; Body is the body as text, as received, decoded from its
+// chunks or decompressed. Only the
 // first part of a large body is shown; the rest is a download.
 const props = defineProps<{
   request: RequestDetail;
@@ -32,7 +34,7 @@ const props = defineProps<{
 }>();
 
 // The view asks the page to delete; the page owns the question and the call.
-const emit = defineEmits<{ bodyMode: [decoded: boolean]; delete: [] }>();
+const emit = defineEmits<{ bodyMode: [mode: BodyMode]; delete: [] }>();
 
 type Tab = 'structured' | 'raw' | 'hex' | 'body';
 const tabs: { id: Tab; label: string }[] = [
@@ -64,12 +66,17 @@ function copy(range: [number, number], label: string) {
   return copyBytes(props.request.raw.subarray(range[0], range[1]), label);
 }
 
-// The body is copied as the body view shows it: decoded when the view is
-// decoded, as received otherwise, and the button says which.
+const modeLabels: Record<BodyMode, string> = { received: 'As received', decoded: 'Decoded', decompressed: 'Decompressed' };
+// The word for a derived form of the body, empty for the body as received.
+const derivedWord = computed(() => (props.request.bodyView.mode === 'received' ? '' : props.request.bodyView.mode));
+const bodyWords = computed(() => (derivedWord.value ? `${derivedWord.value} body` : 'body'));
+
+// The body is copied as the body view shows it, and the button says in
+// which form.
 function copyBody() {
   const r = props.request;
-  if (r.bodyView.decoded) {
-    void copyBytes(r.body, r.body.length < r.bodyView.total ? `the first ${size(r.body.length)} of the decoded body` : 'the decoded body');
+  if (derivedWord.value) {
+    void copyBytes(r.body, r.body.length < r.bodyView.total ? `the first ${size(r.body.length)} of the ${bodyWords.value}` : `the ${bodyWords.value}`);
   } else {
     void copy([r.headEnd, r.raw.length], bodyCut.value ? `the first ${size(bodyShown.value)} of the body as received` : 'the body as received');
   }
@@ -130,11 +137,11 @@ const sizeLine = computed(() => {
 });
 const bodyCopyLabel = computed(() => {
   const r = props.request;
-  if (r.bodyView.decoded) return r.body.length < r.bodyView.total ? `Copy first ${size(r.body.length)} decoded` : 'Copy decoded body';
+  if (derivedWord.value) return r.body.length < r.bodyView.total ? `Copy first ${size(r.body.length)} ${derivedWord.value}` : `Copy ${bodyWords.value}`;
   if (bodyCut.value) return `Copy first ${size(bodyShown.value)}`;
-  return r.bodyView.chunked ? 'Copy body as received' : 'Copy body';
+  return r.bodyView.modes.length > 1 ? 'Copy body as received' : 'Copy body';
 });
-const canCopyBody = computed(() => (props.request.bodyView.decoded ? props.request.body.length > 0 : bodyShown.value > 0));
+const canCopyBody = computed(() => (derivedWord.value ? props.request.body.length > 0 : bodyShown.value > 0));
 
 const head = computed(() => props.request.raw.subarray(0, props.request.headEnd));
 
@@ -380,6 +387,11 @@ function onTabKey(event: KeyboardEvent, i: number) {
         </div>
         <div>
           <dt>Size</dt><dd>{{ sizeLine }}</dd>
+        </div>
+        <div v-if="request.compression">
+          <dt>Compression</dt><dd class="detail__compression">
+            {{ request.compression.facts }}{{ request.compression.reason ? `. ${request.compression.reason}` : '' }}
+          </dd>
         </div>
         <div v-if="request.search">
           <dt>Search</dt><dd>
@@ -632,45 +644,47 @@ function onTabKey(event: KeyboardEvent, i: number) {
           class="detail__bodybar"
         >
           <div
-            v-if="request.bodyView.chunked"
+            v-if="request.bodyView.modes.length > 1"
             class="detail__modes"
             role="group"
             aria-label="Body"
           >
             <button
+              v-for="m in request.bodyView.modes"
+              :key="m"
               type="button"
               class="detail__mode"
-              :aria-pressed="request.bodyView.decoded ? 'false' : 'true'"
-              @click="emit('bodyMode', false)"
+              :aria-pressed="request.bodyView.mode === m ? 'true' : 'false'"
+              @click="emit('bodyMode', m)"
             >
-              As received
-            </button>
-            <button
-              type="button"
-              class="detail__mode"
-              :aria-pressed="request.bodyView.decoded ? 'true' : 'false'"
-              @click="emit('bodyMode', true)"
-            >
-              Decoded
+              {{ modeLabels[m] }}
             </button>
           </div>
           <a
             v-if="request.bodyView.download"
             class="button detail__download"
             :href="request.bodyView.download"
-          ><AppIcon name="download" />Download {{ request.bodyView.decoded ? 'decoded body' : 'body' }}</a>
+          ><AppIcon name="download" />Download {{ bodyWords }}</a>
         </div>
         <p
-          v-if="request.bodyView.decoded"
+          v-if="request.bodyView.mode === 'decoded'"
           class="detail__note"
         >
           Decoded from the chunked framing: derived, not the bytes as they arrived.
         </p>
         <p
+          v-else-if="request.bodyView.mode === 'decompressed'"
+          class="detail__note"
+        >
+          Decompressed as Content-Encoding says: derived, not the bytes as they arrived.<template v-if="request.compression?.reason">
+            {{ ' ' }}{{ request.compression.reason }}
+          </template>
+        </p>
+        <p
           v-if="!bodyLoading && !bodyError && request.body.length < request.bodyView.total"
           class="detail__note detail__more"
         >
-          Showing the first {{ size(request.body.length) }} of {{ size(request.bodyView.total) }}. Download the {{ request.bodyView.decoded ? 'decoded body' : 'body' }} for the rest.
+          Showing the first {{ size(request.body.length) }} of {{ size(request.bodyView.total) }}. Download the {{ bodyWords }} for the rest.
         </p>
         <div
           class="detail__body"
@@ -699,7 +713,7 @@ function onTabKey(event: KeyboardEvent, i: number) {
             v-else-if="request.body.length === 0"
             class="detail__note"
           >
-            The decoded body is empty.
+            The {{ bodyWords }} is empty.
           </p>
           <MarkedBytes
             v-else

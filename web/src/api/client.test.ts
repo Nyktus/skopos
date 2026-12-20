@@ -368,6 +368,18 @@ describe('Base64', () => {
     expect(harPath(4)).toBe('/api/requests/4/har');
   });
 
+  it('reads what was decompressed, and refuses another shape', async () => {
+    const decompressed = { stages: [{ coding: 'deflate', form: 'raw', in: 10, out: 40 }], undone: 1, size: 40, ratio: 4, reason: 'truncated' };
+    fakeApi(() => json(200, apiDetail('POST / HTTP/1.1\r\n\r\n', { body: { decompressed } })));
+    expect((await getRequest(1)).body.decompressed).toEqual(decompressed);
+    fakeApi(() => json(200, apiDetail('POST / HTTP/1.1\r\n\r\n')));
+    expect((await getRequest(1)).body.decompressed).toBeNull();
+    for (const bad of [{ ratio: '4' }, { ratio: -1 }, { stages: [{ coding: 1, form: null, in: 0, out: 0 }] }, { reason: 1 }, { undone: null }]) {
+      fakeApi(() => json(200, apiDetail('POST / HTTP/1.1\r\n\r\n', { body: { decompressed: { ...decompressed, ...bad } } })));
+      expect((await failure(getRequest(1))).kind).toBe('invalid');
+    }
+  });
+
   it('reads findings with their decoded bytes, and refuses a finding of another shape', async () => {
     const detail = apiDetail('GET / HTTP/1.1\r\n\r\n', {
       findings: [
@@ -394,7 +406,7 @@ describe('Base64', () => {
 
   it('asks for the first part of a body with a range and reads its size from the answer', async () => {
     const { calls } = fakeApi(() => bytesAnswer(206, new Uint8Array([1, 2, 3, 4]), { 'Content-Range': 'bytes 0-3/1000' }));
-    const part = await getBody(5, false, 4);
+    const part = await getBody(5, 'received', 4);
     expect(calls[0]?.url).toBe('/api/requests/5/body');
     expect(calls[0]?.headers.range).toBe('bytes=0-3');
     expect(calls[0]?.credentials).toBe('same-origin');
@@ -402,29 +414,32 @@ describe('Base64', () => {
     expect(part.total).toBe(1000);
 
     const d = fakeApi(() => bytesAnswer(200, new Uint8Array([9]), { 'Content-Length': '1' }));
-    expect(await getBody(5, true, 4)).toEqual({ bytes: new Uint8Array([9]), total: 1 });
+    expect(await getBody(5, 'decoded', 4)).toEqual({ bytes: new Uint8Array([9]), total: 1 });
     expect(d.calls[0]?.url).toBe('/api/requests/5/body/decoded');
+    const z = fakeApi(() => bytesAnswer(200, new Uint8Array([9])));
+    await getBody(5, 'decompressed', 4);
+    expect(z.calls[0]?.url).toBe('/api/requests/5/body/decompressed');
   });
 
   it('keeps no more than the preview when a server ignores the range', async () => {
     fakeApi(() => bytesAnswer(200, new Uint8Array(10000).fill(0x41), { 'Content-Length': '10000' }));
-    const part = await getBody(5, false, 16);
+    const part = await getBody(5, 'received', 16);
     expect(part.bytes.length).toBe(16);
     expect(part.total).toBe(10000);
   });
 
   it('reads a range the server cannot satisfy for an empty body as an empty body', async () => {
     fakeApi(() => ({ ...json(416, { error: { code: 'range_not_satisfiable', message: 'the range is outside the bytes' } }), headers: { 'Content-Range': 'bytes */0' } }));
-    expect(await getBody(5, true, 4)).toEqual({ bytes: new Uint8Array(), total: 0 });
+    expect(await getBody(5, 'decoded', 4)).toEqual({ bytes: new Uint8Array(), total: 0 });
     fakeApi(() => ({ ...json(416, { error: { code: 'range_not_satisfiable', message: 'the range is outside the bytes' } }), headers: { 'Content-Range': 'bytes */9' } }));
-    expect((await failure(getBody(5, true, 4))).status).toBe(416);
+    expect((await failure(getBody(5, 'decoded', 4))).status).toBe(416);
   });
 
   it('refuses a part without its size, and turns an error of a download into a sentence', async () => {
     fakeApi(() => bytesAnswer(206, new Uint8Array([1])));
-    expect((await failure(getBody(5, false, 4))).kind).toBe('invalid');
+    expect((await failure(getBody(5, 'received', 4))).kind).toBe('invalid');
     fakeApi(() => json(409, { error: { code: 'conflict', message: 'the body is not chunked' } }));
-    const e = await failure(getBody(5, true, 4));
+    const e = await failure(getBody(5, 'decoded', 4));
     expect(e.message).toBe('The body is not chunked.');
     expect(e.status).toBe(409);
   });
