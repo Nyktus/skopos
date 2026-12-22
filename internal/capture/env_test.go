@@ -94,7 +94,7 @@ func newEnv(t *testing.T, opts ...envOption) *env {
 	}
 	var roots *x509.CertPool
 	if o.TLS != nil {
-		ca, err := tlsca.Load(ctx, t.TempDir(), time.Now(), slog.New(slog.DiscardHandler))
+		ca, err := tlsca.Load(ctx, t.TempDir(), "", time.Now(), slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatal(err)
 		}

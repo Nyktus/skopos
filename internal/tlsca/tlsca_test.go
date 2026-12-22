@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -30,7 +31,7 @@ func quiet() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
 func load(t *testing.T, dir string, now time.Time) *CA {
 	t.Helper()
-	ca, err := Load(context.Background(), dir, now, quiet())
+	ca, err := Load(context.Background(), dir, "", now, quiet())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +75,38 @@ func TestLoadCreatesAndKeeps(t *testing.T) {
 	}
 }
 
+// The name of the CA reaches every client of the HTTPS listener. It must not
+// name Skopos, so that nobody can search for instances by it.
+func TestLoadNamesTheCA(t *testing.T) {
+	t.Parallel()
+	c := load(t, t.TempDir(), t0).Certificate()
+	if !regexp.MustCompile(`^Root CA [0-9a-f]{8}$`).MatchString(c.Subject.CommonName) {
+		t.Errorf("default common name %q", c.Subject.CommonName)
+	}
+	if s := c.Subject.String(); strings.Contains(strings.ToLower(s), "skopos") || len(c.Subject.Organization) != 0 {
+		t.Errorf("subject %q names more than the common name", s)
+	}
+
+	dir := t.TempDir()
+	named, err := Load(context.Background(), dir, "Lab Root CA", t0, quiet())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cn := named.Certificate().Subject.CommonName; cn != "Lab Root CA" {
+		t.Errorf("configured common name %q", cn)
+	}
+
+	// A CA that exists keeps its name, and the log says so.
+	var logs bytes.Buffer
+	again, err := Load(context.Background(), dir, "Other CA", t0, slog.New(slog.NewTextHandler(&logs, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Fingerprint() != named.Fingerprint() || !strings.Contains(logs.String(), "keeps the name") {
+		t.Errorf("renamed CA: same %v, log:\n%s", again.Fingerprint() == named.Fingerprint(), logs.String())
+	}
+}
+
 func TestLoadRefuses(t *testing.T) {
 	t.Parallel()
 	other := t.TempDir()
@@ -103,7 +136,7 @@ func TestLoadRefuses(t *testing.T) {
 			dir := t.TempDir()
 			load(t, dir, t0)
 			tc.setup(dir)
-			_, err := Load(context.Background(), dir, tc.now, quiet())
+			_, err := Load(context.Background(), dir, "", tc.now, quiet())
 			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "remove") {
 				t.Errorf("Load = %v, want an error about %q that says how to start over", err, tc.want)
 			}
@@ -119,7 +152,7 @@ func TestLoadWarnsAboutOpenFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logs bytes.Buffer
-	if _, err := Load(context.Background(), dir, t0, slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
+	if _, err := Load(context.Background(), dir, "", t0, slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(logs.String(), "accessible to other users") || !strings.Contains(logs.String(), KeyFile) {

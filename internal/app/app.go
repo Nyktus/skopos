@@ -142,7 +142,7 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 		if cfg.Capture.HTTPSAddr != "" {
 			// The CA comes before any listener: a broken CA stops the
 			// process before it accepts a single request.
-			ca, err := tlsca.Load(ctx, cfg.DataDir, time.Now(), logger)
+			ca, err := tlsca.Load(ctx, cfg.DataDir, cfg.Capture.CAName, time.Now(), logger)
 			if err != nil {
 				return err
 			}

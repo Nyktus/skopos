@@ -43,6 +43,9 @@ const (
 // until the files are removed.
 const caValidity = 10 * 365 * 24 * time.Hour
 
+// MaxNameBytes bounds the common name of a CA (ub-common-name in RFC 5280).
+const MaxNameBytes = 64
+
 // maxFileBytes bounds what is read of each file of the CA.
 const maxFileBytes = 64 << 10
 
@@ -53,18 +56,21 @@ type CA struct {
 }
 
 // Load reads the CA from dir, or creates one there if neither of its files
-// exists. Both files get mode 0600. A file that other users can access is
+// exists, with name as its common name. An empty name gives a neutral one
+// with a part of the serial number. Every client of the HTTPS listener sees
+// the name of the CA, which is why it does not name Skopos: a fixed name
+// would let anyone search for instances. Both files get mode 0600. A file that other users can access is
 // reported with a warning, as for the database: dir may be a mount point
 // whose modes Skopos does not control. Load refuses a CA with only one of
 // its files, with a key that does not belong to the certificate, or one
 // that is not valid at now.
-func Load(ctx context.Context, dir string, now time.Time, logger *slog.Logger) (*CA, error) {
+func Load(ctx context.Context, dir, name string, now time.Time, logger *slog.Logger) (*CA, error) {
 	certPath, keyPath := filepath.Join(dir, CertFile), filepath.Join(dir, KeyFile)
 	certPEM, certErr := readFile(certPath)
 	keyPEM, keyErr := readFile(keyPath)
 	switch {
 	case errors.Is(certErr, fs.ErrNotExist) && errors.Is(keyErr, fs.ErrNotExist):
-		ca, err := create(dir, now)
+		ca, err := create(dir, name, now)
 		if err != nil {
 			return nil, fmt.Errorf("tls: create the CA: %w", err)
 		}
@@ -88,6 +94,10 @@ func Load(ctx context.Context, dir string, now time.Time, logger *slog.Logger) (
 	}
 	logger.LogAttrs(ctx, slog.LevelInfo, "loaded the CA of the HTTPS capture listener",
 		slog.String("path", certPath), slog.String("sha256", ca.Fingerprint()))
+	if name != "" && ca.cert.Subject.CommonName != name {
+		logger.LogAttrs(ctx, slog.LevelWarn, "the CA keeps the name it was created with; remove its files to create one with the configured name",
+			slog.String("path", certPath))
+	}
 	return ca, nil
 }
 
@@ -145,7 +155,7 @@ func parse(certPEM, keyPEM []byte, now time.Time) (*CA, error) {
 
 // create makes a new CA and writes it to dir, the key before the
 // certificate, so that a crash leaves no certificate without its key.
-func create(dir string, now time.Time) (*CA, error) {
+func create(dir, name string, now time.Time) (*CA, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, err
@@ -155,13 +165,8 @@ func create(dir string, now time.Time) (*CA, error) {
 		return nil, err
 	}
 	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		// The serial number tells one CA from another in a trust store
-		// that holds several.
-		Subject: pkix.Name{
-			CommonName:   "Skopos capture CA " + serial.Text(16)[:8],
-			Organization: []string{"Skopos"},
-		},
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: commonName(name, serial)},
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.Add(caValidity),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
@@ -188,6 +193,15 @@ func create(dir string, now time.Time) (*CA, error) {
 		return nil, err
 	}
 	return &CA{cert: cert, key: key}, nil
+}
+
+// commonName is name, or else a neutral name in which the serial number tells
+// one CA from another in a trust store that holds several.
+func commonName(name string, serial *big.Int) string {
+	if name != "" {
+		return name
+	}
+	return "Root CA " + serial.Text(16)[:8]
 }
 
 // writeFile writes b to name in dir with mode 0600. The file must not exist:
