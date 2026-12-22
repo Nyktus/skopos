@@ -51,7 +51,46 @@ const anomalyWords: Record<string, { kind: MarkKind; title: string; text: (a: An
   content_encoding_malformed: { kind: 'conflict', title: 'Compressed data broken.', text: () => 'The body does not decompress to its end as Content-Encoding says.' },
   body_truncated: { kind: 'cut', title: 'Body cut.', text: () => 'Only part of the body was stored.' },
   trailing_bytes: { kind: 'differs', title: 'Bytes after the request.', text: () => 'More bytes arrived after the request; Raw shows them.' },
+  request_rejected: { kind: 'conflict', title: 'Not read whole.', text: () => 'Skopos could not read the request whole.' },
 };
+
+// The tags, in the order of the server: a name for a fixed set of codes of
+// findings and anomalies, which the server assigns. The name always stands
+// beside the colour; the text says what the tag covers.
+export interface TagInfo {
+  id: string;
+  name: string;
+  text: string;
+  // A tag of a newer server, which this UI has no colour for.
+  known: boolean;
+}
+
+export const tagList: readonly TagInfo[] = [
+  { id: 'injection', name: 'Injection', text: 'Markers of SQL, script, template, shell, line break or Log4j injection.' },
+  { id: 'path_probe', name: 'Path probe', text: 'Path traversal, or a path that scanners request to find exposed files and admin pages.' },
+  { id: 'scanner', name: 'Scanner', text: 'A scanner that names itself, or a domain of an out-of-band testing service.' },
+  { id: 'hidden_text', name: 'Hidden text', text: 'Tag characters, bidirectional controls, or zero-width characters inside a word.' },
+  { id: 'header_spoofing', name: 'Spoofed header', text: 'A field that overrides the path or method, or a forwarding field from a peer that is no trusted proxy.' },
+  { id: 'credentials', name: 'Credentials', text: 'A JSON Web Token or Basic credentials.' },
+  { id: 'weak_tls', name: 'Weak TLS', text: 'An old version of TLS or a weak cipher suite was negotiated.' },
+  { id: 'smuggling', name: 'Framing conflict', text: 'Fields or bytes that servers and proxies may frame differently, the ground of request smuggling.' },
+  { id: 'malformed', name: 'Malformed', text: 'Line endings or fields that servers read differently or refuse, or a request Skopos could not read whole.' },
+  { id: 'compression', name: 'Compression', text: 'A compression bomb, or a body that does not decompress as its Content-Encoding says.' },
+  { id: 'obfuscated', name: 'Obfuscated', text: 'Percent-encoding that hides what a value says.' },
+  { id: 'encoded', name: 'Encoded', text: 'Base64, hex, a hash, or bytes that look random.' },
+  { id: 'incomplete', name: 'Incomplete', text: 'Skopos did not keep, read or analyze all of the request.' },
+].map((t) => ({ ...t, known: true }));
+
+// tagClass names the class that gives an element the colour of a tag. Only
+// IDs of the list become part of a class name.
+export function tagClass(id: string): string {
+  return tagList.some((t) => t.id === id) ? `tag-color--${id}` : 'tag-color--unknown';
+}
+
+// tagInfo returns the words of a tag; a tag of a newer server shows its ID.
+export function tagInfo(id: string): TagInfo {
+  return tagList.find((t) => t.id === id) ?? { id, name: id, text: 'A tag of a newer version of Skopos.', known: false };
+}
 
 // The words for each finding of the analysis. Every sentence is fixed; the
 // variant only picks one, and an unknown code or variant gets a sentence
@@ -108,6 +147,18 @@ const percentWords: Record<string, string> = {
   double: 'Encoded twice: an escaped percent sign starts another escape. A server that decodes twice reads the value below.',
   control: 'Escaped control characters, such as NUL or a line break.',
   unreserved: 'Escaped letters, digits or punctuation that never need an escape, a common way past filters.',
+};
+
+const tlsVersionWords: Record<string, string> = {
+  tls1_0: 'The connection used TLS 1.0, which Skopos accepts only when its least version was lowered.',
+  tls1_1: 'The connection used TLS 1.1, which Skopos accepts only when its least version was lowered.',
+};
+
+const cipherWords: Record<string, string> = {
+  rc4: 'The cipher suite uses RC4, a broken stream cipher.',
+  '3des': 'The cipher suite uses 3DES, whose 64-bit blocks repeat after a few gigabytes (Sweet32).',
+  rsa_kex: 'The keys were exchanged by RSA, without forward secrecy: whoever gets the key of the server reads recorded traffic.',
+  cbc: 'The cipher suite uses CBC with HMAC, which old implementations got wrong in ways that leak plain text.',
 };
 
 const attackWords: Record<string, { title: string; text: string }> = {
@@ -176,6 +227,34 @@ export function findingWords(f: Finding): { kind: MarkKind; title: string; text:
       };
     case 'analysis_failed':
       return { kind: 'conflict', title: 'Analysis failed.', text: 'A detector failed on this request, so it shows no findings. The bytes are all there.' };
+    case 'tag_characters':
+      return {
+        kind: 'attack',
+        title: 'Hidden tag characters.',
+        text: 'Invisible characters that each stand for an ASCII character, which pass a reader or a filter unseen. The text they spell follows, decoded.',
+      };
+    case 'bidi_control':
+      return {
+        kind: 'attack',
+        title: 'Bidirectional control.',
+        text: 'Overrides, embeddings or isolates that change the order in which text is shown, so that it reads other than it is. Skopos shows them as marks in the order received.',
+      };
+    case 'zero_width':
+      return { kind: 'recognized', title: 'Zero-width character.', text: 'An invisible character inside a word, which splits the word for a filter while it reads the same.' };
+    case 'override_header':
+      return {
+        kind: 'recognized',
+        title: 'Override field.',
+        text: 'Asks a server behind a proxy to take another path or method than the request line, which gets past rules of the proxy.',
+      };
+    case 'forwarding_untrusted':
+      return { kind: 'untrusted', title: 'Not believed.', text: 'The peer is no trusted proxy; shown as data only.' };
+    case 'tls_old_version':
+      return { kind: 'recognized', title: 'Old TLS version.', text: tlsVersionWords[f.variant] ?? 'The connection used a version of TLS before 1.2.' };
+    case 'tls_weak_cipher':
+      return { kind: 'recognized', title: 'Weak cipher suite.', text: cipherWords[f.variant] ?? 'The negotiated cipher suite is weak.' };
+    case 'basic_auth':
+      return { kind: 'recognized', title: 'Basic credentials.', text: 'Decoded, the user name and the password, separated by a colon.' };
     default:
       return { kind: 'recognized', title: 'Pattern.', text: `Reported as ${f.code}.` };
   }
@@ -186,8 +265,9 @@ export function findingWords(f: Finding): { kind: MarkKind; title: string; text:
 // filtered by the finding they belong to.
 const findingCodes = [
   'path_traversal', 'sql_injection', 'xss', 'template_injection', 'shell_injection', 'crlf_injection', 'log4shell',
-  'probe_path', 'scanner_user_agent', 'oast_domain', 'compression_ratio', 'jwt_alg_none', 'jwt', 'base64', 'percent_encoding', 'hex', 'hash', 'high_entropy',
-  'analysis_partial', 'analysis_failed',
+  'probe_path', 'scanner_user_agent', 'oast_domain', 'tag_characters', 'bidi_control', 'zero_width', 'override_header',
+  'forwarding_untrusted', 'compression_ratio', 'jwt_alg_none', 'jwt', 'basic_auth', 'tls_old_version', 'tls_weak_cipher',
+  'base64', 'percent_encoding', 'hex', 'hash', 'high_entropy', 'analysis_partial', 'analysis_failed',
 ];
 
 export interface CodeChoice {
@@ -450,10 +530,13 @@ export function galleyLines(head: Uint8Array, end: number, anomalies: Anomaly[])
   return { lines, rest };
 }
 
-// Fields that proxies use to report a client. A field of these that Skopos
-// did not believe gets a note, so that an analyst does not take a spoofed
-// address for the client.
-const forwardingFields = ['forwarded', 'x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host', 'x-real-ip', 'x-client-ip', 'true-client-ip', 'cf-connecting-ip'];
+// Fields that proxies use to report a client, the same list as the analysis
+// has. A field of these that Skopos did not believe gets a note, so that an
+// analyst does not take a spoofed address for the client.
+export const forwardingFields = [
+  'forwarded', 'x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host', 'x-forwarded-port', 'x-forwarded-prefix',
+  'x-forwarded-server', 'x-real-ip', 'x-client-ip', 'true-client-ip', 'cf-connecting-ip',
+];
 
 // The fields Skopos believed from a trusted proxy: the one configured and,
 // with any but Forwarded, X-Forwarded-Proto and X-Forwarded-Host where the
@@ -466,20 +549,20 @@ function believedFields(p: ProxyReport): string[] {
 
 const ascii = new TextDecoder('latin1');
 
-// markForwarding notes every forwarding field that was not believed: all of
-// them when the peer was no trusted proxy, the others when it was.
+// markForwarding notes the forwarding fields a trusted proxy sent that were
+// not believed. When the peer was no trusted proxy, the analysis reports
+// each of them as a finding with the same note.
 function markForwarding(lines: GalleyLine[], head: Uint8Array, fields: Field[], proxy: ProxyReport | null) {
-  const believed = proxy ? believedFields(proxy) : [];
-  const watched = proxy ? [...forwardingFields, proxy.header] : forwardingFields;
+  if (!proxy) return;
+  const believed = believedFields(proxy);
+  const watched = [...forwardingFields, proxy.header];
   for (const f of fields) {
     if (f.noColon) continue;
     const name = ascii.decode(head.subarray(f.name[0], f.name[1])).toLowerCase();
     if (!watched.includes(name) || believed.includes(name)) continue;
     const line = lines.find((l) => f.line[0] >= l.start && f.line[0] <= l.end);
     if (!line) continue;
-    const text = proxy
-      ? `Skopos believes only ${believed.join(', ')} from a trusted proxy; this field is data only.`
-      : 'The peer is no trusted proxy; shown as data only.';
+    const text = `Skopos believes only ${believed.join(', ')} from a trusted proxy; this field is data only.`;
     const v = f.value;
     const range: [number, number] | undefined = v && v[0] < v[1] && v[1] <= line.end ? [v[0], v[1]] : undefined;
     line.notes.push({ kind: 'untrusted', title: 'Not believed.', text, ...(range ? { range } : {}) });
@@ -519,7 +602,8 @@ export function detailOf(
   }
   notes.push(...rest);
   for (const a of c.anomalies) {
-    if (a.in === 'head') continue;
+    // A request that was not read whole has its note above, which says why.
+    if (a.in === 'head' || a.code === 'request_rejected') continue;
     const w = wordsOf(a.code);
     let text = w.text(a);
     if (a.code === 'head_incomplete' && c.head.length < r.headSize) {
@@ -574,6 +658,7 @@ export function detailOf(
         }
       : null,
     group,
+    tags: r.tags,
     method: span(c.parsed.method),
     target: span(c.parsed.target),
     version: span(c.parsed.proto),
@@ -625,32 +710,12 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
 }
 
-// hidden tells whether bytes hold anything a reader could not see, which
-// the slip marks.
+// hidden tells whether bytes hold anything a reader could not see.
 function hidden(b: Uint8Array | null): boolean {
   return b !== null && segments(b).some((s) => s.kind === 'mark');
 }
 
-// The mark a code of the analysis gets in a slip: the mark of its note in
-// the detail. A code the UI does not know marks nothing, because its kind
-// is unknown.
-function codeMark(code: string, kind: 'finding' | 'anomaly'): MarkKind | null {
-  if (kind === 'anomaly') return anomalyWords[code]?.kind ?? null;
-  if (!findingCodes.includes(code) && !code.startsWith('jwt_')) return null;
-  return findingWords(bareFinding(code)).kind;
-}
-
 export function slipOf(r: RequestSummary, group: string): RequestSlip {
-  const marks: MarkKind[] = [];
-  if (r.parseError) marks.push('conflict');
-  if (hidden(r.method) || hidden(r.target) || hidden(r.path)) marks.push('invisible');
-  if (r.shortened || r.bodyStored < r.bodySize || !r.bodySizeExact) marks.push('cut');
-  // The codes the analysis stored: one mark per kind, an attack first,
-  // because it is what an analyst scans the list for.
-  const found = [...r.findings.map((c) => codeMark(c, 'finding')), ...r.anomalies.map((c) => codeMark(c, 'anomaly'))];
-  for (const kind of ['attack', 'conflict', 'duplicate', 'differs', 'recognized', 'cut'] as const) {
-    if (found.includes(kind) && !marks.includes(kind)) marks.push(kind);
-  }
   return {
     id: String(r.id),
     received: r.receivedAt,
@@ -658,6 +723,6 @@ export function slipOf(r: RequestSummary, group: string): RequestSlip {
     method: r.method,
     target: r.target,
     size: r.headSize + r.bodySize + r.trailingSize,
-    marks,
+    tags: r.tags,
   };
 }

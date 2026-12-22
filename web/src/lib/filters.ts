@@ -3,6 +3,7 @@
 
 import type { LocationQuery, LocationQueryRaw } from 'vue-router';
 import { isJA4, type RequestFilter } from '../api/client';
+import { tagList } from './requests';
 
 // The filter of the list of requests lives in the address, so that a link
 // opens the same list. The names in the address are those of the API. The
@@ -10,7 +11,7 @@ import { isJA4, type RequestFilter } from '../api/client';
 // search, so that no captured byte is ever searched in the browser.
 
 // The names of the filter in the address, besides the group.
-export const filterKeys = ['q', 'method', 'since', 'until', 'body_min', 'body_max', 'finding', 'anomaly', 'ja4', 'client'] as const;
+export const filterKeys = ['q', 'method', 'since', 'until', 'body_min', 'body_max', 'finding', 'anomaly', 'tag', 'ja4', 'client'] as const;
 
 // isAddress tells whether v can be an IP address; the server checks it and
 // finds every spelling of the same address.
@@ -43,6 +44,22 @@ export function utc(v: string): string {
   return `${new Date(ms).toISOString().slice(0, 19)}${fraction}Z`;
 }
 
+// tagsOf reads the tags of the address: known IDs, separated by commas,
+// each once, in the order of the tags. Unknown IDs are left out.
+export function tagsOf(v: string): string[] {
+  const ids = new Set(v.split(','));
+  return tagList.filter((t) => ids.has(t.id)).map((t) => t.id);
+}
+
+// toggled returns the tags with id switched on or off, in the order of the
+// tags.
+export function toggled(tags: readonly string[], id: string): string[] {
+  const on = new Set(tags);
+  if (on.has(id)) on.delete(id);
+  else on.add(id);
+  return tagList.filter((t) => on.has(t.id)).map((t) => t.id);
+}
+
 // filterOf reads the filter from the query of the address. A value that is
 // not of its form is left out, so that a mistyped link still shows a list.
 export function filterOf(query: LocationQuery): RequestFilter {
@@ -56,6 +73,7 @@ export function filterOf(query: LocationQuery): RequestFilter {
     bodyMax: decimal(one(query.body_max), 0),
     finding: one(query.finding),
     anomaly: one(query.anomaly),
+    tags: tagsOf(one(query.tag)),
     ja4: isJA4(one(query.ja4)) ? one(query.ja4) : '',
     client: isAddress(one(query.client)) ? one(query.client) : '',
   };
@@ -75,6 +93,7 @@ export function queryOf(f: RequestFilter, keep: LocationQuery): LocationQueryRaw
   if (f.bodyMax != null) query.body_max = String(f.bodyMax);
   if (f.finding) query.finding = f.finding;
   if (f.anomaly) query.anomaly = f.anomaly;
+  if (f.tags?.length) query.tag = f.tags.join(',');
   if (f.ja4) query.ja4 = f.ja4;
   if (f.client) query.client = f.client;
   return query;
@@ -82,13 +101,13 @@ export function queryOf(f: RequestFilter, keep: LocationQuery): LocationQueryRaw
 
 // filtered tells whether anything but the group narrows the list.
 export function filtered(f: RequestFilter): boolean {
-  return Boolean(f.q || f.method || f.since || f.until || f.bodyMin != null || f.bodyMax != null || f.finding || f.anomaly || f.ja4 || f.client);
+  return Boolean(f.q || f.method || f.since || f.until || f.bodyMin != null || f.bodyMax != null || f.finding || f.anomaly || f.tags?.length || f.ja4 || f.client);
 }
 
 // usesAnalysis tells whether the filter needs the analysis after writing,
 // which a request waits for after it arrived.
 export function usesAnalysis(f: RequestFilter): boolean {
-  return Boolean(f.q || f.finding || f.anomaly);
+  return Boolean(f.q || f.finding || f.anomaly || f.tags?.length);
 }
 
 // The input of a time in UTC: datetime-local has no zone, so the field says
@@ -112,7 +131,10 @@ export interface FilterPart {
 }
 
 // describe says in words what the filter keeps, for the bar above the list.
-export function describe(f: RequestFilter, words: { group: (id: number) => string; finding: (c: string) => string; anomaly: (c: string) => string }): FilterPart[] {
+export function describe(
+  f: RequestFilter,
+  words: { group: (id: number) => string; finding: (c: string) => string; anomaly: (c: string) => string; tag: (id: string) => string },
+): FilterPart[] {
   const parts: FilterPart[] = [];
   const time = (t: string) => t.replace('T', ' ').replace(/Z$/, '');
   if (f.group != null) parts.push({ text: words.group(f.group) });
@@ -127,6 +149,11 @@ export function describe(f: RequestFilter, words: { group: (id: number) => strin
   else if (f.bodyMax != null) parts.push({ text: `body of at most ${bytes(f.bodyMax)}` });
   if (f.finding) parts.push({ text: `finding: ${words.finding(f.finding)}` });
   if (f.anomaly) parts.push({ text: `anomaly: ${words.anomaly(f.anomaly)}` });
+  if (f.tags?.length) {
+    const names = f.tags.map(words.tag);
+    const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : (names[0] ?? '');
+    parts.push({ text: `tagged ${list}` });
+  }
   if (f.ja4) parts.push({ text: 'JA4', value: f.ja4 });
   if (f.client) parts.push({ text: 'from client', value: f.client });
   return parts;

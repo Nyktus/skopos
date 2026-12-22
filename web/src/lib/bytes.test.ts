@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
-import { clipboardText, plainText, segments, size, utf8, type Segment } from './bytes';
+import { clipboardText, mark, plainText, segments, size, utf8, type Segment } from './bytes';
+import hiddenText from './testdata/hidden-text.json';
 
 const b = (...xs: number[]) => new Uint8Array(xs);
 // The hostile characters are built from their code points, so that none of
@@ -134,5 +135,31 @@ describe('plainText', () => {
     }
     expect(plainText(new Uint8Array([0x61, 0xff]))).toBeNull();
     expect(plainText(new Uint8Array([0x61, 0x00]))).toBeNull();
+  });
+});
+
+// The analysis of the server reads the same file: every character it reports
+// as hidden text, the UI marks.
+describe('hidden text shared with the analysis', () => {
+  const ranges = (rs: string[]) =>
+    rs.flatMap((r) => {
+      const [lo = '', hi = ''] = r.split('-');
+      const out: number[] = [];
+      for (let cp = parseInt(lo, 16); cp <= parseInt(hi, 16); cp++) out.push(cp);
+      return out;
+    });
+
+  it('marks every code point of each class', () => {
+    expect(Object.keys(hiddenText.classes).sort()).toEqual(['bidi_control', 'tag_characters', 'zero_width']);
+    for (const cp of ranges(hiddenText.classes.bidi_control)) expect(mark(cp)?.[2], cp.toString(16)).toBe('bidi');
+    for (const cp of ranges(hiddenText.classes.zero_width)) expect(mark(cp)?.[2], cp.toString(16)).toBe('invisible');
+    for (const cp of ranges(hiddenText.classes.tag_characters)) expect(mark(cp)?.[0], cp.toString(16)).toMatch(/^TAG /);
+  });
+
+  it('marks something in every text the analysis reports', () => {
+    for (const c of hiddenText.cases) {
+      if (c.codes.length === 0) continue;
+      expect(segments(utf8(c.text)).some((s) => s.kind === 'mark'), c.name).toBe(true);
+    }
   });
 });

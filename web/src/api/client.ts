@@ -95,6 +95,9 @@ export interface RequestSummary {
   analyzed: boolean;
   findings: string[];
   anomalies: string[];
+  // The IDs of the tags of the stored codes, in the order of the server;
+  // empty until the analysis reached the request.
+  tags: string[];
 }
 
 // The TLS connection of a request. The names come from the server; the
@@ -493,6 +496,7 @@ function readSummary(v: unknown): RequestSummary {
     analyzed: bool(o.analyzed),
     findings: list(o.findings, str),
     anomalies: list(o.anomalies, str),
+    tags: list(o.tags, str),
   };
 }
 
@@ -861,6 +865,8 @@ export interface RequestFilter {
   bodyMax?: number | null;
   finding?: string;
   anomaly?: string;
+  // IDs of tags, each once; a request must carry all of them.
+  tags?: string[];
   // A JA4 fingerprint, exactly.
   ja4?: string;
   // The address of the client, as Skopos believed it.
@@ -891,6 +897,7 @@ export async function listRequests(q: RequestQuery = {}, signal?: AbortSignal): 
   ] as const) {
     if (value) params.set(name, value);
   }
+  if (q.tags?.length) params.set('tag', q.tags.join(','));
   if (q.bodyMin != null) params.set('body_min', String(q.bodyMin));
   if (q.bodyMax != null) params.set('body_max', String(q.bodyMax));
   const query = params.toString();

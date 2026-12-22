@@ -71,7 +71,8 @@ export interface RequestSlip {
   method: Uint8Array | null;
   target: Uint8Array | null;
   size: number;
-  marks: MarkKind[];
+  // The IDs of the tags of the request, in the order of the server.
+  tags: string[];
 }
 
 export interface RequestDetail {
@@ -102,6 +103,8 @@ export interface RequestDetail {
     clientHello: ClientHello | null;
   } | null;
   group: string;
+  // The IDs of the tags of the request, in the order of the server.
+  tags: string[];
   method: Uint8Array | null;
   target: Uint8Array | null;
   version: Uint8Array | null;

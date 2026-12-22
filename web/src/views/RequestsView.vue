@@ -15,7 +15,7 @@ import RequestSlips from '../components/RequestSlips.vue';
 import { describe, filtered, filterOf, queryOf, usesAnalysis } from '../lib/filters';
 import { groupName, groupView } from '../lib/groups';
 import { useAborts, useLive, type LiveKind } from '../lib/live';
-import { anomalyChoices, anomalyTitle, findingChoices, findingTitle, heldCheckPage, pageSize, slipOf } from '../lib/requests';
+import { anomalyChoices, anomalyTitle, findingChoices, findingTitle, heldCheckPage, pageSize, slipOf, tagInfo } from '../lib/requests';
 import { clock, stamp } from '../lib/time';
 import { status } from '../stores/status';
 
@@ -91,7 +91,7 @@ const views = computed(() => groups.value.map((g) => groupView(g, drops.value)))
 const ungrouped = computed(() => drops.value.filter((d) => d.groupId === null).reduce((n, d) => n + d.count, 0));
 const slips = computed(() => summaries.value.map((r) => slipOf(r, nameOf(r.groupId))));
 const filterName = computed(() => (group.value === null ? '' : nameOf(group.value)));
-const filterParts = computed(() => describe(filter.value, { group: nameOf, finding: findingTitle, anomaly: anomalyTitle }));
+const filterParts = computed(() => describe(filter.value, { group: nameOf, finding: findingTitle, anomaly: anomalyTitle, tag: (id) => tagInfo(id).name }));
 const encoder = new TextEncoder();
 // Requests the analysis after writing has not reached; the search and the
 // filters by code skip them until it does.
@@ -502,7 +502,7 @@ const emptyText = computed(() => {
       class="desk__note"
       role="status"
     >
-      {{ unanalyzed }} {{ unanalyzed === 1 ? 'request waits' : 'requests wait' }} for the analysis; the search and the filters by finding or anomaly skip {{ unanalyzed === 1 ? 'it' : 'them' }} until then.
+      {{ unanalyzed }} {{ unanalyzed === 1 ? 'request waits' : 'requests wait' }} for the analysis; the search and the filters by tag, finding or anomaly skip {{ unanalyzed === 1 ? 'it' : 'them' }} until then.
     </p>
     <div
       v-if="bandError || listError || runError || deleteError"

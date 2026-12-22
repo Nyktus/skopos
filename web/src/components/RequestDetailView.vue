@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 import { computed, ref, watch } from 'vue';
 import { RouterLink } from 'vue-router';
 import { clipboardText, plainText, size } from '../lib/bytes';
+import { tagClass, tagInfo } from '../lib/requests';
 import { stamp } from '../lib/time';
 import type { BodyMode } from '../api/client';
 import type { RequestDetail } from '../model';
@@ -151,6 +152,11 @@ const ja4Link = computed(() => {
   const fp = props.request.tls?.ja4;
   return fp ? { name: 'request', params: { id: props.request.id }, query: { ja4: fp } } : null;
 });
+// Each tag links to the list of every request with that tag, with this
+// request still open beside it.
+const tagLinks = computed(() =>
+  props.request.tags.map((id) => ({ info: tagInfo(id), to: { name: 'request', params: { id: props.request.id }, query: { tag: id } } })),
+);
 // The client links to the list of every request from the same address.
 const clientLink = computed(() => {
   const c = props.request.client;
@@ -278,6 +284,25 @@ function onTabKey(event: KeyboardEvent, i: number) {
           /></span>
         </template>
       </h1>
+      <ul
+        v-if="tagLinks.length"
+        class="detail__tags"
+        aria-label="Tags"
+      >
+        <li
+          v-for="t in tagLinks"
+          :key="t.info.id"
+        >
+          <RouterLink
+            :to="t.to"
+            class="tag-plaque detail__tag"
+            :class="tagClass(t.info.id)"
+            :title="`${t.info.text} List every request with this tag.`"
+          >
+            {{ t.info.name }}
+          </RouterLink>
+        </li>
+      </ul>
       <dl class="detail__meta">
         <div>
           <dt>Request</dt><dd class="mono">
@@ -755,6 +780,21 @@ function onTabKey(event: KeyboardEvent, i: number) {
 
 .detail__method {
   font-weight: 800;
+}
+
+.detail__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.detail__tag {
+  text-decoration: none;
+}
+
+.detail__tag:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 
 .detail__target {

@@ -7,11 +7,11 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router';
 import { maxDeleteIDs } from '../api/client';
 import { size } from '../lib/bytes';
+import { tagClass, tagInfo } from '../lib/requests';
 import { clock } from '../lib/time';
 import type { RequestSlip } from '../model';
 import AppIcon from './AppIcon.vue';
 import ByteText from './ByteText';
-import ProofMark from './ProofMark.vue';
 
 // The captured requests, newest first, one slip each. New arrivals wait
 // behind a button instead of moving the list, so that nothing shifts while
@@ -52,6 +52,17 @@ const emit = defineEmits<{
 }>();
 
 const ticked = computed(() => new Set(props.checked));
+
+// A slip shows at most three tags; the rest is "+N", with every name in its
+// title and for screen readers.
+const shownTags = 3;
+const tagsOf = computed(() =>
+  props.requests.map((r) => {
+    const all = r.tags.map(tagInfo);
+    const rest = all.slice(shownTags);
+    return { shown: all.slice(0, shownTags), rest: rest.length, restNames: rest.map((t) => t.name).join(', '), allNames: all.map((t) => t.name).join(', ') };
+  }),
+);
 const overLimit = computed(() => (props.checked?.length ?? 0) > maxDeleteIDs);
 
 // The native box toggles itself on a click; the state belongs to the page,
@@ -236,14 +247,20 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
             <span class="slip__foot">
               <span class="mono">{{ size(r.size) }}</span>
               <span
-                v-if="r.marks.length"
-                class="slip__marks"
+                v-if="r.tags.length"
+                class="slip__tags"
               >
-                <ProofMark
-                  v-for="(m, i) in r.marks"
-                  :key="i"
-                  :kind="m"
-                />
+                <span
+                  v-for="t in tagsOf[at]?.shown"
+                  :key="t.id"
+                  class="tag-plaque"
+                  :class="tagClass(t.id)"
+                >{{ t.name }}</span>
+                <span
+                  v-if="tagsOf[at]?.rest"
+                  class="slip__more"
+                  :title="tagsOf[at]?.allNames"
+                ><span aria-hidden="true">+{{ tagsOf[at]?.rest }}</span><span class="visually-hidden">, also {{ tagsOf[at]?.restNames }}</span></span>
               </span>
             </span>
           </a>
@@ -492,17 +509,22 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
   color: inherit;
 }
 
-.slip[aria-current='true'] :deep(.proof-mark--note) {
-  color: var(--plate-accent);
+/* The tags keep their own ink and wash, also on the plate of the current
+   slip; the foot puts them after the size and lets them wrap. */
+.slip__foot {
+  gap: var(--space-2);
 }
 
-.slip[aria-current='true'] :deep(.proof-mark--alarm) {
-  color: var(--proof-on-plate);
-}
-
-.slip__marks {
+.slip__tags {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--space-1);
+  min-width: 0;
+}
+
+.slip__more {
+  font-weight: 600;
 }
 
 .slips__foot {

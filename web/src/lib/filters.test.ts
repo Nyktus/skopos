@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe as suite, expect, it } from 'vitest';
-import { describe, filtered, filterOf, queryOf, timeInput, timeOfInput, usesAnalysis, utc } from './filters';
+import { describe, filtered, filterOf, queryOf, tagsOf, timeInput, timeOfInput, toggled, usesAnalysis, utc } from './filters';
 
 suite('filters', () => {
   it('reads the filter from the address and leaves out values not of their form', () => {
@@ -16,6 +16,7 @@ suite('filters', () => {
       bodyMax: 1024,
       finding: 'xss',
       anomaly: 'bare_lf',
+      tags: [],
       ja4: '',
       client: '',
     });
@@ -62,7 +63,34 @@ suite('filters', () => {
     expect(utc('2026-01-01T10:00:00.5z')).toBe('2026-01-01T10:00:00.5Z');
     for (const bad of ['2026-01-01', '2026-01-01T10:00Z', 'yesterday', '2026-01-01T10:00:00+2', '']) expect(utc(bad)).toBe('');
     expect(filterOf({ since: '2026-01-01T10:00:00+02:00', until: 'soon' })).toMatchObject({ since: '2026-01-01T08:00:00Z', until: '' });
-    expect(describe({ since: '2026-01-01T08:00:00.5Z' }, { group: String, finding: String, anomaly: String })).toEqual([{ text: 'from 2026-01-01 08:00:00.5 UTC' }]);
+    expect(describe({ since: '2026-01-01T08:00:00.5Z' }, { group: String, finding: String, anomaly: String, tag: String })).toEqual([{ text: 'from 2026-01-01 08:00:00.5 UTC' }]);
+  });
+
+  it('reads the tags of the address in their order, each once, without unknown IDs', () => {
+    expect(filterOf({ tag: 'scanner,injection' }).tags).toEqual(['injection', 'scanner']);
+    expect(tagsOf('injection,injection,Injection,unknown,,incomplete')).toEqual(['injection', 'incomplete']);
+    expect(tagsOf('')).toEqual([]);
+    expect(filterOf({ tag: ['injection', 'scanner'] }).tags).toEqual([]);
+    expect(queryOf({ tags: ['injection', 'scanner'] }, { tag: 'old' })).toEqual({ tag: 'injection,scanner' });
+    expect(queryOf({ tags: [] }, { tag: 'old' })).toEqual({});
+    expect(filtered({ tags: ['scanner'] })).toBe(true);
+    expect(filtered({ tags: [] })).toBe(false);
+    expect(usesAnalysis({ tags: ['scanner'] })).toBe(true);
+  });
+
+  it('switches a tag on and off and keeps the order of the tags', () => {
+    expect(toggled([], 'scanner')).toEqual(['scanner']);
+    expect(toggled(['scanner'], 'injection')).toEqual(['injection', 'scanner']);
+    expect(toggled(['injection', 'scanner'], 'injection')).toEqual(['scanner']);
+    expect(toggled(['scanner'], 'scanner')).toEqual([]);
+    expect(toggled([], 'unknown')).toEqual([]);
+  });
+
+  it('names the active tags in the description', () => {
+    const words = { group: String, finding: String, anomaly: String, tag: (id: string) => id.toUpperCase() };
+    expect(describe({ tags: ['injection'] }, words)).toEqual([{ text: 'tagged INJECTION' }]);
+    expect(describe({ tags: ['injection', 'scanner'] }, words)).toEqual([{ text: 'tagged INJECTION and SCANNER' }]);
+    expect(describe({ tags: ['injection', 'scanner', 'encoded'] }, words)).toEqual([{ text: 'tagged INJECTION, SCANNER and ENCODED' }]);
   });
 
   it('turns times between the field and RFC 3339 in UTC', () => {
@@ -77,7 +105,7 @@ suite('filters', () => {
   it('describes the filter, keeping typed values apart from its own words', () => {
     const parts = describe(
       { group: 1, q: 'x<b>', method: 'GET', since: '2026-12-13T10:00:00Z', bodyMin: 1024, bodyMax: 2048, finding: 'xss', anomaly: 'bare_lf' },
-      { group: () => '/hooks', finding: (c) => `F ${c}`, anomaly: (c) => `A ${c}` },
+      { group: () => '/hooks', finding: (c) => `F ${c}`, anomaly: (c) => `A ${c}`, tag: (id) => `T ${id}` },
     );
     expect(parts).toEqual([
       { text: '/hooks' },
@@ -88,6 +116,6 @@ suite('filters', () => {
       { text: 'finding: F xss' },
       { text: 'anomaly: A bare_lf' },
     ]);
-    expect(describe({ bodyMax: 0 }, { group: String, finding: String, anomaly: String })).toEqual([{ text: 'body of at most 0 bytes' }]);
+    expect(describe({ bodyMax: 0 }, { group: String, finding: String, anomaly: String, tag: String })).toEqual([{ text: 'body of at most 0 bytes' }]);
   });
 });

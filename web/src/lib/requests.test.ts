@@ -4,7 +4,9 @@
 import { describe, expect, it } from 'vitest';
 import type { CapturedRequest, Field, Finding, ProxyReport, RequestSummary } from '../api/client';
 import { utf8 } from './bytes';
-import { anomalyChoices, anomalyTitle, compressionOf, detailOf, findingChoices, findingMarks, findingTitle, findingWords, galleyLines, placeFindings, slipOf } from './requests';
+import { anomalyChoices, anomalyTitle, compressionOf, detailOf, findingChoices, findingMarks, findingTitle, findingWords, forwardingFields, galleyLines, placeFindings, slipOf, tagClass, tagInfo, tagList } from './requests';
+import forwarding from './testdata/forwarding-fields.json';
+import sharedTags from './testdata/tags.json';
 
 const markup = '<img src=x onerror=alert(1)>';
 
@@ -34,6 +36,7 @@ function summary(over: Partial<RequestSummary> = {}): RequestSummary {
     analyzed: true,
     findings: [],
     anomalies: [],
+    tags: [],
     ...over,
   };
 }
@@ -421,25 +424,10 @@ describe('findingMarks', () => {
 });
 
 describe('slipOf', () => {
-  it('marks invisible characters, what was cut and what could not be read', () => {
-    expect(slipOf(summary(), 'g').marks).toEqual([]);
-    expect(slipOf(summary({ target: utf8('/a‮b') }), 'g').marks).toEqual(['invisible']);
-    expect(slipOf(summary({ target: new Uint8Array([0x2f, 0xff]) }), 'g').marks).toEqual(['invisible']);
-    expect(slipOf(summary({ bodySize: 10, bodyStored: 5 }), 'g').marks).toEqual(['cut']);
-    expect(slipOf(summary({ shortened: true }), 'g').marks).toEqual(['cut']);
-    expect(slipOf(summary({ parseError: 'head_unparsed' }), 'g').marks).toEqual(['conflict']);
+  it('carries the tags of the request and its size', () => {
+    expect(slipOf(summary(), 'g').tags).toEqual([]);
+    expect(slipOf(summary({ tags: ['injection', 'future_tag'] }), 'g').tags).toEqual(['injection', 'future_tag']);
     expect(slipOf(summary({ headSize: 10, bodySize: 20, trailingSize: 3 }), 'g').size).toBe(33);
-  });
-
-  it('marks the kinds of the codes the analysis stored, an attack first, each once', () => {
-    expect(slipOf(summary({ findings: ['base64', 'hash', 'xss'], anomalies: ['bare_lf', 'obs_fold'] }), 'g').marks).toEqual(['attack', 'conflict', 'differs', 'recognized']);
-    expect(slipOf(summary({ findings: ['jwt_header'] }), 'g').marks).toEqual(['recognized']);
-    expect(slipOf(summary({ findings: ['jwt', 'jwt_alg_none'] }), 'g').marks).toEqual(['attack', 'recognized']);
-    expect(findingTitle('jwt_alg_none')).toBe('Unsigned JSON Web Token');
-    expect(slipOf(summary({ findings: ['analysis_partial'], shortened: true }), 'g').marks).toEqual(['cut']);
-    expect(slipOf(summary({ anomalies: ['duplicate_host'], parseError: 'head_unparsed' }), 'g').marks).toEqual(['conflict', 'duplicate']);
-    // A code the UI does not know marks nothing: its kind is unknown.
-    expect(slipOf(summary({ findings: ['future_code'], anomalies: ['future_anomaly'] }), 'g').marks).toEqual([]);
   });
 });
 
@@ -482,10 +470,15 @@ describe('forwarding fields', () => {
     return d.lines.slice(1, 6).map((l) => l.notes.filter((n) => n.kind === 'untrusted').map((n) => n.text));
   }
 
-  it('marks every forwarding field as not believed when the peer is no trusted proxy', () => {
-    const notes = notesOf(null);
-    expect(notes.slice(0, 4).every((n) => n.length === 1 && n[0] === 'The peer is no trusted proxy; shown as data only.')).toBe(true);
-    expect(notes[4]).toEqual([]);
+  it('leaves the forwarding fields of a peer that is no trusted proxy to the findings of the analysis', () => {
+    expect(notesOf(null).every((n) => n.length === 0)).toBe(true);
+    const { head, fields } = forwardingHead(all);
+    const name = fields[0]?.name ?? [0, 0];
+    const finding: Finding = { code: 'forwarding_untrusted', variant: 'x-forwarded-for', in: 'head', range: name, parent: null, decoded: null, decodedSize: 0, truncated: false };
+    const c = captured(head, { findings: [finding] });
+    c.parsed.fields = fields;
+    const d = detailOf(c, 'g', empty, { part: empty, mode: 'received' });
+    expect(d.lines[1]?.notes.map((n) => [n.kind, n.text])).toEqual([['untrusted', 'The peer is no trusted proxy; shown as data only.']]);
   });
 
   it('marks only the fields Skopos did not believe from a trusted proxy', () => {
@@ -546,5 +539,61 @@ describe('detailOf with a search', () => {
     const none = detailOf(captured(head), 'g', body, { part: body, mode: 'received' });
     expect(none.search).toBeNull();
     expect(none.rawMatches).toEqual([]);
+  });
+});
+
+// The server writes the IDs of its tags into the shared file; the UI must
+// know each of them, in the same order, and the forwarding fields of the
+// analysis.
+describe('tags', () => {
+  it('knows the tags of the server in their order', () => {
+    expect(tagList.map((t) => t.id)).toEqual(sharedTags.tags);
+    for (const t of tagList) {
+      expect(t.known).toBe(true);
+      expect(t.name).not.toBe('');
+      expect(t.text).toMatch(/\.$/);
+      expect(tagClass(t.id)).toBe(`tag-color--${t.id}`);
+    }
+    expect(new Set(tagList.map((t) => t.name)).size).toBe(tagList.length);
+  });
+
+  it('shows a tag of a newer server in grey with its ID', () => {
+    expect(tagInfo('future_tag')).toEqual({ id: 'future_tag', name: 'future_tag', text: 'A tag of a newer version of Skopos.', known: false });
+    expect(tagClass('future_tag')).toBe('tag-color--unknown');
+    // An ID never becomes a class of its own unless it is in the list.
+    expect(tagClass('x y" onclick')).toBe('tag-color--unknown');
+  });
+
+  it('marks the same forwarding fields as the analysis', () => {
+    expect(forwardingFields).toEqual(forwarding.fields);
+  });
+});
+
+describe('words for the new codes', () => {
+  it('offers them as choices with a title of their own', () => {
+    for (const code of ['tag_characters', 'bidi_control', 'zero_width', 'override_header', 'forwarding_untrusted', 'tls_old_version', 'tls_weak_cipher', 'basic_auth']) {
+      expect(findingChoices.map((c) => c.code)).toContain(code);
+      expect(findingTitle(code)).not.toBe('Pattern');
+    }
+    expect(anomalyChoices.map((c) => c.code)).toContain('request_rejected');
+  });
+
+  it('marks hidden text by its danger and words every variant without captured bytes', () => {
+    const f = (code: string, variant = ''): Finding => ({ code, variant, in: '', range: null, parent: null, decoded: null, decodedSize: 0, truncated: false });
+    expect(findingWords(f('tag_characters')).kind).toBe('attack');
+    expect(findingWords(f('bidi_control')).kind).toBe('attack');
+    expect(findingWords(f('zero_width')).kind).toBe('recognized');
+    expect(findingWords(f('forwarding_untrusted', 'x-forwarded-for')).kind).toBe('untrusted');
+    expect(findingWords(f('override_header', 'x-original-url')).kind).toBe('recognized');
+    expect(findingWords(f('tls_old_version', 'tls1_0')).text).toContain('TLS 1.0');
+    for (const v of ['rc4', '3des', 'rsa_kex', 'cbc']) expect(findingWords(f('tls_weak_cipher', v)).text).not.toBe('The negotiated cipher suite is weak.');
+    expect(findingWords(f('tls_weak_cipher', '<b>')).text).toBe('The negotiated cipher suite is weak.');
+    expect(findingWords(f('tls_old_version', '<b>')).text).not.toContain('<b>');
+  });
+
+  it('leaves the anomaly of a request not read whole to the note that says why', () => {
+    const c = captured(utf8('GET / HTTP/1.1\r\n\r\n'), { anomalies: [{ code: 'request_rejected', in: '', ranges: [], count: 1 }] }, { parseError: 'body_incomplete' });
+    const d = detailOf(c, 'g', empty, { part: empty, mode: 'received' });
+    expect(d.notes.filter((n) => n.title === 'Not read whole.')).toHaveLength(1);
   });
 });

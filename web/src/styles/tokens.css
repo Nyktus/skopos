@@ -65,6 +65,37 @@ SPDX-License-Identifier: Apache-2.0
   --marker-ink: light-dark(#00706e, #6fdcd9);
   --marker-ground: light-dark(#e3f4f3, #133332);
   --shadow-lift: 0 6px 18px light-dark(rgb(17 20 22 / 0.16), rgb(0 0 0 / 0.5));
+
+  /* Tags: one pair per tag, the ink for its name and the wash behind it.
+     They colour tag switches and plaques only, never captured bytes or a
+     hover; the name always stands beside the colour. The wash is the ink at
+     12 % (light) or 16 % (dark) over the sheet. */
+  --tag-injection-ink: light-dark(#b3261e, #ff8a80);
+  --tag-injection-wash: light-dark(#f6e5e4, #3a2c2d);
+  --tag-path-probe-ink: light-dark(#a84400, #ffab6b);
+  --tag-path-probe-wash: light-dark(#f5e9e0, #3a3129);
+  --tag-scanner-ink: light-dark(#7a5500, #e8c060);
+  --tag-scanner-wash: light-dark(#efebe0, #373528);
+  --tag-hidden-text-ink: light-dark(#a3157f, #ff8fd8);
+  --tag-hidden-text-wash: light-dark(#f4e3f0, #3a2d3b);
+  --tag-header-spoofing-ink: light-dark(#b01e55, #ff8fae);
+  --tag-header-spoofing-wash: light-dark(#f6e4eb, #3a2d34);
+  --tag-credentials-ink: light-dark(#8a2bb0, #e0a0f5);
+  --tag-credentials-wash: light-dark(#f1e6f6, #352f40);
+  --tag-weak-tls-ink: light-dark(#566600, #c4d65a);
+  --tag-weak-tls-wash: light-dark(#ebede0, #313827);
+  --tag-smuggling-ink: light-dark(#2445c8, #9db0ff);
+  --tag-smuggling-wash: light-dark(#e5e9f8, #2b3241);
+  --tag-malformed-ink: light-dark(#5a3bb0, #bba8ff);
+  --tag-malformed-wash: light-dark(#ebe7f6, #303141);
+  --tag-compression-ink: light-dark(#1e7a34, #7ddc8f);
+  --tag-compression-wash: light-dark(#e4efe7, #26392f);
+  --tag-obfuscated-ink: light-dark(#00639e, #7cc4f5);
+  --tag-obfuscated-wash: light-dark(#e0ecf3, #253540);
+  --tag-encoded-ink: light-dark(#3f5466, #a9bccb);
+  --tag-encoded-wash: light-dark(#e8eaed, #2d3439);
+  --tag-incomplete-ink: light-dark(#5f6368, #b5b9bc);
+  --tag-incomplete-wash: light-dark(#ececed, #2f3336);
 }
 
 :root[data-theme='light'] {

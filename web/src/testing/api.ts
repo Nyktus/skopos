@@ -126,6 +126,7 @@ export function apiSummary(over: Record<string, unknown> = {}) {
     analyzed: true,
     findings: [],
     anomalies: [],
+    tags: [],
     ...over,
   };
 }

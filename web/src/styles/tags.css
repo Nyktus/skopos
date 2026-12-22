@@ -1,0 +1,99 @@
+/*
+SPDX-FileCopyrightText: The Skopos Authors
+SPDX-License-Identifier: Apache-2.0
+*/
+
+/* The colour of a tag, set by its class on a switch or a plaque, which use
+   --tag-ink and --tag-wash. A tag of a newer server is grey. Tag colours
+   never colour captured bytes, a hover or anything but a tag. */
+
+.tag-color--unknown {
+  --tag-ink: var(--ink-2);
+  --tag-wash: var(--rule-soft);
+}
+
+.tag-color--injection {
+  --tag-ink: var(--tag-injection-ink);
+  --tag-wash: var(--tag-injection-wash);
+}
+
+.tag-color--path_probe {
+  --tag-ink: var(--tag-path-probe-ink);
+  --tag-wash: var(--tag-path-probe-wash);
+}
+
+.tag-color--scanner {
+  --tag-ink: var(--tag-scanner-ink);
+  --tag-wash: var(--tag-scanner-wash);
+}
+
+.tag-color--hidden_text {
+  --tag-ink: var(--tag-hidden-text-ink);
+  --tag-wash: var(--tag-hidden-text-wash);
+}
+
+.tag-color--header_spoofing {
+  --tag-ink: var(--tag-header-spoofing-ink);
+  --tag-wash: var(--tag-header-spoofing-wash);
+}
+
+.tag-color--credentials {
+  --tag-ink: var(--tag-credentials-ink);
+  --tag-wash: var(--tag-credentials-wash);
+}
+
+.tag-color--weak_tls {
+  --tag-ink: var(--tag-weak-tls-ink);
+  --tag-wash: var(--tag-weak-tls-wash);
+}
+
+.tag-color--smuggling {
+  --tag-ink: var(--tag-smuggling-ink);
+  --tag-wash: var(--tag-smuggling-wash);
+}
+
+.tag-color--malformed {
+  --tag-ink: var(--tag-malformed-ink);
+  --tag-wash: var(--tag-malformed-wash);
+}
+
+.tag-color--compression {
+  --tag-ink: var(--tag-compression-ink);
+  --tag-wash: var(--tag-compression-wash);
+}
+
+.tag-color--obfuscated {
+  --tag-ink: var(--tag-obfuscated-ink);
+  --tag-wash: var(--tag-obfuscated-wash);
+}
+
+.tag-color--encoded {
+  --tag-ink: var(--tag-encoded-ink);
+  --tag-wash: var(--tag-encoded-wash);
+}
+
+.tag-color--incomplete {
+  --tag-ink: var(--tag-incomplete-ink);
+  --tag-wash: var(--tag-incomplete-wash);
+}
+
+/* A plaque: the name of a tag on its wash. Incomplete is grey like Encoded
+   and takes a dashed frame, as the mark for what was cut does. */
+.tag-plaque {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-1);
+  border: 1px solid var(--tag-wash);
+  font-family: var(--font-sans);
+  font-size: var(--size-small);
+  font-weight: 600;
+  line-height: var(--leading);
+  white-space: nowrap;
+  color: var(--tag-ink);
+  background: var(--tag-wash);
+}
+
+.tag-plaque.tag-color--incomplete {
+  border-style: dashed;
+  border-color: var(--tag-ink);
+}

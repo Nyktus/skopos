@@ -5,14 +5,16 @@ SPDX-License-Identifier: Apache-2.0
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { isJA4, type RequestFilter } from '../api/client';
-import { isAddress, timeInput, timeOfInput } from '../lib/filters';
-import type { CodeChoice } from '../lib/requests';
+import { isAddress, timeInput, timeOfInput, toggled } from '../lib/filters';
+import { tagClass, tagList, type CodeChoice } from '../lib/requests';
 
 // The search and the filters of the list. The form only collects what the
 // analyst typed; applying it puts it into the address, and the server checks
 // every value and runs the search. A term the server refuses comes back as
-// the error of the list. The search field stays in sight; the other filters
-// fold away, and open by themselves when one of them is set.
+// the error of the list. The search field stays in sight, and so do the tags
+// below it: a click on a tag switches it on or off and applies the filter at
+// once, with the search as it stands in the address. The other filters fold
+// away, and open by themselves when one of them is set.
 const props = defineProps<{
   filter: RequestFilter;
   findings: CodeChoice[];
@@ -33,20 +35,23 @@ const ja4 = ref('');
 const client = ref('');
 const open = ref(false);
 
-// The form follows the address, also when the back button changes it.
+// The form follows the address, also when the back button changes it. A
+// field takes the value of the address only when that value changed, so that
+// a term typed but not applied survives a click on a tag.
 watch(
   () => props.filter,
-  (f) => {
-    q.value = f.q ?? '';
-    method.value = f.method ?? '';
-    since.value = timeInput(f.since ?? '');
-    until.value = timeInput(f.until ?? '');
-    bodyMin.value = f.bodyMin != null ? String(f.bodyMin) : '';
-    bodyMax.value = f.bodyMax != null ? String(f.bodyMax) : '';
-    finding.value = f.finding ?? '';
-    anomaly.value = f.anomaly ?? '';
-    ja4.value = f.ja4 ?? '';
-    client.value = f.client ?? '';
+  (f, old) => {
+    const changed = (pick: (x: RequestFilter) => unknown) => old === undefined || pick(f) !== pick(old);
+    if (changed((x) => x.q)) q.value = f.q ?? '';
+    if (changed((x) => x.method)) method.value = f.method ?? '';
+    if (changed((x) => x.since)) since.value = timeInput(f.since ?? '');
+    if (changed((x) => x.until)) until.value = timeInput(f.until ?? '');
+    if (changed((x) => x.bodyMin)) bodyMin.value = f.bodyMin != null ? String(f.bodyMin) : '';
+    if (changed((x) => x.bodyMax)) bodyMax.value = f.bodyMax != null ? String(f.bodyMax) : '';
+    if (changed((x) => x.finding)) finding.value = f.finding ?? '';
+    if (changed((x) => x.anomaly)) anomaly.value = f.anomaly ?? '';
+    if (changed((x) => x.ja4)) ja4.value = f.ja4 ?? '';
+    if (changed((x) => x.client)) client.value = f.client ?? '';
     if (f.method || f.since || f.until || f.bodyMin != null || f.bodyMax != null || f.finding || f.anomaly || f.ja4 || f.client) open.value = true;
   },
   { immediate: true },
@@ -73,7 +78,7 @@ const longTerm = computed(() => new TextEncoder().encode(q.value).length > 256);
 const termHint = computed(() => {
   if (shortTerm.value) return 'Type at least 3 characters.';
   if (longTerm.value) return 'The term is longer than 256 bytes.';
-  return 'Text in the head or the first 64 KiB of the body, also decoded from chunks or decompressed. A to Z match in either case.';
+  return 'Text in the head or the first 64 KiB of the body, also decoded from chunks or decompressed, but not percent-decoded: the tag Obfuscated finds escapes that hide something. A to Z match in either case.';
 });
 
 // A time the field shows unchanged keeps its value from the address, with
@@ -93,6 +98,7 @@ function apply() {
     bodyMax: maxSize.value,
     finding: finding.value,
     anomaly: anomaly.value,
+    tags: props.filter.tags ?? [],
     ja4: ja4.value.trim(),
     client: client.value.trim(),
   });
@@ -100,6 +106,12 @@ function apply() {
 
 function clear() {
   emit('apply', {});
+}
+
+const activeTags = computed(() => new Set(props.filter.tags ?? []));
+
+function toggleTag(id: string) {
+  emit('apply', { ...props.filter, tags: toggled(props.filter.tags ?? [], id) });
 }
 </script>
 
@@ -154,6 +166,29 @@ function clear() {
     >
       {{ termHint }}
     </p>
+    <ul
+      class="filters__tags"
+      aria-label="Tags; each switches a filter on or off"
+    >
+      <li
+        v-for="t in tagList"
+        :key="t.id"
+      >
+        <button
+          type="button"
+          class="tag-switch"
+          :class="tagClass(t.id)"
+          :aria-pressed="activeTags.has(t.id) ? 'true' : 'false'"
+          :title="t.text"
+          @click="toggleTag(t.id)"
+        >
+          <span
+            class="tag-switch__swatch"
+            aria-hidden="true"
+          />{{ t.name }}
+        </button>
+      </li>
+    </ul>
     <div
       v-show="open"
       id="filters-more"
@@ -341,6 +376,52 @@ function clear() {
   background: none;
   text-decoration: underline;
   text-underline-offset: 0.2em;
+}
+
+.filters__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding-top: var(--space-1);
+}
+
+/* Off: a frame in rule, a square in the colour of the tag and the name in
+   ink-2. On: the wash and ink of the tag with an inset 3px frame, as the
+   flat sheet shows a selection. Hover never takes the colour of the tag. */
+.tag-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 2rem;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--rule);
+  font-size: var(--size-small);
+  font-weight: 600;
+  color: var(--ink-2);
+  background: none;
+}
+
+.tag-switch:hover {
+  box-shadow: inset 0 -3px 0 var(--ink-3);
+}
+
+.tag-switch__swatch {
+  flex: none;
+  width: 0.625rem;
+  height: 0.625rem;
+  background: var(--tag-ink);
+}
+
+.tag-switch[aria-pressed='true'] {
+  border-color: var(--tag-ink);
+  color: var(--tag-ink);
+  background: var(--tag-wash);
+  box-shadow: inset 0 0 0 3px var(--tag-ink);
+}
+
+.tag-switch.tag-color--incomplete .tag-switch__swatch {
+  border: 1px dashed var(--tag-ink);
+  background: var(--tag-wash);
 }
 
 .filters__more {

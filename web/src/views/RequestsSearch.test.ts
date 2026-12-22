@@ -16,7 +16,7 @@ const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b));
 // A server that records the lists asked for and answers them from a fixed
 // list, whatever the filter: if the page filtered by itself, a request
 // that does not contain the term would vanish.
-function server(state: { requests: ReturnType<typeof apiSummary>[]; pending?: number; matches?: unknown; refuse?: boolean }) {
+function server(state: { requests: ReturnType<typeof apiSummary>[]; pending?: number; matches?: unknown; refuse?: boolean; detail?: Record<string, unknown> }) {
   const lists: URLSearchParams[] = [];
   const calls: Call[] = [];
   fakeApi((c) => {
@@ -35,7 +35,7 @@ function server(state: { requests: ReturnType<typeof apiSummary>[]; pending?: nu
     }
     if (/^\/api\/requests\/\d+\/matches$/.test(url.pathname)) return json(200, state.matches ?? { matches: [], count: 0 });
     const m = /^\/api\/requests\/(\d+)$/.exec(url.pathname);
-    if (m) return json(200, apiDetail('GET /?q=union+select HTTP/1.1\r\nHost: a\r\n\r\n', { request: { id: Number(m[1]) } }));
+    if (m) return json(200, apiDetail('GET /?q=union+select HTTP/1.1\r\nHost: a\r\n\r\n', { request: { id: Number(m[1]), ...state.detail } }));
     return json(404, { error: { code: 'not_found', message: 'not found' } });
   });
   return { lists, calls };
@@ -194,17 +194,77 @@ describe('search and filters', () => {
     const w = await open('/');
     events.current().open();
     await flushPromises();
-    const labels = () => w.findAll('.slip .proof-mark').map((m) => m.attributes('aria-label'));
+    const labels = () => w.findAll('.slip .tag-plaque').map((m) => m.text());
     expect(labels()).toEqual([]);
-    state.requests = [apiSummary({ id: 1, analyzed: true, findings: ['sql_injection'], anomalies: ['bare_lf'] })];
+    state.requests = [apiSummary({ id: 1, analyzed: true, findings: ['sql_injection'], anomalies: ['bare_lf'], tags: ['injection', 'malformed'] })];
     const asked = lists.length;
     events.current().send('["requests"]');
     await flushPromises();
     // The part the list holds was read again, because it waited for the
     // analysis.
     expect(lists.slice(asked).some((q) => q.get('before') === '2')).toBe(true);
-    // An attack first; the bare line feed is a conflict.
-    expect(labels()).toEqual(['Attack marker', 'Conflict']);
+    expect(labels()).toEqual(['Injection', 'Malformed']);
+  });
+
+  it('switches a tag from the bar at once, keeps the search of the address and clears the tags with Clear', async () => {
+    const { lists } = server({ requests: [apiSummary({ id: 1 })] });
+    const w = await open('/?group=1&q=union');
+    const button = (name: string) => w.findAll('.tag-switch').find((b) => b.text() === name);
+    const pressed = () => w.findAll('.tag-switch').filter((b) => b.attributes('aria-pressed') === 'true').map((b) => b.text());
+    expect(w.findAll('.tag-switch')).toHaveLength(13);
+    expect(pressed()).toEqual([]);
+    // A term typed but not applied stays out of the filter.
+    await w.find('input[name="q"]').setValue('select');
+    await button('Scanner')?.trigger('click');
+    await flushPromises();
+    expect(router.currentRoute.value.query).toEqual({ group: '1', q: 'union', tag: 'scanner' });
+    expect(lists.at(-1)?.get('tag')).toBe('scanner');
+    expect(lists.at(-1)?.get('q')).toBe('union');
+    expect(pressed()).toEqual(['Scanner']);
+    await button('Injection')?.trigger('click');
+    await flushPromises();
+    expect(router.currentRoute.value.query.tag).toBe('injection,scanner');
+    expect(pressed()).toEqual(['Injection', 'Scanner']);
+    expect(w.text()).toContain('tagged Injection and Scanner');
+    await button('Scanner')?.trigger('click');
+    await flushPromises();
+    expect(router.currentRoute.value.query.tag).toBe('injection');
+    // Apply keeps the tags and takes the term.
+    await w.find('form.filters').trigger('submit');
+    await flushPromises();
+    expect(router.currentRoute.value.query).toEqual({ group: '1', q: 'select', tag: 'injection' });
+    await w.findAll('button').find((b) => b.text() === 'Clear')?.trigger('click');
+    await flushPromises();
+    expect(router.currentRoute.value.query).toEqual({ group: '1' });
+    expect(pressed()).toEqual([]);
+    // A link with a tag presses its switch.
+    await router.push('/?tag=weak_tls');
+    await flushPromises();
+    expect(pressed()).toEqual(['Weak TLS']);
+  });
+
+  it('shows at most three tags on a slip and names the rest', async () => {
+    server({ requests: [apiSummary({ id: 1, tags: ['injection', 'scanner', 'hidden_text', 'encoded', 'future_tag'] })] });
+    const w = await open('/');
+    const plaques = w.findAll('.slip .tag-plaque');
+    expect(plaques.map((p) => p.text())).toEqual(['Injection', 'Scanner', 'Hidden text']);
+    expect(plaques[0]?.classes()).toContain('tag-color--injection');
+    const more = w.find('.slip__more');
+    expect(more.text()).toContain('+2');
+    expect(more.attributes('title')).toBe('Injection, Scanner, Hidden text, Encoded, future_tag');
+    expect(more.find('.visually-hidden').text()).toBe(', also Encoded, future_tag');
+  });
+
+  it('links each tag of the detail to the list with that tag', async () => {
+    server({ requests: [apiSummary({ id: 5 })], detail: { tags: ['weak_tls', 'future_tag'] } });
+    const w = await open('/requests/5');
+    const links = w.findAll('.detail__tag');
+    expect(links.map((l) => l.text())).toEqual(['Weak TLS', 'future_tag']);
+    expect(links[1]?.classes()).toContain('tag-color--unknown');
+    await links[0]?.trigger('click');
+    await flushPromises();
+    expect(router.currentRoute.value.path).toBe('/requests/5');
+    expect(router.currentRoute.value.query).toEqual({ tag: 'weak_tls' });
   });
 
   it('counts new requests and loads older ones with the filter', async () => {

@@ -38,7 +38,7 @@ const slip = (id: string, target: Uint8Array | null): RequestSlip => ({
   method: utf8('GET'),
   target,
   size: 10,
-  marks: [],
+  tags: [],
 });
 
 describe('ByteText', () => {
@@ -533,6 +533,7 @@ function detailOfRaw(raw: Uint8Array, over: Partial<RequestDetail> = {}): Reques
     client: null,
     proxy: null,
     tls: null,
+    tags: [],
     group: '/',
     method: utf8('GET'),
     target: utf8('/'),
