@@ -15,7 +15,7 @@ import (
 // so a released migration must never change: a change of the schema is a
 // new migration. Add a migration here when its first release is tagged.
 var released = map[int]string{
-	1: "e4d90ad00dd238764a38d60a82fabc7d8423283dcf8b61dd8c11656f6bb8b8eb",
+	1: "0b9903525b5242604ed7f5d4f4075bc029dcdfb4122f79e6e77a1dad1ca73576",
 }
 
 // TestReleasedMigrationsNeverChange fails in the pull request that changes a

@@ -350,7 +350,7 @@ func TestSchemaConstraints(t *testing.T) {
 		"second open window":           {"INSERT INTO capture_windows (group_id, started_at, capture_limit) VALUES (?, 1, 5)", []any{g.ID}},
 		"reason without stop":          {"UPDATE capture_windows SET stop_reason = 'manual' WHERE id = ?", []any{w.ID}},
 		"stop without reason":          {"UPDATE capture_windows SET stopped_at = 1 WHERE id = ?", []any{w.ID}},
-		"unknown stop reason":          {"UPDATE capture_windows SET stopped_at = 1, stop_reason = 'other' WHERE id = ?", []any{w.ID}},
+		"stop reason not a code":       {"UPDATE capture_windows SET stopped_at = 1, stop_reason = 'by hand' WHERE id = ?", []any{w.ID}},
 		"window limit 0":               {"INSERT INTO capture_windows (group_id, started_at, stopped_at, stop_reason, capture_limit) VALUES (?, 1, 2, 'manual', 0)", []any{g.ID}},
 		"group limit 0":                {"UPDATE groups SET capture_limit = 0", nil},
 		"group limit over max":         {"UPDATE groups SET capture_limit = 10001", nil},
@@ -399,7 +399,7 @@ func TestSchemaConstraints(t *testing.T) {
 		"client too long":              {setProxy, []any{strings.Repeat("1", 40), nil, nil, nil, nil, rid}},
 		"proxy header upper case":      {setProxy, []any{"192.0.2.1", "X-Forwarded-For", nil, nil, nil, rid}},
 		"proxy header with space":      {setProxy, []any{"192.0.2.1", "x forwarded", nil, nil, nil, rid}},
-		"unknown proxy problem":        {setProxy, []any{nil, "forwarded", "spoofed", nil, nil, rid}},
+		"proxy problem not a code":     {setProxy, []any{nil, "forwarded", "Spoofed", nil, nil, rid}},
 		"problem and client":           {setProxy, []any{"192.0.2.1", "forwarded", "missing", nil, nil, rid}},
 		"neither problem nor client":   {setProxy, []any{nil, "forwarded", nil, nil, nil, rid}},
 		"proxy values without header":  {setProxy, []any{"192.0.2.1", nil, nil, "https", nil, rid}},
@@ -435,12 +435,17 @@ func TestSchemaConstraints(t *testing.T) {
 	}
 	// A responder or a reason that a later version adds fits the schema
 	// as it is, because a CHECK changes only with a new table.
-	for _, stmt := range []string{
-		"UPDATE groups SET responder = 'openapi'",
-		"INSERT INTO drop_counters VALUES ('head_incomplete', NULL, 1, 1)",
+	for _, c := range []struct {
+		stmt string
+		args []any
+	}{
+		{"UPDATE groups SET responder = 'openapi'", nil},
+		{"INSERT INTO drop_counters VALUES ('head_incomplete', NULL, 1, 1)", nil},
+		{"UPDATE capture_windows SET stopped_at = 1, stop_reason = 'expired' WHERE id = ?", []any{w.ID}},
+		{setProxy, []any{nil, "forwarded", "spoofed", nil, nil, rid}},
 	} {
-		if _, err := s.w.ExecContext(ctx, stmt); err != nil {
-			t.Errorf("%s: %v", stmt, err)
+		if _, err := s.w.ExecContext(ctx, c.stmt, c.args...); err != nil {
+			t.Errorf("%s: %v", c.stmt, err)
 		}
 	}
 }

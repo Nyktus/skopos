@@ -37,7 +37,7 @@ Skopos keeps its state behind the interface in `internal/store`. The SQLite impl
 - **A released migration never changes.** Every change of the schema is a new file with the next number, also a small one such as a comment. A changed migration would make every instance that applied it refuse to start. `TestReleasedMigrationsNeverChange` holds the SHA-256 of every released migration and fails in the pull request that changes one; add a new migration to its list when the release that contains it is tagged.
 - A new migration keeps the data of every earlier release: it adds, copies or converts, and it never requires deleting the database.
 - Release 0.1.0 contains `0001_initial.sql`. Databases of development builds before it are refused and have to be deleted.
-- SQLite changes a `CHECK` constraint only by building the table anew. Constraints that list the values of a set that will grow, such as the kinds of responders and the reasons of `drop_counters`, therefore check only the form of a value in the schema; the set itself is checked in Go.
+- SQLite changes a `CHECK` constraint only by building the table anew. Constraints that list the values of a set that will grow, such as the kinds of responders, the reasons of `drop_counters`, the stop reasons of capture windows and the problems that a proxy reported, therefore check only the form of a value in the schema; the set itself is checked in Go.
 
 ## SQLite
 

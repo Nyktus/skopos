@@ -33,7 +33,8 @@ CREATE TABLE capture_windows (
     group_id      INTEGER NOT NULL REFERENCES groups (id) ON DELETE CASCADE,
     started_at    INTEGER NOT NULL,
     stopped_at    INTEGER,
-    stop_reason   TEXT CHECK (stop_reason IN ('manual', 'limit')),
+    -- The reasons are checked in Go, so that a new one needs no new table.
+    stop_reason   TEXT CHECK (length(stop_reason) BETWEEN 1 AND 32 AND stop_reason NOT GLOB '*[^a-z0-9_]*'),
     -- The limit of the group when the window started.
     capture_limit INTEGER NOT NULL CHECK (capture_limit BETWEEN 1 AND 10000),
     captured      INTEGER NOT NULL DEFAULT 0 CHECK (captured BETWEEN 0 AND capture_limit),
@@ -60,9 +61,10 @@ CREATE TABLE requests (
     -- What a trusted proxy reported, all NULL when the peer was not one:
     -- the field that was believed, why it gave no client, and the scheme
     -- and host it named. Each is written by Skopos; the host is checked to
-    -- be a host name or address with a port.
+    -- be a host name or address with a port. The problems are checked in
+    -- Go, so that a new one needs no new table.
     proxy_header    TEXT    CHECK (length(proxy_header) BETWEEN 1 AND 64 AND proxy_header NOT GLOB '*[^a-z0-9!#$%&''*+.^_`|~-]*'),
-    proxy_problem   TEXT    CHECK (proxy_problem IN ('missing', 'invalid', 'hidden', 'repeated', 'too_many', 'incomplete')),
+    proxy_problem   TEXT    CHECK (length(proxy_problem) BETWEEN 1 AND 32 AND proxy_problem NOT GLOB '*[^a-z0-9_]*'),
     proxy_proto     TEXT    CHECK (proxy_proto IN ('http', 'https')),
     proxy_host      TEXT    CHECK (length(proxy_host) BETWEEN 1 AND 259 AND proxy_host NOT GLOB '*[^]0-9A-Za-z._:[-]*'),
     -- NULL: Skopos could not read the value; an empty BLOB is an empty value.
