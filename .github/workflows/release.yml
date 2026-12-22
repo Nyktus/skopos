@@ -19,8 +19,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
-env:
-  GOTOOLCHAIN: local
+# setup-go installs the toolchain that go.mod names and then sets
+# GOTOOLCHAIN=local, so that no dependency switches it. GOTOOLCHAIN must not
+# be set before: setup-go would then install the version of the go line.
 
 jobs:
   release:
@@ -56,6 +57,15 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      # The binaries carry the fixes of the toolchain that go.mod names.
+      - name: Check the Go version
+        run: |
+          want="$(go mod edit -json | jq -r .Toolchain)"
+          got="$(go env GOVERSION)"
+          if [[ "$want" != "$got" ]]; then
+            echo "::error::go.mod names $want, but the runner has $got."
+            exit 1
+          fi
       - name: Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

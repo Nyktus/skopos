@@ -17,10 +17,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# The binaries are built with the toolchain that go.mod names, never with one
-# that a dependency asks for.
-env:
-  GOTOOLCHAIN: local
+# setup-go installs the toolchain that go.mod names and then sets
+# GOTOOLCHAIN=local, so that no dependency switches it. GOTOOLCHAIN must not
+# be set before: setup-go would then install the version of the go line.
 
 jobs:
   # The same targets as on a developer's machine, so that CI and "make check"
