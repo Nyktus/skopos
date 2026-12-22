@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/capture"
-	"github.com/Koebes26/skopos/internal/group"
-	"github.com/Koebes26/skopos/internal/store"
-	"github.com/Koebes26/skopos/internal/store/sqlite"
-	"github.com/Koebes26/skopos/internal/tlsca"
+	"github.com/Nyktus/skopos/internal/capture"
+	"github.com/Nyktus/skopos/internal/group"
+	"github.com/Nyktus/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/store/sqlite"
+	"github.com/Nyktus/skopos/internal/tlsca"
 )
 
 // env runs the capture role on a real listener and a real store, because

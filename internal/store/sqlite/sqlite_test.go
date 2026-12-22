@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/store"
-	"github.com/Koebes26/skopos/internal/store/migrate"
-	"github.com/Koebes26/skopos/internal/store/storetest"
+	"github.com/Nyktus/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/store/migrate"
+	"github.com/Nyktus/skopos/internal/store/storetest"
 )
 
 func TestConformance(t *testing.T) {

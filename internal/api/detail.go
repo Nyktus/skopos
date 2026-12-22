@@ -7,9 +7,9 @@ import (
 	"bytes"
 	"net/http"
 
-	"github.com/Koebes26/skopos/internal/analysis"
-	"github.com/Koebes26/skopos/internal/export"
-	"github.com/Koebes26/skopos/internal/rawhttp"
+	"github.com/Nyktus/skopos/internal/analysis"
+	"github.com/Nyktus/skopos/internal/export"
+	"github.com/Nyktus/skopos/internal/rawhttp"
 )
 
 // maxRanges bounds the ranges of one anomaly; count says how many there are.

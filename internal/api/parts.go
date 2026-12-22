@@ -7,10 +7,10 @@ import (
 	"context"
 	"math"
 
-	"github.com/Koebes26/skopos/internal/analysis"
-	"github.com/Koebes26/skopos/internal/decompress"
-	"github.com/Koebes26/skopos/internal/rawhttp"
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/analysis"
+	"github.com/Nyktus/skopos/internal/decompress"
+	"github.com/Nyktus/skopos/internal/rawhttp"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // maxDecompressions bounds the bodies the API decompresses at a time. One

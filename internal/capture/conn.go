@@ -13,9 +13,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/group"
-	"github.com/Koebes26/skopos/internal/ja4"
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/group"
+	"github.com/Nyktus/skopos/internal/ja4"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // framer tells where the body of a request ends in the bytes after its head.

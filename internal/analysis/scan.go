@@ -9,8 +9,8 @@ import (
 	"encoding/base64"
 	"slices"
 
-	"github.com/Koebes26/skopos/internal/decompress"
-	"github.com/Koebes26/skopos/internal/rawhttp"
+	"github.com/Nyktus/skopos/internal/decompress"
+	"github.com/Nyktus/skopos/internal/rawhttp"
 )
 
 // scope says which detectors look at a buffer.

@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // Batching of the writer. A batch is written when it holds batchSize

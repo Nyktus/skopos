@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // Factory opens an empty store whose clock is now. The store is closed by

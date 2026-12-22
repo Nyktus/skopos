@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/config"
+	"github.com/Nyktus/skopos/internal/config"
 )
 
 // cleanEnv removes every setting of Skopos from the environment for the

@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/rawhttp"
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/rawhttp"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // input builds the Input of a request as the API does; chunked decodes the

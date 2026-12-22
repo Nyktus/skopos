@@ -24,9 +24,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/forwarded"
-	"github.com/Koebes26/skopos/internal/group"
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/forwarded"
+	"github.com/Nyktus/skopos/internal/group"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // MaxBodyBytes bounds the body of a request to the API. The largest valid

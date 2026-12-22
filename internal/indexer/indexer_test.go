@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/store"
-	"github.com/Koebes26/skopos/internal/store/sqlite"
-	"github.com/Koebes26/skopos/internal/store/storetest"
+	"github.com/Nyktus/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/store/sqlite"
+	"github.com/Nyktus/skopos/internal/store/storetest"
 )
 
 // spy wraps a store to count and break writes of the index.

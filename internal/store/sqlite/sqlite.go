@@ -22,8 +22,8 @@ import (
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 
-	"github.com/Koebes26/skopos/internal/store"
-	"github.com/Koebes26/skopos/internal/store/migrate"
+	"github.com/Nyktus/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/store/migrate"
 )
 
 // FileName is the name of the database file in the data directory.

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Koebes26/skopos/internal/forwarded"
+	"github.com/Nyktus/skopos/internal/forwarded"
 )
 
 func TestSettings(t *testing.T) {

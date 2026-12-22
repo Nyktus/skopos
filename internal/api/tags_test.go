@@ -21,7 +21,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 var update = flag.Bool("update", false, "write the shared test data of the tags")

@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/group"
-	"github.com/Koebes26/skopos/internal/rawhttp"
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/group"
+	"github.com/Nyktus/skopos/internal/rawhttp"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // pipeConn returns a recording connection whose peer writes into it.

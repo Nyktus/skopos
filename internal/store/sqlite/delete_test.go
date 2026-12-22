@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/store"
-	"github.com/Koebes26/skopos/internal/store/storetest"
+	"github.com/Nyktus/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/store/storetest"
 )
 
 // files reads the database and its write-ahead log as they are on disk.

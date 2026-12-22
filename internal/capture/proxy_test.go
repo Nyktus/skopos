@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Koebes26/skopos/internal/capture"
-	"github.com/Koebes26/skopos/internal/forwarded"
-	"github.com/Koebes26/skopos/internal/rawhttp"
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/capture"
+	"github.com/Nyktus/skopos/internal/forwarded"
+	"github.com/Nyktus/skopos/internal/rawhttp"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // trustLoopback makes the test client, which connects from loopback, a

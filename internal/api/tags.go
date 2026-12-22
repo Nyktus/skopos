@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // A tag is a name for a fixed set of codes of findings and anomalies: a

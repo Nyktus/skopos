@@ -7,7 +7,7 @@ import (
 	"context"
 	"database/sql"
 
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // Settings returns the settings of the instance. The migration creates

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/rawhttp"
+	"github.com/Nyktus/skopos/internal/rawhttp"
 )
 
 func analyze(head, body string) Result {

@@ -14,8 +14,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/Koebes26/skopos/internal/app"
-	"github.com/Koebes26/skopos/internal/config"
+	"github.com/Nyktus/skopos/internal/app"
+	"github.com/Nyktus/skopos/internal/config"
 )
 
 func main() {
