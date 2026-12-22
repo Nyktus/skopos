@@ -211,6 +211,7 @@ func Run(t *testing.T, f Factory) {
 		{"WriteIndex", testWriteIndex},
 		{"Search", testSearch},
 		{"ListFilters", testListFilters},
+		{"CodeSets", testCodeSets},
 		{"IndexFollowsDelete", testIndexFollowsDelete},
 		{"DeleteRequests", testDeleteRequests},
 		{"DeleteRequestsBounds", testDeleteRequestsBounds},

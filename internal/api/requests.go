@@ -61,6 +61,9 @@ type summaryJSON struct {
 	Analyzed  bool     `json:"analyzed"`
 	Findings  []string `json:"findings"`
 	Anomalies []string `json:"anomalies"`
+	// Tags are the IDs of the tags of the stored codes, in the order of
+	// the table of tags; empty until the analysis reached the request.
+	Tags []string `json:"tags"`
 }
 
 // tlsJSON is the TLS connection of a request. Version and cipher suite are
@@ -124,6 +127,7 @@ func summaryOf(s store.RequestSummary) summaryJSON {
 		Shortened: s.Shortened, HeadSize: s.HeadSize, BodySize: s.BodySize, BodySizeExact: s.BodySizeExact,
 		BodyStored: s.BodyStored, TrailingSize: s.TrailingSize, ParseError: s.ParseError, ResponseStatus: s.ResponseStatus,
 		Analyzed: s.IndexVersion == IndexVersion, Findings: nonNilCodes(s.Findings), Anomalies: nonNilCodes(s.Anomalies),
+		Tags: tagsOf(s.Findings, s.Anomalies),
 	}
 }
 
@@ -228,6 +232,13 @@ func filterOf(q url.Values) (store.RequestFilter, string) {
 			*dst = v[0]
 		}
 	}
+	if v, ok := q["tag"]; ok {
+		sets, valid := codeSetsOf(v[0])
+		if !valid {
+			return f, "tag must be one or more of " + tagIDs() + ", separated by commas, each once"
+		}
+		f.CodeSets = sets
+	}
 	if v, ok := q["ja4"]; ok {
 		if !ja4.Valid(v[0]) {
 			return f, "ja4 must be a fingerprint such as t13d1516h2_8daaf6152771_e5627efa2ab1"
@@ -248,8 +259,8 @@ func filterOf(q url.Values) (store.RequestFilter, string) {
 
 // listParams are the parameters of the list of requests.
 var listParams = []string{
-	"group", "before", "after", "limit", "q", "method", "since", "until", "body_min", "body_max", "finding", "anomaly", "ja4",
-	"client",
+	"group", "before", "after", "limit", "q", "method", "since", "until", "body_min", "body_max", "finding", "anomaly", "tag",
+	"ja4", "client",
 }
 
 // parseSize reads a size in the canonical decimal form of 0 to 2^53-1.

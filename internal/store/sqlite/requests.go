@@ -430,6 +430,23 @@ func listQuery(f *store.RequestFilter) (string, []any) {
 	if f.Anomaly != "" {
 		add("r.id IN (SELECT request_id FROM request_codes WHERE kind = 'anomaly' AND code = ?)", f.Anomaly)
 	}
+	for _, set := range f.CodeSets {
+		// One placeholder for each code; the codes are bound.
+		var kinds []string
+		for _, k := range []struct {
+			kind  string
+			codes []string
+		}{{"finding", set.Findings}, {"anomaly", set.Anomalies}} {
+			if len(k.codes) == 0 {
+				continue
+			}
+			kinds = append(kinds, "(kind = '"+k.kind+"' AND code IN ("+strings.Repeat("?, ", len(k.codes)-1)+"?))")
+			for _, c := range k.codes {
+				args = append(args, c)
+			}
+		}
+		where = append(where, "r.id IN (SELECT request_id FROM request_codes WHERE "+strings.Join(kinds, " OR ")+")")
+	}
 	if f.JA4 != "" {
 		add("r.tls_ja4 = ?", f.JA4)
 	}

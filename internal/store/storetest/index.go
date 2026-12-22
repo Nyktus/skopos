@@ -283,6 +283,71 @@ func testListFilters(e *env) {
 	}
 }
 
+// testCodeSets: a request matches a set when it has at least one of its
+// codes, of the right kind, and must match every set.
+func testCodeSets(e *env) {
+	t := e.t
+	a, b := e.create("/a"), e.create("/b")
+	wa, wb := e.start(a.ID), e.start(b.ID)
+	var reqs []store.Request
+	for i := range 5 {
+		w := wa
+		if i%2 == 1 {
+			w = wb
+		}
+		reqs = append(reqs, Req(w, e.clock.Advance(time.Minute), i))
+	}
+	ids := e.write(store.Batch{Requests: reqs})
+	e.index(1,
+		store.IndexEntry{RequestID: ids[0], Findings: []string{"xss"}, HeadText: "needle"},
+		store.IndexEntry{RequestID: ids[1], Findings: []string{"sql_injection", "hash"}, Anomalies: []string{"bare_lf"}},
+		store.IndexEntry{RequestID: ids[2], Findings: []string{"hash"}, Anomalies: []string{"obs_fold"}, HeadText: "needle"},
+		// A code of the other kind does not match.
+		store.IndexEntry{RequestID: ids[3], Anomalies: []string{"xss", "hash"}},
+	)
+	// ids[4] has no index entry and matches no set.
+	attack := store.CodeSet{Findings: []string{"xss", "sql_injection"}}
+	encoded := store.CodeSet{Findings: []string{"hash", "base64"}}
+	odd := store.CodeSet{Anomalies: []string{"bare_lf", "obs_fold"}}
+	mixed := store.CodeSet{Findings: []string{"xss"}, Anomalies: []string{"obs_fold"}}
+	for name, tc := range map[string]struct {
+		f    store.RequestFilter
+		want []int64
+	}{
+		"one set":            {store.RequestFilter{CodeSets: []store.CodeSet{attack}}, []int64{ids[1], ids[0]}},
+		"anomalies":          {store.RequestFilter{CodeSets: []store.CodeSet{odd}}, []int64{ids[2], ids[1]}},
+		"both kinds":         {store.RequestFilter{CodeSets: []store.CodeSet{mixed}}, []int64{ids[2], ids[0]}},
+		"two sets, all hold": {store.RequestFilter{CodeSets: []store.CodeSet{attack, encoded}}, []int64{ids[1]}},
+		"three sets":         {store.RequestFilter{CodeSets: []store.CodeSet{attack, encoded, odd}}, []int64{ids[1]}},
+		"no request has all": {store.RequestFilter{CodeSets: []store.CodeSet{mixed, attack, odd, encoded, {Findings: []string{"jwt"}}}}, []int64{}},
+		"with group":         {store.RequestFilter{CodeSets: []store.CodeSet{encoded}, GroupID: a.ID}, []int64{ids[2]}},
+		"with search":        {store.RequestFilter{CodeSets: []store.CodeSet{attack}, Search: "needle"}, []int64{ids[0]}},
+		"with code":          {store.RequestFilter{CodeSets: []store.CodeSet{encoded}, Anomaly: "bare_lf"}, []int64{ids[1]}},
+		"with before":        {store.RequestFilter{CodeSets: []store.CodeSet{attack}, BeforeID: ids[1]}, []int64{ids[0]}},
+	} {
+		tc.f.Limit = 10
+		if got := e.ids(e.list(tc.f)); !slices.Equal(got, tc.want) {
+			t.Errorf("%s = %v, want %v", name, got, tc.want)
+		}
+	}
+	tooMany := make([]string, store.MaxCodes+1)
+	for i := range tooMany {
+		tooMany[i] = "c"
+	}
+	for name, sets := range map[string][]store.CodeSet{
+		"empty set":       {{}},
+		"bad code":        {{Findings: []string{"x'y"}}},
+		"upper case":      {{Anomalies: []string{"XSS"}}},
+		"empty code":      {{Findings: []string{""}}},
+		"too many codes":  {{Findings: tooMany}},
+		"too many sets":   slices.Repeat([]store.CodeSet{attack}, store.MaxCodeSets+1),
+		"one bad of many": {attack, {Findings: []string{"%"}}},
+	} {
+		_, err := e.s.Requests(e.ctx(), store.RequestFilter{Limit: 10, CodeSets: sets})
+		wantErr(t, err, store.ErrInvalid, name)
+	}
+}
+
 // testIndexFollowsDelete: deleting a group takes the index of its requests
 // along, so that they leave every filtered list.
 func testIndexFollowsDelete(e *env) {

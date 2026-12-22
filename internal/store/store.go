@@ -443,12 +443,37 @@ type RequestFilter struct {
 	// Finding and Anomaly restrict the list to requests for which the
 	// analysis stored this code; empty means any.
 	Finding, Anomaly string
+	// CodeSets restrict the list to requests that have at least one code
+	// of every set, at most MaxCodeSets of them.
+	CodeSets []CodeSet
 	// JA4 restricts the list to requests with exactly this fingerprint;
 	// empty means any.
 	JA4 string
 	// Client restricts the list to requests whose ClientAddr is this
 	// address, in the form of ValidClientAddr; empty means any.
 	Client string
+}
+
+// CodeSet is a set of codes of findings and anomalies, of which a request
+// must have at least one. It is not empty; each kind holds at most MaxCodes.
+type CodeSet struct {
+	Findings, Anomalies []string
+}
+
+// MaxCodeSets bounds RequestFilter.CodeSets.
+const MaxCodeSets = 16
+
+// check reports a set the store does not accept.
+func (c CodeSet) check() bool {
+	if len(c.Findings)+len(c.Anomalies) == 0 || len(c.Findings) > MaxCodes || len(c.Anomalies) > MaxCodes {
+		return false
+	}
+	for _, code := range append(slices.Clip(c.Findings), c.Anomalies...) {
+		if !ValidCode(code) {
+			return false
+		}
+	}
+	return true
 }
 
 // Bounds of an IndexEntry.
@@ -600,6 +625,8 @@ func (f RequestFilter) Check() error {
 		return fmt.Errorf("%w: body sizes must not be negative", ErrInvalid)
 	case f.Finding != "" && !ValidCode(f.Finding), f.Anomaly != "" && !ValidCode(f.Anomaly):
 		return fmt.Errorf("%w: codes must be letters a to z, digits and underscores", ErrInvalid)
+	case len(f.CodeSets) > MaxCodeSets || slices.ContainsFunc(f.CodeSets, func(c CodeSet) bool { return !c.check() }):
+		return fmt.Errorf("%w: code sets must hold 1 to %d valid codes of each kind, at most %d sets", ErrInvalid, MaxCodes, MaxCodeSets)
 	case f.JA4 != "" && !ja4.Valid(f.JA4):
 		return fmt.Errorf("%w: JA4 must be a fingerprint such as t13d1516h2_8daaf6152771_e5627efa2ab1", ErrInvalid)
 	case f.Client != "" && !ValidClientAddr(f.Client):

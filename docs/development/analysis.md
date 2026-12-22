@@ -25,7 +25,7 @@ Patterns are Go's `regexp` (RE2) and run in linear time. A pattern must not put 
 
 A detector must never panic. `Analyze` recovers anyway and reports the finding `analysis_failed` instead of any others, so that the request stays readable; the fuzz test fails on that finding. The pass after writing recovers around the whole analysis of a request, the parsing of its head and body included, and stores `analysis_failed` without text for it, so that one request can neither stop the process nor block the requests after it.
 
-`Result.Codes` names every code the analysis recognized, also those of findings beyond the limits: the markers of attacks are searched before tokens in every part, zero-width characters after them, and a code is counted even when its finding is not kept. The filters of the list use these codes. A JWT of the variant `alg_none` adds the code `jwt_alg_none` there, so that a list can mark and filter it as an attack, and Basic credentials (a `base64` finding of the variant `basic_auth`) add `basic_auth`.
+`Result.Codes` names every code the analysis recognized, also those of findings beyond the limits: the markers of attacks are searched before tokens in every part, zero-width characters after them, and a code is counted even when its finding is not kept. The filters of the list and the tags use these codes. A JWT of the variant `alg_none` adds the code `jwt_alg_none` there, so that a list can mark and filter it as an attack, and Basic credentials (a `base64` finding of the variant `basic_auth`) add `basic_auth`.
 
 ## Decompression
 
@@ -94,5 +94,6 @@ The list of attack markers is small on purpose. Each marks the bytes it found, s
 
 - Return offsets in the bytes it was given, a code, and a variant from a fixed list in the code. Never a sentence, never captured bytes outside `Decoded`.
 - Add the words for the code to `web/src/lib/requests.ts` and say which mark it gets; add it to the codes the list can be filtered by, unless it only stands inside another finding.
+- Give the code a tag in `internal/api/tags.go`, or list it as untagged with a reason; a test fails otherwise.
 - Raise `analysis.Version`, so that stored requests are analyzed again.
 - Test it with hostile input (NUL, invalid UTF-8, very long runs) and with the near misses that must not match, add its worst input to `TestWorstCase`, and keep `FuzzAnalyze` passing.

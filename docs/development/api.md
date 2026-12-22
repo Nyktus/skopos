@@ -28,7 +28,7 @@ Package `internal/api` serves the JSON API under `/api/` on the UI listener. The
 - `…/body/decompressed` serves what came out, also when the data was cut off or broken or a coding is left, and answers `409` when nothing was undone. `…/body/decoded` and the exports only remove the chunks: an export keeps the `Content-Encoding` field, so its body stays compressed.
 - A body is decompressed for every answer that needs it (the detail, its matches and the download), at most two at a time; further requests wait. The pass that indexes stored requests decompresses one more body at a time.
 - A body is framed as `net/http` framed it: `Transfer-Encoding` means chunked and overrides `Content-Length`, except before HTTP/1.1, where `net/http` ignores it.
-- Anomalies are structural oddities that the parser and the chunk decoder see on the way, such as bare line feeds in the head or in the framing of a chunked body, folded lines, duplicate `Host` or `Content-Length` fields, `Content-Length` together with `Transfer-Encoding`, and `Transfer-Encoding` in a request before HTTP/1.1. A request with a `parse_error` has the anomaly `request_rejected`, without a place, so that the filters reach it. Each has a code, the part it points into, at most 100 ranges and a count. Findings of the analysis are a separate list, described below.
+- Anomalies are structural oddities that the parser and the chunk decoder see on the way, such as bare line feeds in the head or in the framing of a chunked body, folded lines, duplicate `Host` or `Content-Length` fields, `Content-Length` together with `Transfer-Encoding`, and `Transfer-Encoding` in a request before HTTP/1.1. A request with a `parse_error` has the anomaly `request_rejected`, without a place, so that the filters and tags reach it. Each has a code, the part it points into, at most 100 ranges and a count. Findings of the analysis are a separate list, described below.
 
 ## Findings
 
@@ -56,7 +56,8 @@ Package `internal/api` serves the JSON API under `/api/` on the UI listener. The
 ## Lists, search and filters
 
 - A summary in a list carries the codes of findings and anomalies that the analysis after writing stored (`findings`, `anomalies`, each code once, sorted) and `analyzed`, which says that they come from the analysis of this build. Before the analysis reached a request, both lists are empty and `analyzed` is false.
-- The filters of the list and their rules are in [search.md](search.md). Each parameter may appear once; an unknown one, a term that is not text of 3 to 256 bytes, a time that is not RFC 3339, a size that is not a canonical decimal, and a code of other characters than `a`–`z`, digits and `_`, a `ja4` not in the form of a fingerprint and a `client` that is not an IP address are refused with `400` and a fixed sentence that names the parameter, never its value.
+- `tags` in a summary, and so in the detail, lists the IDs of the tags of the stored codes in the order of the table of tags (see [search.md](search.md#tags)); it is empty until the analysis reached the request. The detail computes its findings and anomalies anew, but its tags come from the stored codes like those of the list, so that the two agree with the filter.
+- The filters of the list and their rules are in [search.md](search.md). Each parameter may appear once; an unknown one, a term that is not text of 3 to 256 bytes, a time that is not RFC 3339, a size that is not a canonical decimal, and a code of other characters than `a`–`z`, digits and `_`, a `tag` that is not a list of known tags, each once, a `ja4` not in the form of a fingerprint and a `client` that is not an IP address are refused with `400` and a fixed sentence that names the parameter, never its value.
 - `GET /api/requests/{id}/matches?q=` returns the places of a term in the head (`in: "head"`), the first 64 KiB of the body (`body`) and of the decoded data of a chunked body (`body_decoded`), and the part of the decompressed body that the search covers (`body_decompressed`): at most 200 ranges, and `count` for all of them. The places do not overlap. The UI frames them, so that it never searches captured bytes itself.
 
 ## Endpoints
@@ -70,7 +71,7 @@ Package `internal/api` serves the JSON API under `/api/` on the UI listener. The
 | PUT | `/api/groups/order` | New order, `{"ids":[…]}` naming every group once |
 | POST | `/api/groups/{id}/start`, `/stop` | Start or stop one group |
 | POST | `/api/groups/start-all`, `/stop-all` | Start or stop every group |
-| GET | `/api/requests?group=&before=&after=&limit=` and the filters | Captured requests, newest first; `after` lists only newer ones, `next_before` continues the list. Filters: `q`, `method`, `since`, `until`, `body_min`, `body_max`, `finding`, `anomaly`, `ja4`, `client` (see [search.md](search.md)) |
+| GET | `/api/requests?group=&before=&after=&limit=` and the filters | Captured requests, newest first; `after` lists only newer ones, `next_before` continues the list. Filters: `q`, `method`, `since`, `until`, `body_min`, `body_max`, `tag`, `finding`, `anomaly`, `ja4`, `client` (see [search.md](search.md)) |
 | POST | `/api/requests/delete` | Delete a selection, `{"ids":[…]}` with 1 to 1000 IDs; an ID that is gone already is no error |
 | GET | `/api/requests/{id}` | One request: summary, head, trailing bytes, structure, anomalies, findings, exports |
 | DELETE | `/api/requests/{id}` | Delete one request; `404` if there is none |

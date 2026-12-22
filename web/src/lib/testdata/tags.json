@@ -1,0 +1,18 @@
+{
+  "about": "The IDs of the tags in their order, as the server defines them. Written by go test ./internal/api -run TestTagIDsShared -update; the tests of the web UI read it.",
+  "tags": [
+    "injection",
+    "path_probe",
+    "scanner",
+    "hidden_text",
+    "header_spoofing",
+    "credentials",
+    "weak_tls",
+    "smuggling",
+    "malformed",
+    "compression",
+    "obfuscated",
+    "encoded",
+    "incomplete"
+  ]
+}
