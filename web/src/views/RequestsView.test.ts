@@ -629,7 +629,7 @@ describe('RequestsView detail', () => {
       },
     });
     const w = await open('/requests/1');
-    expect(w.find('.detail__compression').text()).toBe('gzip · 30 B to 25 B · 0.8:1. More bytes follow the end of the compressed data; they are in the body before decompression.');
+    expect(w.find('.detail__compression').text()).toBe('gzip · 30 B to 25 B · 0.83:1. More bytes follow the end of the compressed data; they are in the body before decompression.');
     await w.findAll('[role="tab"]')[3]?.trigger('click');
     const modes = w.findAll('.detail__mode');
     expect(modes.map((m) => m.text())).toEqual(['As received', 'Decompressed']);

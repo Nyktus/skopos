@@ -28,7 +28,9 @@ const (
 	// MaxInput is what each coding may read. Data can be made that costs
 	// time and yields nothing, so the limit of the output is not enough.
 	// Data that does not compress grows by far less than the 64 KiB on
-	// top, so an ordinary body reaches the limit of the output first.
+	// top, so an ordinary body yields its MaxOutput bytes before. zstd may
+	// then still hold back the rest of a block, so that the input reaches
+	// its limit first.
 	MaxInput = MaxOutput + 64<<10
 	// MaxStages is how many codings are undone.
 	MaxStages = 3
@@ -174,9 +176,17 @@ func Body(fields [][]byte, body []byte, cut bool) *Result {
 		s := run(d, in)
 		s.stage.Coding = codings[i]
 		r.Stages = append(r.Stages, s.stage)
-		// Input that was cut ends early for a known reason; only data that
-		// is broken in itself says more than that.
-		if r.Reason == None || s.reason != Truncated && !s.reason.Limited() && s.reason != None {
+		// Input that was cut ends early for a known reason, and data that is
+		// broken in itself says more than that or than a limit. A limit of
+		// the output or the input says more than a body that was not stored
+		// whole: it is what ends the output.
+		switch {
+		case s.reason == None:
+		case s.reason == Truncated || s.reason.Limited():
+			if r.Reason == None || s.reason != Truncated && r.Reason.Limited() {
+				r.Reason = s.reason
+			}
+		default:
 			r.Reason = s.reason
 		}
 		if len(s.out) == 0 && s.reason != None {

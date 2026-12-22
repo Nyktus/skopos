@@ -133,8 +133,8 @@ func decompressedOf(r *decompress.Result) *decompressedJSON {
 	for _, s := range r.Stages {
 		d.Stages = append(d.Stages, stageJSON{Coding: s.Coding, Form: nullable(s.Form), In: s.In, Out: s.Out})
 	}
-	if ratio := r.Ratio(); ratio > 0 {
-		ratio = math.Round(ratio*100) / 100
+	// Rounded first, so that a tiny ratio is not shown as 0:1.
+	if ratio := math.Round(r.Ratio()*100) / 100; ratio > 0 {
 		d.Ratio = &ratio
 	}
 	return d

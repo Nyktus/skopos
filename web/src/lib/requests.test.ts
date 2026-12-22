@@ -236,6 +236,8 @@ describe('decompressed bodies', () => {
   it('says what was undone, how much it grew and why it is not all', () => {
     expect(compressionOf(null)).toBeNull();
     expect(compressionOf({ stages: [gzip], undone: 1, size: 1180, ratio: 11.8, reason: null })).toEqual({ facts: 'gzip · 100 B to 1.2 KiB · 12:1', reason: '' });
+    // A ratio below 1 keeps two digits, so that it never reads as 0:1.
+    expect(compressionOf({ stages: [gzip], undone: 1, size: 1, ratio: 0.01, reason: null })?.facts).toBe('gzip · 100 B to 1 B · 0.01:1');
     const two = { stages: [{ coding: 'deflate', form: 'raw', in: 10, out: 20 }, { coding: 'br', form: null, in: 20, out: 45 }], undone: 2, size: 45, ratio: 4.5 };
     expect(compressionOf({ ...two, reason: 'truncated' })).toEqual({ facts: 'deflate (raw), then br · 10 B to 45 B · 4.5:1', reason: 'The compressed data ends early.' });
     expect(compressionOf({ ...two, undone: 1, size: 20, reason: 'malformed' })).toEqual({

@@ -350,6 +350,12 @@ const decompressWords: Record<string, string> = {
   dictionary_needed: 'The data was compressed with a dictionary, which the request does not hold.',
 };
 
+// ratioText keeps two digits of a ratio, so that none that the server sends
+// reads as 0.
+function ratioText(r: number): string {
+  return r < 1 ? r.toFixed(2) : r < 10 ? r.toFixed(1) : String(Math.round(r));
+}
+
 // compressionOf says what was decompressed and how much it grew, and why it
 // is not the whole body. Every word is fixed or comes from the fixed lists
 // of the server.
@@ -361,7 +367,7 @@ export function compressionOf(d: Decompressed | null): RequestDetail['compressio
   if (!first) return { facts: 'not decompressed', reason };
   if (d.undone < d.stages.length || d.reason === 'unknown_coding') reason += ' What is shown still has that coding.';
   const names = undone.map((s) => (s.form ? `${s.coding} (${s.form})` : s.coding)).join(', then ');
-  const ratio = d.ratio === null ? '' : ` · ${d.ratio < 10 ? d.ratio.toFixed(1) : Math.round(d.ratio)}:1`;
+  const ratio = d.ratio === null ? '' : ` · ${ratioText(d.ratio)}:1`;
   return { facts: `${names} · ${size(first.in)} to ${size(d.size)}${ratio}`, reason };
 }
 

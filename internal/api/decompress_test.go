@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Koebes26/skopos/internal/decompress"
 	"github.com/Koebes26/skopos/internal/group"
 	"github.com/Koebes26/skopos/internal/search"
 	"github.com/Koebes26/skopos/internal/store"
@@ -306,5 +307,21 @@ func TestDecompressionsAtATime(t *testing.T) {
 	}
 	if n := len(a.decompressions); n != 1 {
 		t.Errorf("%d places taken after the answers, want the one of the test", n)
+	}
+}
+
+func TestRatioOfLittleOutput(t *testing.T) {
+	for _, tc := range []struct {
+		in, out int
+		want    string
+	}{{1 << 20, 1, "null"}, {1000, 5, "0.01"}, {100, 0, "null"}, {10, 1000, "100"}} {
+		r := &decompress.Result{Stages: []decompress.Stage{{Coding: decompress.Gzip, In: tc.in, Out: tc.out}}}
+		got := "null"
+		if d := decompressedOf(r); d.Ratio != nil {
+			got = fmt.Sprint(*d.Ratio)
+		}
+		if got != tc.want {
+			t.Errorf("%d to %d: ratio %s, want %s", tc.in, tc.out, got, tc.want)
+		}
 	}
 }

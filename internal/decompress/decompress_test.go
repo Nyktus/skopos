@@ -365,6 +365,28 @@ func TestReasonsAcrossStages(t *testing.T) {
 	if r = Body(field("gzip, zstd"), double, false); r.Reason != OutputLimit || len(r.Data) == 0 || !bytes.HasPrefix(noise, r.Data) {
 		t.Errorf("limit outside: %q, %d bytes, %+v", r.Reason, len(r.Data), r.Stages)
 	}
+	// A limit ends what is shown, also of a body that was not stored whole,
+	// and of one whose inner stage it cuts.
+	cutBomb := compress(t, Gzip, make([]byte, 4*MaxOutput))
+	if r = Body(field(Gzip), cutBomb[:len(cutBomb)-100], true); r.Reason != OutputLimit {
+		t.Errorf("limit in a cut body: %q", r.Reason)
+	}
+	cutDouble := compress(t, Zstd, compress(t, Gzip, noise))
+	// zstd holds back a block of up to 128 KiB, so that here the input
+	// reaches its limit when the output has just reached its own.
+	if r = Body(field("gzip, zstd"), cutDouble[:len(cutDouble)-10], true); r.Reason != InputLimit || len(r.Data) == 0 {
+		t.Errorf("limit outside in a cut body: %q, %+v", r.Reason, r.Stages)
+	}
+	// Broken data outside says more than a limit inside.
+	brokenBomb := compress(t, Gzip, cutBomb)
+	brokenBomb[len(brokenBomb)-8] ^= 1
+	if r = Body(field("gzip, gzip"), brokenBomb, false); r.Reason != Malformed || len(r.Data) != MaxOutput {
+		t.Errorf("limit inside broken data: %q, %d bytes", r.Reason, len(r.Data))
+	}
+	// A body that was not stored whole and ends before any limit.
+	if r = Body(field("gzip, gzip"), outer[:len(outer)/2], true); r.Reason != BodyCut {
+		t.Errorf("cut body: %q", r.Reason)
+	}
 	// Broken data inside says more than a body that was not stored whole.
 	if r = Body(field("br, gzip"), compress(t, Gzip, []byte("\xff\xff\xff\xff\xff")), true); r.Reason != Malformed {
 		t.Errorf("broken inside a cut body: %q", r.Reason)
