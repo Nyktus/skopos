@@ -41,7 +41,7 @@ var tags = []tag{
 		"trailing_bytes",
 	}},
 	{ID: "malformed", Anomalies: []string{
-		"bare_lf", "obs_fold", "field_without_colon", "space_before_colon", "leading_empty_lines", "request_rejected",
+		"bare_lf", "obs_fold", "field_without_colon", "space_before_colon", "leading_empty_lines", "not_read_whole",
 	}},
 	{ID: "compression", Findings: []string{"compression_ratio"}, Anomalies: []string{"content_encoding_malformed", "content_encoding_unsupported"}},
 	{ID: "obfuscated", Findings: []string{"percent_encoding"}},

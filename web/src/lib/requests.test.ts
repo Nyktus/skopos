@@ -581,7 +581,7 @@ describe('words for the new codes', () => {
       expect(findingChoices.map((c) => c.code)).toContain(code);
       expect(findingTitle(code)).not.toBe('Pattern');
     }
-    expect(anomalyChoices.map((c) => c.code)).toContain('request_rejected');
+    expect(anomalyChoices.map((c) => c.code)).toContain('not_read_whole');
   });
 
   it('marks hidden text by its danger and words every variant without captured bytes', () => {
@@ -598,7 +598,7 @@ describe('words for the new codes', () => {
   });
 
   it('leaves the anomaly of a request not read whole to the note that says why', () => {
-    const c = captured(utf8('GET / HTTP/1.1\r\n\r\n'), { anomalies: [{ code: 'request_rejected', in: '', ranges: [], count: 1 }] }, { parseError: 'body_incomplete' });
+    const c = captured(utf8('GET / HTTP/1.1\r\n\r\n'), { anomalies: [{ code: 'not_read_whole', in: '', ranges: [], count: 1 }] }, { parseError: 'body_incomplete' });
     const d = detailOf(c, 'g', empty, { part: empty, mode: 'received' });
     expect(d.notes.filter((n) => n.title === 'Not read whole.')).toHaveLength(1);
   });

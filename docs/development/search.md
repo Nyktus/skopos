@@ -47,7 +47,7 @@ A tag is a name for a fixed set of codes of findings and anomalies; a request ca
 | `credentials` | `jwt`, `jwt_alg_none`, `basic_auth` |
 | `weak_tls` | `tls_old_version`, `tls_weak_cipher` |
 | `smuggling` | anomalies `duplicate_content_length`, `duplicate_transfer_encoding`, `content_length_with_transfer_encoding`, `transfer_encoding_ignored`, `chunk_extension`, `chunked_trailer_fields`, `chunked_malformed`, `duplicate_host`, `trailing_bytes` |
-| `malformed` | anomalies `bare_lf`, `obs_fold`, `field_without_colon`, `space_before_colon`, `leading_empty_lines`, `request_rejected` (a request Skopos could not read whole) |
+| `malformed` | anomalies `bare_lf`, `obs_fold`, `field_without_colon`, `space_before_colon`, `leading_empty_lines`, `not_read_whole` (a request Skopos could not read whole) |
 | `compression` | `compression_ratio`, anomalies `content_encoding_malformed`, `content_encoding_unsupported` |
 | `obfuscated` | `percent_encoding` |
 | `encoded` | `base64`, `hex`, `hash`, `high_entropy` |

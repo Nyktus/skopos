@@ -13,7 +13,7 @@ import (
 
 // anomalyVersion changes whenever the anomalies of a stored request can
 // change, through anomaliesOf or the parser.
-const anomalyVersion = 3
+const anomalyVersion = 4
 
 // IndexVersion is the version of what IndexEntryOf derives. It changes with
 // the analysis, the anomalies and the text of the search, so that a change
