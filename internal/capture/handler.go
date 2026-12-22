@@ -14,10 +14,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/forwarded"
-	"github.com/Koebes26/skopos/internal/group"
-	"github.com/Koebes26/skopos/internal/rawhttp"
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/forwarded"
+	"github.com/Nyktus/skopos/internal/group"
+	"github.com/Nyktus/skopos/internal/rawhttp"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // notFoundBody is the body of the one response for every request that is not

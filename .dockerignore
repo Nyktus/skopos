@@ -1,5 +1,3 @@
-# Send only what the build needs, so that local notes, data and secrets never
-# reach the build context.
 *
 !go.mod
 !go.sum
@@ -7,3 +5,4 @@
 !internal/
 !web/embed.go
 !web/dist/
+DESIGN.md

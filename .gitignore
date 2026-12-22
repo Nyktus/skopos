@@ -12,21 +12,31 @@
 *.p12
 *.pfx
 
-# Runtime data: database, generated certificates
+# Runtime data: database, generated certificates, logs
 /data/
 /.tmp/
 *.db
 *.db-shm
 *.db-wal
+*.db-journal
+*.sqlite
+*.sqlite3
+*.log
 
 # Web UI: the build output goes into the binary, the placeholder keeps the directory
 /web/node_modules/
 /web/dist/*
 !/web/dist/.gitkeep
 
-# Go
+# Go: "go build ./cmd/skopos" and "go build ./tools/loadgen" put the binary
+# into the root; Delve, profiles
 /bin/
 /dist/
+/skopos
+/loadgen
+__debug_bin*
+*.prof
+*.pprof
 *.test
 *.out
 *.coverprofile
@@ -43,6 +53,10 @@ node_modules/
 .vscode/*
 !.vscode/extensions.json
 .DS_Store
+*.swp
+
+# Local environment of direnv, which often holds secrets
+.envrc
 
 # Personal AI agent settings
 .claude/settings.local.json

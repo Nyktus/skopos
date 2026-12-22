@@ -1,4 +1,4 @@
-module github.com/Koebes26/skopos
+module github.com/Nyktus/skopos
 
 go 1.27.0
 

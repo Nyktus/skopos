@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 func (e *env) ids(list []store.RequestSummary) []int64 {

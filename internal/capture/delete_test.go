@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/capture"
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/capture"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // waitStored waits until the store holds n requests and returns their IDs.

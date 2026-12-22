@@ -22,8 +22,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Koebes26/skopos/internal/forwarded"
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/forwarded"
+	"github.com/Nyktus/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/tlsca"
 )
 
 // Prefix is the common prefix of all environment variables of Skopos. A
@@ -37,6 +38,7 @@ const (
 	EnvCaptureHTTPAddr          = "SKOPOS_CAPTURE_HTTP_ADDR"
 	EnvCaptureHTTPSAddr         = "SKOPOS_CAPTURE_HTTPS_ADDR"
 	EnvCaptureTLSMinVersion     = "SKOPOS_CAPTURE_TLS_MIN_VERSION"
+	EnvCaptureCAName            = "SKOPOS_CAPTURE_CA_NAME"
 	EnvUIAddr                   = "SKOPOS_UI_ADDR"
 	EnvUIHosts                  = "SKOPOS_UI_HOSTS"
 	EnvAdminUser                = "SKOPOS_ADMIN_USER"
@@ -107,7 +109,10 @@ type Capture struct {
 	HTTPSAddr string
 	// TLSMinVersion is the oldest version of TLS the HTTPS listener
 	// accepts, a constant of crypto/tls.
-	TLSMinVersion  uint16
+	TLSMinVersion uint16
+	// CAName is the common name of a CA that the HTTPS listener creates,
+	// empty for the neutral default. A CA that exists keeps its name.
+	CAName         string
 	MaxHeaderBytes int
 	// MaxBodyBytes is how many bytes of a body are stored.
 	MaxBodyBytes int64
@@ -219,6 +224,7 @@ func Load(environ []string, open func(string) (*os.File, error)) (*Config, error
 			HTTPAddr:          p.optionalAddr(EnvCaptureHTTPAddr, ""),
 			HTTPSAddr:         p.optionalAddr(EnvCaptureHTTPSAddr, ":8443"),
 			TLSMinVersion:     p.tlsVersion(EnvCaptureTLSMinVersion, tls.VersionTLS12),
+			CAName:            p.caName(EnvCaptureCAName),
 			MaxHeaderBytes:    int(p.bytes(EnvCaptureMaxHeaderBytes, 64<<10, 1<<10, 1<<20)),
 			MaxBodyBytes:      p.bytes(EnvCaptureMaxBodyBytes, 1<<20, 0, 64<<20),
 			MaxReadBytes:      p.bytes(EnvCaptureMaxReadBytes, 16<<20, 0, 1<<30),
@@ -288,7 +294,7 @@ func Load(environ []string, open func(string) (*os.File, error)) (*Config, error
 
 // known lists every variable that Load reads.
 var known = []string{
-	EnvRoles, EnvCaptureHTTPAddr, EnvCaptureHTTPSAddr, EnvCaptureTLSMinVersion, EnvUIAddr, EnvUIHosts, EnvAdminUser,
+	EnvRoles, EnvCaptureHTTPAddr, EnvCaptureHTTPSAddr, EnvCaptureTLSMinVersion, EnvCaptureCAName, EnvUIAddr, EnvUIHosts, EnvAdminUser,
 	EnvAdminPassword, EnvAdminPasswordFile, EnvDataDir, EnvLogLevel,
 	EnvLogFormat, EnvShutdownTimeout, EnvCaptureMaxHeaderBytes,
 	EnvCaptureMaxBodyBytes, EnvCaptureReadHeaderTimeout, EnvCaptureReadTimeout,
@@ -579,6 +585,24 @@ func (p *parser) user(key, def string) string {
 		p.errorf("%s must not contain a colon", key)
 	case !printable(v):
 		p.errorf("%s must be valid UTF-8 without control characters", key)
+	}
+	return v
+}
+
+// caName checks the common name of a new CA. It goes into a certificate that
+// every client of the HTTPS listener receives.
+func (p *parser) caName(key string) string {
+	v, ok := p.lookup(key)
+	if !ok {
+		return ""
+	}
+	switch {
+	case len(v) > tlsca.MaxNameBytes:
+		p.errorf("%s must not be longer than %d bytes", key, tlsca.MaxNameBytes)
+	case !printable(v):
+		p.errorf("%s must be valid UTF-8 without control characters", key)
+	case strings.TrimSpace(v) != v:
+		p.errorf("%s must not begin or end with a space", key)
 	}
 	return v
 }

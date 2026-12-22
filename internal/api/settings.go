@@ -8,8 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/Koebes26/skopos/internal/forwarded"
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/forwarded"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // settingsJSON are the settings of the instance. TrustedProxies come from

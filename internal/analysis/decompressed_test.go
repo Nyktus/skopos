@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Koebes26/skopos/internal/decompress"
+	"github.com/Nyktus/skopos/internal/decompress"
 )
 
 func zipped(t *testing.T, b []byte) []byte {

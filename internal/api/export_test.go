@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // writeOne stores one request with the given trailing bytes and returns

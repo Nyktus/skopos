@@ -16,8 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/analysis"
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/analysis"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // Bounds of the work in one transaction. A transaction holds the write lock

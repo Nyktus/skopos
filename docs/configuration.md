@@ -2,6 +2,8 @@
 
 Skopos reads its configuration from environment variables only. It checks all of them at start and refuses to start if any is invalid, listing every problem at once.
 
+The binary takes no flags. `skopos` starts the server; `skopos version` prints the version, the Go toolchain and the platform and exits. Any other argument is an error. The first log line of a start names the version as well.
+
 - A variable that starts with `SKOPOS_` but is not listed here is an error, so that a typo cannot silently switch off a limit.
 - A variable that is set but empty is an error. Unset it to use the default.
 - Durations use Go syntax (`10s`, `2m`), must be greater than zero and at most one hour.
@@ -58,8 +60,10 @@ The HTTPS capture listener terminates TLS itself, with a certificate authority (
 | Variable | Default | Meaning |
 |---|---|---|
 | `SKOPOS_CAPTURE_TLS_MIN_VERSION` | `1.2` | Oldest version of TLS accepted: `1.0`, `1.1`, `1.2` or `1.3`. Lower it to record what old clients send; such requests get the finding `tls_old_version` and the tag Weak TLS. |
+| `SKOPOS_CAPTURE_CA_NAME` | `Root CA` and 8 hex digits of the serial number | Common name of the CA that Skopos creates, at most 64 bytes, no control characters. Read only when the CA is created. |
 
 - At its first start with the HTTPS listener, Skopos creates the CA in the data directory: `capture-ca.pem` (the certificate) and `capture-ca-key.pem` (its private key), both with mode `0600`. The start log names the SHA-256 fingerprint of the certificate. The CA is valid for ten years. If one of the files is missing, does not match the other or has expired, Skopos does not start; remove both files to create a new CA, which clients must then be told to trust again.
+- Every client of the HTTPS listener receives the CA certificate with the certificate of its host and sees the name of the CA. Apart from host names and addresses, it is the only text in the certificates, so it does not name Skopos: a fixed name would let anyone search scans of the internet for instances. The default is neutral but the same pattern everywhere; set `SKOPOS_CAPTURE_CA_NAME` to a name of your own. A CA that already exists keeps the name it was created with, including the name `Skopos capture CA` of development builds before 0.1.0; Skopos logs a warning when the configured name differs. Remove both files to create the CA again under the new name.
 - For every host a client asks for, Skopos makes a certificate signed by the CA, valid for seven days, in memory only: the name the client sent (SNI) if it is a valid DNS name or IP address, otherwise the address the client connected to. Clients that support ECDSA get an ECDSA certificate, others an RSA certificate.
 - To make a client trust the capture listener, give it `capture-ca.pem`, for example with `curl --cacert capture-ca.pem`. Copy it out of the data directory; Skopos does not offer it for download. Trust it in test clients only, never in the trust store of a system or browser that is used for anything else: whoever gets hold of the private key can impersonate any host to such a client.
 - Every cipher suite that Go implements is accepted, the insecure ones included (RSA key exchange, 3DES, RC4), so that an old client gets as far as its request. Go chooses the best suite a client offers, so a client that offers a secure one gets it. Nothing is negotiated by ALPN: the listener speaks HTTP/1.1, and a client that offers only `h2` is not turned away.

@@ -16,7 +16,9 @@ CREATE TABLE groups (
     path_prefix      TEXT    NOT NULL CHECK (length(path_prefix) BETWEEN 1 AND 1024),
     host             TEXT    NOT NULL DEFAULT '' CHECK (length(host) <= 260),
     capture_limit    INTEGER NOT NULL CHECK (capture_limit BETWEEN 1 AND 10000),
-    responder        TEXT    NOT NULL DEFAULT 'static' CHECK (responder IN ('static')),
+    -- The kinds of responders are checked in Go: SQLite changes a CHECK
+    -- only by building the table anew, and more kinds will follow.
+    responder        TEXT    NOT NULL DEFAULT 'static' CHECK (length(responder) BETWEEN 1 AND 32 AND responder NOT GLOB '*[^a-z0-9_]*'),
     response_status  INTEGER NOT NULL DEFAULT 200 CHECK (response_status BETWEEN 200 AND 599),
     -- JSON array of [name, value] pairs: keeps order and duplicates.
     response_headers TEXT    NOT NULL DEFAULT '[]',
@@ -31,7 +33,8 @@ CREATE TABLE capture_windows (
     group_id      INTEGER NOT NULL REFERENCES groups (id) ON DELETE CASCADE,
     started_at    INTEGER NOT NULL,
     stopped_at    INTEGER,
-    stop_reason   TEXT CHECK (stop_reason IN ('manual', 'limit')),
+    -- The reasons are checked in Go, so that a new one needs no new table.
+    stop_reason   TEXT CHECK (length(stop_reason) BETWEEN 1 AND 32 AND stop_reason NOT GLOB '*[^a-z0-9_]*'),
     -- The limit of the group when the window started.
     capture_limit INTEGER NOT NULL CHECK (capture_limit BETWEEN 1 AND 10000),
     captured      INTEGER NOT NULL DEFAULT 0 CHECK (captured BETWEEN 0 AND capture_limit),
@@ -58,9 +61,10 @@ CREATE TABLE requests (
     -- What a trusted proxy reported, all NULL when the peer was not one:
     -- the field that was believed, why it gave no client, and the scheme
     -- and host it named. Each is written by Skopos; the host is checked to
-    -- be a host name or address with a port.
+    -- be a host name or address with a port. The problems are checked in
+    -- Go, so that a new one needs no new table.
     proxy_header    TEXT    CHECK (length(proxy_header) BETWEEN 1 AND 64 AND proxy_header NOT GLOB '*[^a-z0-9!#$%&''*+.^_`|~-]*'),
-    proxy_problem   TEXT    CHECK (proxy_problem IN ('missing', 'invalid', 'hidden', 'repeated', 'too_many', 'incomplete')),
+    proxy_problem   TEXT    CHECK (length(proxy_problem) BETWEEN 1 AND 32 AND proxy_problem NOT GLOB '*[^a-z0-9_]*'),
     proxy_proto     TEXT    CHECK (proxy_proto IN ('http', 'https')),
     proxy_host      TEXT    CHECK (length(proxy_host) BETWEEN 1 AND 259 AND proxy_host NOT GLOB '*[^]0-9A-Za-z._:[-]*'),
     -- NULL: Skopos could not read the value; an empty BLOB is an empty value.
@@ -159,11 +163,11 @@ CREATE TRIGGER request_text_delete AFTER DELETE ON requests BEGIN
     DELETE FROM request_text WHERE rowid = old.id;
 END;
 
--- Requests that were not recorded, by reason and group.
+-- Requests that were not recorded, by reason and group. The reasons are
+-- checked in Go, so that a new one needs no new table; the rules about the
+-- group hold for the reasons they name.
 CREATE TABLE drop_counters (
-    reason   TEXT    NOT NULL CHECK (reason IN ('queue_full', 'storage_full', 'group_stopped', 'limit_reached', 'no_group',
-                                                'connection_limit', 'malformed', 'incomplete', 'store_error',
-                                                'tls_handshake')),
+    reason   TEXT    NOT NULL CHECK (length(reason) BETWEEN 1 AND 64 AND reason NOT GLOB '*[^a-z0-9_]*'),
     group_id INTEGER REFERENCES groups (id) ON DELETE CASCADE,
     count    INTEGER NOT NULL CHECK (count > 0),
     last_at  INTEGER NOT NULL,

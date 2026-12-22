@@ -29,8 +29,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/Koebes26/skopos/internal/rawhttp"
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/rawhttp"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // Input is a captured request with the structure the caller derived from

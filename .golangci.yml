@@ -63,11 +63,11 @@ linters:
           files:
             - "**/internal/capture/**"
           deny:
-            - pkg: github.com/Koebes26/skopos/internal/ui
+            - pkg: github.com/Nyktus/skopos/internal/ui
               desc: the capture role holds no code of the web UI
-            - pkg: github.com/Koebes26/skopos/internal/auth
+            - pkg: github.com/Nyktus/skopos/internal/auth
               desc: the capture role holds no code of the web UI
-            - pkg: github.com/Koebes26/skopos/internal/decompress
+            - pkg: github.com/Nyktus/skopos/internal/decompress
               desc: the capture role decompresses nothing
 
     exhaustive:
@@ -108,6 +108,11 @@ linters:
       - path: internal/config/
         linters: [forbidigo]
         text: os\.(Getenv|LookupEnv|Environ)
+      # The tool that writes the third-party notices lists the modules with
+      # "go list". It is not part of the binary, which runs no programs.
+      - path: tools/licensegen/
+        linters: [depguard]
+        text: os/exec
 
 formatters:
   enable:
@@ -116,4 +121,4 @@ formatters:
   settings:
     goimports:
       local-prefixes:
-        - github.com/Koebes26/skopos
+        - github.com/Nyktus/skopos

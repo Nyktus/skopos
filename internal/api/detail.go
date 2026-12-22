@@ -7,9 +7,9 @@ import (
 	"bytes"
 	"net/http"
 
-	"github.com/Koebes26/skopos/internal/analysis"
-	"github.com/Koebes26/skopos/internal/export"
-	"github.com/Koebes26/skopos/internal/rawhttp"
+	"github.com/Nyktus/skopos/internal/analysis"
+	"github.com/Nyktus/skopos/internal/export"
+	"github.com/Nyktus/skopos/internal/rawhttp"
 )
 
 // maxRanges bounds the ranges of one anomaly; count says how many there are.
@@ -436,7 +436,7 @@ func anomaliesOf(p *parts) []anomalyJSON {
 	as := anomalies{}
 	head := req.Head
 	if req.ParseError != "" {
-		as.add("request_rejected", "", nil, 1)
+		as.add("not_read_whole", "", nil, 1)
 	}
 	if !h.Complete() {
 		as.add("head_incomplete", "", nil, 1)

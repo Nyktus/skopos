@@ -14,11 +14,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/forwarded"
-	"github.com/Koebes26/skopos/internal/group"
-	"github.com/Koebes26/skopos/internal/httpx"
-	"github.com/Koebes26/skopos/internal/store"
-	"github.com/Koebes26/skopos/internal/tlsca"
+	"github.com/Nyktus/skopos/internal/forwarded"
+	"github.com/Nyktus/skopos/internal/group"
+	"github.com/Nyktus/skopos/internal/httpx"
+	"github.com/Nyktus/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/tlsca"
 )
 
 // Options configure the capture role.

@@ -6,7 +6,7 @@ Instructions for coding agents working in this repository.
 
 Skopos is a self-hosted tool for HTTP request inspection and forensics. It captures HTTP requests, breaks them down into a structured view, highlights known patterns and lets analysts search across what it captured. Every captured request is hostile input. Correctness and security take priority over speed and feature count.
 
-The project is in early development. Prefer a clean design over compatibility with earlier drafts of unreleased code.
+The project is released as 0.x. Below 1.0, configuration, API and the codes of findings may still change between minor versions; prefer a clean design over compatibility there, and say in the commit what breaks. The database schema is the exception: released migrations never change, and every change of the schema is a new migration that keeps existing data (see [docs/development/storage.md](docs/development/storage.md#migrations)).
 
 ## Required reading
 
@@ -19,10 +19,11 @@ Read this before changing code. It is binding:
 | Component | Technology |
 |---|---|
 | Server | Go, standard library `net/http` and `crypto/tls` |
-| Storage | SQLite (default, pure Go driver without cgo) or PostgreSQL, behind one store interface |
+| Storage | SQLite (pure Go driver without cgo) behind one store interface; PostgreSQL is planned |
 | Web UI | Vue 3, TypeScript, Vite, embedded into the server binary (`web/`, build output in `web/dist`) |
 | Live updates | Server-Sent Events |
-| Container | Distroless static image, non-root, read-only root file system |
+| Release | Static Linux binaries (amd64, arm64) with checksums, SBOM and a keyless signature; a container image is planned |
+| Container | `Dockerfile` for local builds: distroless static image, non-root, read-only root file system |
 
 One instance serves one team. There is no multi-tenancy.
 
@@ -35,13 +36,13 @@ The binary `skopos` runs one or both roles in a process:
 | `capture` | Accepts every request, matches it to a group, records it and sends the response of the group | Untrusted networks |
 | `ui` | Web UI and its API: groups, captured requests, analysis, search | Analysts only |
 
-Both roles share nothing but the store. Live updates between processes go through the store (PostgreSQL `LISTEN`/`NOTIFY`; in-process with SQLite).
+Both roles share nothing but the store. Live updates go through the process; between separate processes they will go through PostgreSQL (`LISTEN`/`NOTIFY`).
 
 Listener modes:
 
 - **Two listeners** (default): capture and UI on separate ports; the UI listens on loopback only unless configured otherwise.
-- **Single port**, for platforms that route one port to a container (Azure App Service): the UI answers only on a configured admin host name and always requires sign-in; every other request is captured.
-- **Separate processes:** one instance runs `capture`, another `ui`, sharing a PostgreSQL database.
+- **Single port** (planned), for platforms that route one port to a container (Azure App Service): the UI answers only on a configured admin host name and always requires sign-in; every other request is captured.
+- **Separate processes** (planned): one instance runs `capture`, another `ui`, sharing a PostgreSQL database.
 
 Sign-in is HTTP Basic authentication with one account: `SKOPOS_ADMIN_USER` (default `admin`) and `SKOPOS_ADMIN_PASSWORD`. Setting the password enables it. A UI that listens on anything but loopback requires it; without a password, the server refuses to start.
 
@@ -100,5 +101,7 @@ Never weaken these without an explicit decision by a maintainer:
 | `make check` | Lint, tests, vulnerability scan and `go.mod` check, for the server and the web UI |
 | `make web-build` | Build the web UI into `web/dist` |
 | `make build` | Build the web UI, then the binary |
+| `make licenses` | Write `THIRD-PARTY-NOTICES.md` after a dependency changed |
+| `make release-snapshot` | Build the release archives locally into `dist/`, without signing or publishing |
 
 Tool versions are pinned in the `Makefile`; do not install linters globally or add tools to `go.mod`. The web UI has its own rules for npm packages in [docs/development/web.md](docs/development/web.md).

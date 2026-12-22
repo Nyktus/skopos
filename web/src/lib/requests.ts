@@ -51,7 +51,7 @@ const anomalyWords: Record<string, { kind: MarkKind; title: string; text: (a: An
   content_encoding_malformed: { kind: 'conflict', title: 'Compressed data broken.', text: () => 'The body does not decompress to its end as Content-Encoding says.' },
   body_truncated: { kind: 'cut', title: 'Body cut.', text: () => 'Only part of the body was stored.' },
   trailing_bytes: { kind: 'differs', title: 'Bytes after the request.', text: () => 'More bytes arrived after the request; Raw shows them.' },
-  request_rejected: { kind: 'conflict', title: 'Not read whole.', text: () => 'Skopos could not read the request whole.' },
+  not_read_whole: { kind: 'conflict', title: 'Not read whole.', text: () => 'Skopos could not read the request whole.' },
 };
 
 // The tags, in the order of the server: a name for a fixed set of codes of
@@ -609,7 +609,7 @@ export function detailOf(
   notes.push(...rest);
   for (const a of c.anomalies) {
     // A request that was not read whole has its note above, which says why.
-    if (a.in === 'head' || a.code === 'request_rejected') continue;
+    if (a.in === 'head' || a.code === 'not_read_whole') continue;
     const w = wordsOf(a.code);
     let text = w.text(a);
     if (a.code === 'head_incomplete' && c.head.length < r.headSize) {

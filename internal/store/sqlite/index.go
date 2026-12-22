@@ -8,7 +8,7 @@ import (
 	"database/sql"
 	"fmt"
 
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // IndexBacklog returns IDs of requests without an index entry of version.

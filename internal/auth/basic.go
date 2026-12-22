@@ -16,7 +16,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/forwarded"
+	"github.com/Nyktus/skopos/internal/forwarded"
 )
 
 // Defaults for the throttle: ten attempts at once, then one every 30 seconds

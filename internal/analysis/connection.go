@@ -6,7 +6,7 @@ package analysis
 import (
 	"crypto/tls"
 
-	"github.com/Koebes26/skopos/internal/rawhttp"
+	"github.com/Nyktus/skopos/internal/rawhttp"
 )
 
 // Findings about the connection and the fields that name another client,

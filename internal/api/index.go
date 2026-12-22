@@ -6,14 +6,14 @@ package api
 import (
 	"slices"
 
-	"github.com/Koebes26/skopos/internal/analysis"
-	"github.com/Koebes26/skopos/internal/search"
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/analysis"
+	"github.com/Nyktus/skopos/internal/search"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // anomalyVersion changes whenever the anomalies of a stored request can
 // change, through anomaliesOf or the parser.
-const anomalyVersion = 3
+const anomalyVersion = 4
 
 // IndexVersion is the version of what IndexEntryOf derives. It changes with
 // the analysis, the anomalies and the text of the search, so that a change

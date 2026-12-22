@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/capture"
-	"github.com/Koebes26/skopos/internal/ja4"
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/capture"
+	"github.com/Nyktus/skopos/internal/ja4"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // hostGroup creates and starts a group on prefix for host.

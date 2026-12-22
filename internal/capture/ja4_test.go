@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/ja4"
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/ja4"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // helloOf returns what a ClientHello of cfg holds, as crypto/tls hands it

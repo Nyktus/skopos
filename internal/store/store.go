@@ -19,9 +19,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Koebes26/skopos/internal/forwarded"
-	"github.com/Koebes26/skopos/internal/ja4"
-	"github.com/Koebes26/skopos/internal/search"
+	"github.com/Nyktus/skopos/internal/forwarded"
+	"github.com/Nyktus/skopos/internal/ja4"
+	"github.com/Nyktus/skopos/internal/search"
 )
 
 // Errors that callers can test for with errors.Is.

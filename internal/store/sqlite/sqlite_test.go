@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/store"
-	"github.com/Koebes26/skopos/internal/store/migrate"
-	"github.com/Koebes26/skopos/internal/store/storetest"
+	"github.com/Nyktus/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/store/migrate"
+	"github.com/Nyktus/skopos/internal/store/storetest"
 )
 
 func TestConformance(t *testing.T) {
@@ -350,14 +350,15 @@ func TestSchemaConstraints(t *testing.T) {
 		"second open window":           {"INSERT INTO capture_windows (group_id, started_at, capture_limit) VALUES (?, 1, 5)", []any{g.ID}},
 		"reason without stop":          {"UPDATE capture_windows SET stop_reason = 'manual' WHERE id = ?", []any{w.ID}},
 		"stop without reason":          {"UPDATE capture_windows SET stopped_at = 1 WHERE id = ?", []any{w.ID}},
-		"unknown stop reason":          {"UPDATE capture_windows SET stopped_at = 1, stop_reason = 'other' WHERE id = ?", []any{w.ID}},
+		"stop reason not a code":       {"UPDATE capture_windows SET stopped_at = 1, stop_reason = 'by hand' WHERE id = ?", []any{w.ID}},
 		"window limit 0":               {"INSERT INTO capture_windows (group_id, started_at, stopped_at, stop_reason, capture_limit) VALUES (?, 1, 2, 'manual', 0)", []any{g.ID}},
 		"group limit 0":                {"UPDATE groups SET capture_limit = 0", nil},
 		"group limit over max":         {"UPDATE groups SET capture_limit = 10001", nil},
 		"negative position":            {"UPDATE groups SET position = -1", nil},
 		"empty prefix":                 {"UPDATE groups SET path_prefix = ''", nil},
 		"status 199":                   {"UPDATE groups SET response_status = 199", nil},
-		"unknown responder":            {"UPDATE groups SET responder = 'openapi'", nil},
+		"responder not a code":         {"UPDATE groups SET responder = 'Static'", nil},
+		"empty responder":              {"UPDATE groups SET responder = ''", nil},
 		"response body too large":      {"UPDATE groups SET response_body = zeroblob(65537)", nil},
 		"text in a blob column":        {"UPDATE groups SET response_body = 'text'", nil},
 		"head larger than size":        {insertRequest, []any{g.ID, w.ID, []byte("abc"), 2, 0, 0, nil, nil}},
@@ -368,7 +369,7 @@ func TestSchemaConstraints(t *testing.T) {
 		"drop without group":           {"INSERT INTO drop_counters VALUES ('group_stopped', NULL, 1, 1)", nil},
 		"no group with group":          {"INSERT INTO drop_counters VALUES ('no_group', ?, 1, 1)", []any{g.ID}},
 		"drop count 0":                 {"INSERT INTO drop_counters VALUES ('no_group', NULL, 0, 1)", nil},
-		"unknown drop reason":          {"INSERT INTO drop_counters VALUES ('other', NULL, 1, 1)", nil},
+		"drop reason not a code":       {"INSERT INTO drop_counters VALUES ('no group', NULL, 1, 1)", nil},
 		"negative trailing size":       {"UPDATE requests SET trailing_size = -1 WHERE id = ?", []any{rid}},
 		"trailing too long":            {"INSERT INTO request_bodies VALUES (?, x'', zeroblob(4097))", []any{rid}},
 		"connection with group":        {"INSERT INTO drop_counters VALUES ('connection_limit', ?, 1, 1)", []any{g.ID}},
@@ -398,7 +399,7 @@ func TestSchemaConstraints(t *testing.T) {
 		"client too long":              {setProxy, []any{strings.Repeat("1", 40), nil, nil, nil, nil, rid}},
 		"proxy header upper case":      {setProxy, []any{"192.0.2.1", "X-Forwarded-For", nil, nil, nil, rid}},
 		"proxy header with space":      {setProxy, []any{"192.0.2.1", "x forwarded", nil, nil, nil, rid}},
-		"unknown proxy problem":        {setProxy, []any{nil, "forwarded", "spoofed", nil, nil, rid}},
+		"proxy problem not a code":     {setProxy, []any{nil, "forwarded", "Spoofed", nil, nil, rid}},
 		"problem and client":           {setProxy, []any{"192.0.2.1", "forwarded", "missing", nil, nil, rid}},
 		"neither problem nor client":   {setProxy, []any{nil, "forwarded", nil, nil, nil, rid}},
 		"proxy values without header":  {setProxy, []any{"192.0.2.1", nil, nil, "https", nil, rid}},
@@ -431,6 +432,21 @@ func TestSchemaConstraints(t *testing.T) {
 	}
 	if _, err := s.w.ExecContext(ctx, "INSERT INTO drop_counters VALUES ('no_group', NULL, 1, 1)"); err == nil {
 		t.Error("second count for the same reason without group: accepted")
+	}
+	// A responder or a reason that a later version adds fits the schema
+	// as it is, because a CHECK changes only with a new table.
+	for _, c := range []struct {
+		stmt string
+		args []any
+	}{
+		{"UPDATE groups SET responder = 'openapi'", nil},
+		{"INSERT INTO drop_counters VALUES ('head_incomplete', NULL, 1, 1)", nil},
+		{"UPDATE capture_windows SET stopped_at = 1, stop_reason = 'expired' WHERE id = ?", []any{w.ID}},
+		{setProxy, []any{nil, "forwarded", "spoofed", nil, nil, rid}},
+	} {
+		if _, err := s.w.ExecContext(ctx, c.stmt, c.args...); err != nil {
+			t.Errorf("%s: %v", c.stmt, err)
+		}
 	}
 }
 

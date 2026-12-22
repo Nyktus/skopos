@@ -21,7 +21,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 var update = flag.Bool("update", false, "write the shared test data of the tags")
@@ -321,7 +321,7 @@ func TestConnectionFindings(t *testing.T) {
 		{"", []string{}},
 		{"forwarding_untrusted/x-forwarded-for override_header/x-original-url", []string{"header_spoofing"}},
 		{"", []string{}},
-		{"request_rejected", []string{"malformed"}},
+		{"not_read_whole", []string{"malformed"}},
 	} {
 		d, _ := e.detail(ids[i])
 		if got := codesOf(d); got != tc.codes {

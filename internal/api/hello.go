@@ -7,8 +7,8 @@ import (
 	"crypto/tls"
 	"strings"
 
-	"github.com/Koebes26/skopos/internal/ja4"
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/ja4"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // clientHelloJSON is what a request kept of its ClientHello beyond the

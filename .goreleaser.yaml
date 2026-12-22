@@ -1,0 +1,111 @@
+# SPDX-FileCopyrightText: The Skopos Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Release of Skopos, built for the tag "vX.Y.Z". Run it through the targets
+# of the Makefile, which pin the tools: "make release-snapshot" builds
+# everything locally without signing or publishing.
+#
+# The binary reads its version from the toolchain, which stamps the tag of
+# the clean checkout into it, so nothing is linked in.
+
+version: 2
+project_name: skopos
+
+before:
+  hooks:
+    # The web UI is embedded into the binary, so it is built first.
+    - make web-build
+
+builds:
+  - id: skopos
+    main: ./cmd/skopos
+    binary: skopos
+    env:
+      - CGO_ENABLED=0
+    # The tags of the Makefile: the decoder of hostile bytes runs without
+    # assembly or unsafe code.
+    flags:
+      - -trimpath
+      - -tags=noasm,nounsafe
+    # GoReleaser would add "-s -w" and flags that set a version in main,
+    # which the binary does not have. Stripping the symbols would also leave
+    # govulncheck unable to analyse the binary. An empty build ID and the
+    # time of the commit make the build reproducible.
+    ldflags:
+      - -buildid=
+    goos: [linux]
+    goarch: [amd64, arm64]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: skopos
+    ids: [skopos]
+    formats: [tar.gz]
+    name_template: "skopos_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    # Owner, mode and time of every file are fixed, so that the archive, and
+    # with it checksums.txt, comes out the same for the same commit.
+    builds_info:
+      owner: root
+      group: root
+      mode: 0755
+      mtime: "{{ .CommitDate }}"
+    files:
+      - src: LICENSE
+        info: &info
+          owner: root
+          group: root
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
+      - src: NOTICE
+        info: *info
+      - src: THIRD-PARTY-NOTICES.md
+        info: *info
+      - src: README.md
+        info: *info
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+# The SBOM of each archive lists the Go modules that went into the binary.
+sboms:
+  - artifacts: archive
+    documents: ["${artifact}.sbom.spdx.json"]
+    cmd: go
+    args:
+      - run
+      - github.com/anchore/syft/cmd/syft@{{ .Env.SYFT_VERSION }}
+      - scan
+      - "file:${artifact}"
+      - --output
+      - spdx-json=${document}
+
+# Keyless signature of the checksums with the identity of the workflow. The
+# bundle holds the signature, the certificate and the entry in the
+# transparency log, so that "cosign verify-blob" needs nothing else.
+signs:
+  - cmd: go
+    args:
+      - run
+      - github.com/sigstore/cosign/v3/cmd/cosign@{{ .Env.COSIGN_VERSION }}
+      - sign-blob
+      - --yes
+      - --bundle=${signature}
+      - ${artifact}
+    artifacts: checksum
+    signature: ${artifact}.sigstore.json
+    output: true
+
+# The notes of a release are written by the release pull request. GoReleaser
+# only attaches the files to the release that exists, and creates one if
+# there is none.
+changelog:
+  disable: true
+
+release:
+  mode: keep-existing
+  # A version with a suffix, such as 0.2.0-rc.1, is marked as a pre-release.
+  prerelease: auto
+  github:
+    owner: Nyktus
+    name: skopos

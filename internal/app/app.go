@@ -14,19 +14,19 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/api"
-	"github.com/Koebes26/skopos/internal/auth"
-	"github.com/Koebes26/skopos/internal/capture"
-	"github.com/Koebes26/skopos/internal/config"
-	"github.com/Koebes26/skopos/internal/events"
-	"github.com/Koebes26/skopos/internal/forwarded"
-	"github.com/Koebes26/skopos/internal/group"
-	"github.com/Koebes26/skopos/internal/httpx"
-	"github.com/Koebes26/skopos/internal/indexer"
-	"github.com/Koebes26/skopos/internal/store/sqlite"
-	"github.com/Koebes26/skopos/internal/tlsca"
-	"github.com/Koebes26/skopos/internal/ui"
-	"github.com/Koebes26/skopos/web"
+	"github.com/Nyktus/skopos/internal/api"
+	"github.com/Nyktus/skopos/internal/auth"
+	"github.com/Nyktus/skopos/internal/capture"
+	"github.com/Nyktus/skopos/internal/config"
+	"github.com/Nyktus/skopos/internal/events"
+	"github.com/Nyktus/skopos/internal/forwarded"
+	"github.com/Nyktus/skopos/internal/group"
+	"github.com/Nyktus/skopos/internal/httpx"
+	"github.com/Nyktus/skopos/internal/indexer"
+	"github.com/Nyktus/skopos/internal/store/sqlite"
+	"github.com/Nyktus/skopos/internal/tlsca"
+	"github.com/Nyktus/skopos/internal/ui"
+	"github.com/Nyktus/skopos/web"
 )
 
 // uiLimits bound the UI listener. It serves analysts, but in single-port
@@ -142,7 +142,7 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger, ready Rea
 		if cfg.Capture.HTTPSAddr != "" {
 			// The CA comes before any listener: a broken CA stops the
 			// process before it accepts a single request.
-			ca, err := tlsca.Load(ctx, cfg.DataDir, time.Now(), logger)
+			ca, err := tlsca.Load(ctx, cfg.DataDir, cfg.Capture.CAName, time.Now(), logger)
 			if err != nil {
 				return err
 			}

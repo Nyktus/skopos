@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/forwarded"
+	"github.com/Nyktus/skopos/internal/forwarded"
 )
 
 const goodPassword = "correct horse battery"
@@ -93,6 +93,7 @@ func TestEveryKnownVariableIsAccepted(t *testing.T) {
 		EnvCaptureHTTPAddr + "=:8081",
 		EnvCaptureHTTPSAddr + "=:8444",
 		EnvCaptureTLSMinVersion + "=1.0",
+		EnvCaptureCAName + "=Lab Root CA",
 		EnvUIAddr + "=127.0.0.1:9091",
 		EnvUIHosts + "=localhost",
 		EnvAdminUser + "=analyst",
@@ -128,7 +129,7 @@ func TestEveryKnownVariableIsAccepted(t *testing.T) {
 		c.Capture.MaxBodyBytes != 0 || c.Capture.WriteTimeout != 4*time.Second || c.ShutdownTimeout != 5*time.Second ||
 		c.Capture.MaxReadBytes != 4096 || c.Capture.MaxConnections != 7 || c.Queue.Size != 9 ||
 		c.Queue.MaxBytes != 2<<20 || c.MaxStorageBytes != 3<<20 || c.Capture.HTTPAddr != ":8081" ||
-		c.Capture.HTTPSAddr != ":8444" || c.Capture.TLSMinVersion != tls.VersionTLS10 ||
+		c.Capture.HTTPSAddr != ":8444" || c.Capture.TLSMinVersion != tls.VersionTLS10 || c.Capture.CAName != "Lab Root CA" ||
 		c.Proxies.Capture.Header != "cf-connecting-ip" || !c.Proxies.Capture.Proto || c.Proxies.Capture.Host ||
 		c.Proxies.UI.Header != "x-real-ip" ||
 		!slices.Equal(c.Proxies.UI.Ranges, []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32")}) {
@@ -266,6 +267,15 @@ func TestTLSMinVersion(t *testing.T) {
 	}
 	for _, v := range []string{"1", "1.4", "0.9", "TLS1.2", "ssl3", " 1.2"} {
 		mustFail(t, "is not one of 1.0, 1.1, 1.2, 1.3", EnvCaptureTLSMinVersion+"="+v)
+	}
+}
+
+func TestCAName(t *testing.T) {
+	mustFail(t, "without control characters", EnvCaptureCAName+"=Root\nCA")
+	mustFail(t, "longer than 64 bytes", EnvCaptureCAName+"="+strings.Repeat("a", 65))
+	mustFail(t, "begin or end with a space", EnvCaptureCAName+"= Root CA")
+	if c := mustLoad(t, EnvCaptureCAName+"="+strings.Repeat("ä", 32)); c.Capture.CAName != strings.Repeat("ä", 32) {
+		t.Errorf("CA name = %q", c.Capture.CAName)
 	}
 }
 

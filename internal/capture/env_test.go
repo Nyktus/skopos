@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/capture"
-	"github.com/Koebes26/skopos/internal/group"
-	"github.com/Koebes26/skopos/internal/store"
-	"github.com/Koebes26/skopos/internal/store/sqlite"
-	"github.com/Koebes26/skopos/internal/tlsca"
+	"github.com/Nyktus/skopos/internal/capture"
+	"github.com/Nyktus/skopos/internal/group"
+	"github.com/Nyktus/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/store/sqlite"
+	"github.com/Nyktus/skopos/internal/tlsca"
 )
 
 // env runs the capture role on a real listener and a real store, because
@@ -94,7 +94,7 @@ func newEnv(t *testing.T, opts ...envOption) *env {
 	}
 	var roots *x509.CertPool
 	if o.TLS != nil {
-		ca, err := tlsca.Load(ctx, t.TempDir(), time.Now(), slog.New(slog.DiscardHandler))
+		ca, err := tlsca.Load(ctx, t.TempDir(), "", time.Now(), slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatal(err)
 		}

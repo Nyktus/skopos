@@ -18,8 +18,8 @@ import (
 	"cmp"
 	"slices"
 
-	"github.com/Koebes26/skopos/internal/decompress"
-	"github.com/Koebes26/skopos/internal/rawhttp"
+	"github.com/Nyktus/skopos/internal/decompress"
+	"github.com/Nyktus/skopos/internal/rawhttp"
 )
 
 // Version changes whenever a change of a detector can change the codes it

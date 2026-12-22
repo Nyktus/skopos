@@ -19,10 +19,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/decompress"
-	"github.com/Koebes26/skopos/internal/group"
-	"github.com/Koebes26/skopos/internal/search"
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/decompress"
+	"github.com/Nyktus/skopos/internal/group"
+	"github.com/Nyktus/skopos/internal/search"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 func zipped(t *testing.T, s string) string {

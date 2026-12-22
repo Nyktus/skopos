@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // Drops counts requests that were not recorded, by reason and group, until

@@ -6,7 +6,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/Koebes26/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/store"
 )
 
 // Defaults of a new group.

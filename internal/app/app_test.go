@@ -22,11 +22,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/config"
-	"github.com/Koebes26/skopos/internal/store"
-	"github.com/Koebes26/skopos/internal/store/sqlite"
-	"github.com/Koebes26/skopos/internal/tlsca"
-	"github.com/Koebes26/skopos/web"
+	"github.com/Nyktus/skopos/internal/config"
+	"github.com/Nyktus/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/store/sqlite"
+	"github.com/Nyktus/skopos/internal/tlsca"
+	"github.com/Nyktus/skopos/web"
 )
 
 func testConfig(t *testing.T, env ...string) *config.Config {

@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Koebes26/skopos/internal/forwarded"
+	"github.com/Nyktus/skopos/internal/forwarded"
 )
 
 const (
