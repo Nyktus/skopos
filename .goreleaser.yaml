@@ -42,11 +42,26 @@ archives:
     ids: [skopos]
     formats: [tar.gz]
     name_template: "skopos_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    # Owner, mode and time of every file are fixed, so that the archive, and
+    # with it checksums.txt, comes out the same for the same commit.
+    builds_info:
+      owner: root
+      group: root
+      mode: 0755
+      mtime: "{{ .CommitDate }}"
     files:
-      - LICENSE
-      - NOTICE
-      - THIRD-PARTY-NOTICES.md
-      - README.md
+      - src: LICENSE
+        info: &info
+          owner: root
+          group: root
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
+      - src: NOTICE
+        info: *info
+      - src: THIRD-PARTY-NOTICES.md
+        info: *info
+      - src: README.md
+        info: *info
 
 checksum:
   name_template: checksums.txt
