@@ -4,13 +4,19 @@ Skopos receives requests from untrusted sources by design and shows their conten
 
 ## Supported versions
 
-Until version 1.0, only the latest release and the `main` branch receive security fixes.
+| Version | Security fixes |
+|---|---|
+| Latest 0.x release | Yes |
+| Older 0.x releases | No: upgrade to the latest release |
+| `main` | Yes |
+
+Until version 1.0, a fix ships in a new release of the latest minor version. [docs/install.md](docs/install.md) describes how to check a release and upgrade.
 
 ## Reporting a vulnerability
 
 Do not open a public issue, discussion or pull request for a vulnerability.
 
-Report it privately through **GitHub private vulnerability reporting**: open a draft advisory in the *Security* tab of this repository.
+Report it privately through **GitHub private vulnerability reporting**: open the [*Security* tab of the repository](https://github.com/Nyktus/skopos/security) and choose *Report a vulnerability*.
 
 Please include:
 
@@ -32,7 +38,8 @@ In scope:
 
 - the server, including the capture listener, the parsers and the analysis,
 - the web UI,
-- the reference deployment configuration.
+- the release archives, their signatures and the workflows that build them,
+- the reference deployment configuration (`Dockerfile`, `compose.yaml`).
 
 Of particular interest are captured requests that:
 
