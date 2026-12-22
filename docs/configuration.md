@@ -2,6 +2,8 @@
 
 Skopos reads its configuration from environment variables only. It checks all of them at start and refuses to start if any is invalid, listing every problem at once.
 
+The binary takes no flags. `skopos` starts the server; `skopos version` prints the version, the Go toolchain and the platform and exits. Any other argument is an error. The first log line of a start names the version as well.
+
 - A variable that starts with `SKOPOS_` but is not listed here is an error, so that a typo cannot silently switch off a limit.
 - A variable that is set but empty is an error. Unset it to use the default.
 - Durations use Go syntax (`10s`, `2m`), must be greater than zero and at most one hour.

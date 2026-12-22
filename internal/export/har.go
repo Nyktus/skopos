@@ -9,12 +9,12 @@ import (
 	"encoding/json/v2"
 	"io"
 	"net/http"
-	"runtime/debug"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/Nyktus/skopos/internal/rawhttp"
 	"github.com/Nyktus/skopos/internal/store"
+	"github.com/Nyktus/skopos/internal/version"
 )
 
 // HAR 1.2 (http://www.softwareishard.com/blog/har-12-spec/). Members that
@@ -119,14 +119,8 @@ var noteWords = map[string]string{
 	NoteProxyScheme:     "A trusted proxy reported another scheme; the URL keeps the scheme of the connection to Skopos.",
 }
 
-// creator is the version of this build, as the Go toolchain recorded it.
-var creator = func() harCreator {
-	c := harCreator{Name: "Skopos"}
-	if info, ok := debug.ReadBuildInfo(); ok {
-		c.Version = info.Main.Version
-	}
-	return c
-}()
+// creator is Skopos with the version of this build.
+var creator = harCreator{Name: "Skopos", Version: version.Version()}
 
 // CheckHAR says whether the request can be exported as HAR, and what the
 // file leaves out or changes. JSON text carries only UTF-8, so the request
