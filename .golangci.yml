@@ -108,6 +108,11 @@ linters:
       - path: internal/config/
         linters: [forbidigo]
         text: os\.(Getenv|LookupEnv|Environ)
+      # The tool that writes the third-party notices lists the modules with
+      # "go list". It is not part of the binary, which runs no programs.
+      - path: tools/licensegen/
+        linters: [depguard]
+        text: os/exec
 
 formatters:
   enable:

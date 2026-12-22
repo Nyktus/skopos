@@ -72,6 +72,12 @@ web-audit: $(WEB_DIR)/node_modules ## Report known vulnerabilities in the npm pa
 	@echo "Packages of the tools (not part of the build):"
 	-cd $(WEB_DIR) && npm audit --audit-level=high
 
+# The release archives carry the license texts of everything the binary
+# contains. A test of tools/licensegen fails when the file is out of date.
+.PHONY: licenses
+licenses: $(WEB_DIR)/node_modules ## Write THIRD-PARTY-NOTICES.md from the Go modules and npm packages in the binary
+	go run ./tools/licensegen
+
 .PHONY: build
 build: web-build ## Build the web UI, then the binary into bin/
 	CGO_ENABLED=0 go build -tags=$(GO_TAGS) -trimpath -o bin/skopos ./cmd/skopos
