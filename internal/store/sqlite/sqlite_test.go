@@ -357,7 +357,8 @@ func TestSchemaConstraints(t *testing.T) {
 		"negative position":            {"UPDATE groups SET position = -1", nil},
 		"empty prefix":                 {"UPDATE groups SET path_prefix = ''", nil},
 		"status 199":                   {"UPDATE groups SET response_status = 199", nil},
-		"unknown responder":            {"UPDATE groups SET responder = 'openapi'", nil},
+		"responder not a code":         {"UPDATE groups SET responder = 'Static'", nil},
+		"empty responder":              {"UPDATE groups SET responder = ''", nil},
 		"response body too large":      {"UPDATE groups SET response_body = zeroblob(65537)", nil},
 		"text in a blob column":        {"UPDATE groups SET response_body = 'text'", nil},
 		"head larger than size":        {insertRequest, []any{g.ID, w.ID, []byte("abc"), 2, 0, 0, nil, nil}},
@@ -368,7 +369,7 @@ func TestSchemaConstraints(t *testing.T) {
 		"drop without group":           {"INSERT INTO drop_counters VALUES ('group_stopped', NULL, 1, 1)", nil},
 		"no group with group":          {"INSERT INTO drop_counters VALUES ('no_group', ?, 1, 1)", []any{g.ID}},
 		"drop count 0":                 {"INSERT INTO drop_counters VALUES ('no_group', NULL, 0, 1)", nil},
-		"unknown drop reason":          {"INSERT INTO drop_counters VALUES ('other', NULL, 1, 1)", nil},
+		"drop reason not a code":       {"INSERT INTO drop_counters VALUES ('no group', NULL, 1, 1)", nil},
 		"negative trailing size":       {"UPDATE requests SET trailing_size = -1 WHERE id = ?", []any{rid}},
 		"trailing too long":            {"INSERT INTO request_bodies VALUES (?, x'', zeroblob(4097))", []any{rid}},
 		"connection with group":        {"INSERT INTO drop_counters VALUES ('connection_limit', ?, 1, 1)", []any{g.ID}},
@@ -431,6 +432,16 @@ func TestSchemaConstraints(t *testing.T) {
 	}
 	if _, err := s.w.ExecContext(ctx, "INSERT INTO drop_counters VALUES ('no_group', NULL, 1, 1)"); err == nil {
 		t.Error("second count for the same reason without group: accepted")
+	}
+	// A responder or a reason that a later version adds fits the schema
+	// as it is, because a CHECK changes only with a new table.
+	for _, stmt := range []string{
+		"UPDATE groups SET responder = 'openapi'",
+		"INSERT INTO drop_counters VALUES ('head_incomplete', NULL, 1, 1)",
+	} {
+		if _, err := s.w.ExecContext(ctx, stmt); err != nil {
+			t.Errorf("%s: %v", stmt, err)
+		}
 	}
 }
 

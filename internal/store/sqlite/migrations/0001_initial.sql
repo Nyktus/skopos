@@ -16,7 +16,9 @@ CREATE TABLE groups (
     path_prefix      TEXT    NOT NULL CHECK (length(path_prefix) BETWEEN 1 AND 1024),
     host             TEXT    NOT NULL DEFAULT '' CHECK (length(host) <= 260),
     capture_limit    INTEGER NOT NULL CHECK (capture_limit BETWEEN 1 AND 10000),
-    responder        TEXT    NOT NULL DEFAULT 'static' CHECK (responder IN ('static')),
+    -- The kinds of responders are checked in Go: SQLite changes a CHECK
+    -- only by building the table anew, and more kinds will follow.
+    responder        TEXT    NOT NULL DEFAULT 'static' CHECK (length(responder) BETWEEN 1 AND 32 AND responder NOT GLOB '*[^a-z0-9_]*'),
     response_status  INTEGER NOT NULL DEFAULT 200 CHECK (response_status BETWEEN 200 AND 599),
     -- JSON array of [name, value] pairs: keeps order and duplicates.
     response_headers TEXT    NOT NULL DEFAULT '[]',
@@ -159,11 +161,11 @@ CREATE TRIGGER request_text_delete AFTER DELETE ON requests BEGIN
     DELETE FROM request_text WHERE rowid = old.id;
 END;
 
--- Requests that were not recorded, by reason and group.
+-- Requests that were not recorded, by reason and group. The reasons are
+-- checked in Go, so that a new one needs no new table; the rules about the
+-- group hold for the reasons they name.
 CREATE TABLE drop_counters (
-    reason   TEXT    NOT NULL CHECK (reason IN ('queue_full', 'storage_full', 'group_stopped', 'limit_reached', 'no_group',
-                                                'connection_limit', 'malformed', 'incomplete', 'store_error',
-                                                'tls_handshake')),
+    reason   TEXT    NOT NULL CHECK (length(reason) BETWEEN 1 AND 64 AND reason NOT GLOB '*[^a-z0-9_]*'),
     group_id INTEGER REFERENCES groups (id) ON DELETE CASCADE,
     count    INTEGER NOT NULL CHECK (count > 0),
     last_at  INTEGER NOT NULL,
