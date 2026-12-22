@@ -1,0 +1,58 @@
+# SPDX-FileCopyrightText: The Skopos Authors
+# SPDX-License-Identifier: Apache-2.0
+
+name: Release
+
+# A tag "vX.Y.Z" starts a release. The release pull request creates the tag
+# and the release with its notes; this workflow builds, signs and attaches
+# the files.
+on:
+  push:
+    tags:
+      - "v*"
+
+# No job gets a permission it does not name itself.
+permissions: {}
+
+# A release is never canceled half way.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write # attach the files to the release
+      id-token: write # sign with the identity of this workflow
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::The tag $TAG is not a version."
+            exit 1
+          fi
+          # Only a commit of main is released, whoever pushed the tag.
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.node-version
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: make release
