@@ -24,14 +24,16 @@ const (
 
 // scan runs the detectors of a scope over b and adds what they find. The
 // markers of attacks come first, so that the limit of collected findings
-// cannot crowd them out with tokens.
+// cannot crowd them out with tokens or zero-width characters.
 func scan(c *collector, list *[]*node, b []byte, in Part, sc scope, cl claims) {
 	dets := commonDetectors
 	if sc == scopeHead {
 		dets = headDetectors
 	}
 	scanPatterns(c, list, b, 0, in, dets)
+	scanHidden(c, list, b, in, true)
 	scanTokens(c, list, b, in, cl)
+	scanHidden(c, list, b, in, false)
 }
 
 // scanPatterns runs detectors over b, whose offsets start at base in the
@@ -218,6 +220,7 @@ func decodedValues(c *collector, list *[]*node, b []byte, in Part, values []valu
 		sortClaims(cl)
 		raw[code] = mergeClaims(cl)
 	}
+	hidden := map[string]int{}
 	for _, v := range values {
 		rawValue := b[v.start:v.end]
 		if bytes.IndexByte(rawValue, '%') < 0 {
@@ -262,6 +265,36 @@ func decodedValues(c *collector, list *[]*node, b []byte, in Part, values []valu
 					n.noScan = true
 				}
 				break
+			}
+		}
+		hiddenInValue(c, list, in, v, forms, raw, hidden)
+	}
+}
+
+// hiddenInValue reports hidden text that shows only in the decoded forms
+// of a value. Tag characters carry the text they spell, which nothing has
+// searched yet; the other codes carry the decoded value. counts holds the
+// findings of each code in the buffer so far, which maxHiddenRuns bounds as
+// in the raw bytes.
+func hiddenInValue(c *collector, list *[]*node, in Part, v value, forms [][]byte, raw map[string]claims, counts map[string]int) {
+	seen := map[string]bool{}
+	for _, form := range forms {
+		for _, h := range firstHidden(form) {
+			if seen[h.code] || raw[h.code].overlaps(v.start, v.end) {
+				continue
+			}
+			seen[h.code] = true
+			if counts[h.code] >= maxHiddenRuns {
+				c.note(h.code)
+				continue
+			}
+			counts[h.code]++
+			if h.code == CodeTagCharacters {
+				c.add(list, Finding{Code: h.code, In: in, Start: v.start, End: v.end}, h.decoded)
+				continue
+			}
+			if n := c.add(list, Finding{Code: h.code, In: in, Start: v.start, End: v.end}, form); n != nil {
+				n.noScan = true
 			}
 		}
 	}

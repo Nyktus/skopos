@@ -1,0 +1,7 @@
+{
+  "about": "Fields that name a client, scheme or host on behalf of a proxy. The analysis reports them from a peer that is not a trusted proxy, and the web UI marks them as not trusted. Both test suites read this file.",
+  "fields": [
+    "forwarded", "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-forwarded-port", "x-forwarded-prefix",
+    "x-forwarded-server", "x-real-ip", "x-client-ip", "true-client-ip", "cf-connecting-ip"
+  ]
+}

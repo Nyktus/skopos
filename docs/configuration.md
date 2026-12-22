@@ -57,7 +57,7 @@ The HTTPS capture listener terminates TLS itself, with a certificate authority (
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `SKOPOS_CAPTURE_TLS_MIN_VERSION` | `1.2` | Oldest version of TLS accepted: `1.0`, `1.1`, `1.2` or `1.3`. Lower it to record what old clients send. |
+| `SKOPOS_CAPTURE_TLS_MIN_VERSION` | `1.2` | Oldest version of TLS accepted: `1.0`, `1.1`, `1.2` or `1.3`. Lower it to record what old clients send; such requests get the finding `tls_old_version` and the tag Weak TLS. |
 
 - At its first start with the HTTPS listener, Skopos creates the CA in the data directory: `capture-ca.pem` (the certificate) and `capture-ca-key.pem` (its private key), both with mode `0600`. The start log names the SHA-256 fingerprint of the certificate. The CA is valid for ten years. If one of the files is missing, does not match the other or has expired, Skopos does not start; remove both files to create a new CA, which clients must then be told to trust again.
 - For every host a client asks for, Skopos makes a certificate signed by the CA, valid for seven days, in memory only: the name the client sent (SNI) if it is a valid DNS name or IP address, otherwise the address the client connected to. Clients that support ECDSA get an ECDSA certificate, others an RSA certificate.

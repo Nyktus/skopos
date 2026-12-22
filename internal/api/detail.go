@@ -435,6 +435,9 @@ func anomaliesOf(p *parts) []anomalyJSON {
 	req, h, c := p.req, &p.head, p.chunked
 	as := anomalies{}
 	head := req.Head
+	if req.ParseError != "" {
+		as.add("request_rejected", "", nil, 1)
+	}
 	if !h.Complete() {
 		as.add("head_incomplete", "", nil, 1)
 	}

@@ -70,8 +70,15 @@ func (p *parts) body() ([]byte, analysis.Part) {
 
 func (p *parts) analyze() analysis.Result {
 	body, in := p.body()
+	var conn *analysis.TLS
+	if t := p.req.TLS; t != nil {
+		conn = &analysis.TLS{Version: t.Version, CipherSuite: t.CipherSuite}
+	}
 	return analysis.Analyze(analysis.Input{
 		Head: p.req.Head, Parsed: &p.head, Body: body, BodyIn: in, Decompressed: p.decompressed,
+		// A request carries a report of the proxy exactly when its peer
+		// was a trusted proxy.
+		TLS: conn, TrustedPeer: p.req.Proxy != nil,
 	})
 }
 

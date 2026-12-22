@@ -25,7 +25,7 @@ import (
 // Version changes whenever a change of a detector can change the codes it
 // reports for a stored request. The codes are stored for the filters of the
 // list; a new version makes Skopos analyze stored requests again.
-const Version = 2
+const Version = 3
 
 // Limits of one analysis. They bound the work and the size of the result,
 // so that a hostile request cannot make reading it slow or its detail large.
@@ -101,6 +101,10 @@ const (
 	// alg_none, so that a filter and a mark in a list can tell it from a
 	// signed token.
 	CodeJWTAlgNone = "jwt_alg_none"
+	// CodeBasicAuth appears only in Result.Codes, for the credentials of
+	// Basic authentication, which are a base64 finding of the variant
+	// basic_auth.
+	CodeBasicAuth = "basic_auth"
 )
 
 // attackCodes are the codes of markers of attacks and scanners. When a
@@ -109,7 +113,7 @@ const (
 var attackCodes = map[string]bool{
 	CodeScannerAgent: true, CodeOASTDomain: true, CodePathTraversal: true, CodeSQLInjection: true, CodeXSS: true,
 	CodeTemplate: true, CodeLog4Shell: true, CodeCRLF: true, CodeShell: true, CodeProbePath: true,
-	CodeCompressionRatio: true,
+	CodeCompressionRatio: true, CodeTagCharacters: true, CodeBidiControl: true,
 }
 
 func isAttack(f *Finding) bool {
@@ -164,6 +168,11 @@ type Input struct {
 	// ignores the coding reads Body, and bytes that are not compressed can
 	// stand before or behind those that are.
 	Decompressed *decompress.Result
+	// TLS holds the parameters of the TLS connection, nil for plain HTTP.
+	TLS *TLS
+	// TrustedPeer reports that the direct peer was a trusted proxy, whose
+	// forwarding fields Skopos believes.
+	TrustedPeer bool
 }
 
 // node is a finding while it is collected, with the decoded bytes in full,
@@ -194,6 +203,9 @@ func (c *collector) add(list *[]*node, f Finding, decoded []byte) *node {
 	if f.Code == CodeJWT && f.Variant == "alg_none" {
 		c.codes[CodeJWTAlgNone] = true
 	}
+	if f.Code == CodeBase64 && f.Variant == "basic_auth" {
+		c.codes[CodeBasicAuth] = true
+	}
 	if c.count >= maxCollected {
 		c.dropped++
 		return nil
@@ -206,6 +218,15 @@ func (c *collector) add(list *[]*node, f Finding, decoded []byte) *node {
 	n := &node{f: f, full: decoded}
 	*list = append(*list, n)
 	return n
+}
+
+// note counts a code without a finding: one that was found more often than
+// its findings are kept.
+func (c *collector) note(code string) {
+	if c.codes == nil {
+		c.codes = map[string]bool{}
+	}
+	c.codes[code] = true
 }
 
 // Analyze recognizes patterns in a request. It never panics: a failure of a
@@ -224,7 +245,9 @@ func Analyze(in Input) (res Result) {
 	}
 	c := &collector{}
 	var top []*node
+	analyzeTLS(c, &top, in.TLS)
 	analyzeHead(c, &top, in.Head, h)
+	analyzeFields(c, &top, h, in.TrustedPeer)
 	if len(in.Body) > 0 {
 		bodyIn := in.BodyIn
 		if bodyIn != InBodyDecoded {

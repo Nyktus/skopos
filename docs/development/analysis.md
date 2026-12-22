@@ -19,12 +19,13 @@ Every limit is a count of bytes or findings, never a clock, so that the result d
 | Decoded bytes kept | 4 KiB per finding, 64 KiB per request |
 | Decoding | two levels: bytes decoded from the request are searched again, and what that finds is decoded but not searched |
 | One Log4j lookup | 512 bytes and 32 nested lookups resolved |
+| Hidden text | 64 findings of each code in one buffer (the head, a body, decoded bytes, the decoded values of a part); beyond that the code still counts |
 
 Patterns are Go's `regexp` (RE2) and run in linear time. A pattern must not put a bounded repeat in front of what it looks for, such as `[a-z.]{0,200}\.example`: RE2 then follows that repeat from every byte, which is linear in theory and 200 times slower in practice. Such cases are found by their fixed part with `bytes.Index` and widened from there. `TestWorstCase` analyzes a body of the full size (a sixteenth of it under the race detector) made of what each detector matches most often and fails when one takes longer than ten seconds.
 
 A detector must never panic. `Analyze` recovers anyway and reports the finding `analysis_failed` instead of any others, so that the request stays readable; the fuzz test fails on that finding. The pass after writing recovers around the whole analysis of a request, the parsing of its head and body included, and stores `analysis_failed` without text for it, so that one request can neither stop the process nor block the requests after it.
 
-`Result.Codes` names every code the analysis recognized, also those of findings beyond the limits: the markers of attacks are searched before tokens in every part, and a code is counted even when its finding is not kept. The filters of the list use these codes. A JWT of the variant `alg_none` adds the code `jwt_alg_none` there, so that a list can mark and filter it as an attack.
+`Result.Codes` names every code the analysis recognized, also those of findings beyond the limits: the markers of attacks are searched before tokens in every part, zero-width characters after them, and a code is counted even when its finding is not kept. The filters of the list use these codes. A JWT of the variant `alg_none` adds the code `jwt_alg_none` there, so that a list can mark and filter it as an attack, and Basic credentials (a `base64` finding of the variant `basic_auth`) add `basic_auth`.
 
 ## Decompression
 
@@ -46,12 +47,17 @@ When a body does not decompress to its end, what came out is kept, and the resul
 
 A decoder that panics yields the reason `failed`; `Body` recovers around every coding. That only works for Go code: an error in assembly can read or write out of bounds and end the process. The zstd module has assembly and unsafe code for amd64 and arm64, so Skopos is built with the tags `noasm` and `nounsafe`, set in the `Makefile`, the `Dockerfile` and the configuration of the linter. A plain `go build` without them works, but holds the assembly. The decoder runs in the calling goroutine only, because a panic in another one could not be recovered.
 
+## What the analysis gets besides the bytes
+
+The detectors work on bytes, except for two facts that Skopos recorded about the connection and that no byte of the request shows: the TLS version and cipher suite it negotiated, and whether the peer was a trusted proxy. `analysis.Input` carries them as plain values (`TLS`, `TrustedPeer`), filled by the API from the stored request, so that the analysis needs nothing of the store. A request carries a report of a proxy exactly when its peer was a trusted proxy. A finding about the connection has no place in the bytes.
+
 ## Where detectors look
 
 - **Head:** the raw bytes for tokens and attack markers; the `User-Agent` field for scanners; the path of the target alone for probe paths and a path that ends in `..`; and the path, every query parameter, every header value and every cookie in percent-decoded form (twice decoded when it was encoded twice), for attack markers that only show decoded. Folded values are not a piece of the head and are searched only in their raw lines.
 - **Body:** the stored bytes, or the decoded data of a chunked body, which is what the receiver reads. The parameters of a body of the type `application/x-www-form-urlencoded` are percent-decoded like a query.
 - **Decompressed body:** the body without its content codings, like a body of its own. The body before decompression is analyzed too, because a receiver may ignore the coding, and plain text can stand behind compressed data.
-- **Decoded bytes:** what a Base64, hex or JWT finding decoded is searched for tokens and attack markers. A value that was percent-decoded to find a marker is not searched again.
+- **Decoded bytes:** what a Base64, hex or JWT finding decoded, and the text that tag characters spell, is searched for tokens, attack markers and hidden text. A value that was percent-decoded to find a marker is not searched again.
+- **Hidden text** is looked for in the raw head, every body form and decoded bytes, and in the percent-decoded form of every value of the head and of a form body. Found only in the decoded form, it covers the raw value; tag characters then carry the text they spell, the other codes the decoded value.
 
 A marker that the raw bytes show already is not reported again for the decoded form of the same value.
 
@@ -70,6 +76,15 @@ A marker that the raw bytes show already is not reported again for the decoded f
 | `path_traversal`, `sql_injection`, `xss`, `template_injection`, `shell_injection`, `crlf_injection`, `probe_path` | attack | Markers of these attacks, from a short list of our own (CRLF only in the head) |
 | `log4shell` | attack | A Log4j lookup: `jndi` when nested lookups that only rewrite text (`lower`, `upper`, `date`, defaults such as `${::-j}`) spell a JNDI lookup, `lookup` for any other lookup at the start |
 | `compression_ratio` | attack | A body that expands like a decompression bomb: to at least 64 KiB and 100 times the compressed bytes read for it. The largest output of any coding counts. Text and JSON shrink to a tenth or so |
+| `tag_characters` | attack | A run of Unicode tag characters (U+E0000–U+E007F), which mirror ASCII invisibly and smuggle text past a reader, a filter or a language model; decoded to the ASCII it spells. A flag made of them (U+1F3F4, two to seven tag letters or digits, the cancel tag, as UTS #51 defines it) is left out |
+| `bidi_control` | attack | A run of bidirectional embeddings, overrides or isolates (U+202A–U+202E, U+2066–U+2069), which reorder how text reads (Trojan Source). LRM, RLM and ALM are left out: right-to-left text needs them |
+| `zero_width` | recognized | A run of zero-width characters (U+200B–U+200D, U+2060–U+2064, U+FEFF) between two printable ASCII characters, which splits a word for a filter while it reads the same. Elsewhere they join emoji or shape Persian or Indic text, and a byte order mark starts text |
+| `override_header` | recognized | A field that asks a server behind a proxy to take another path or method than the request line, from a fixed list (`X-Original-URL`, `X-Rewrite-URL`, `X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`); the variant is its name. Clients such as those of some Google APIs send them legitimately |
+| `forwarding_untrusted` | recognized | A forwarding field (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `True-Client-IP` and a few more, a fixed list that the web UI shares) from a peer that is not a trusted proxy: anybody can send it, and Skopos does not believe it. The web UI shows it with the mark for what is not believed |
+| `tls_old_version` | recognized | The connection negotiated TLS 1.0 or 1.1 (variants `tls1_0`, `tls1_1`). Skopos accepts them only when `SKOPOS_CAPTURE_TLS_MIN_VERSION` was lowered from its default 1.2 |
+| `tls_weak_cipher` | recognized | The negotiated cipher suite uses RC4, 3DES, the key exchange by RSA or CBC; the variant is the worst reason in that order (`rc4`, `3des`, `rsa_kex`, `cbc`). A table places every suite of `crypto/tls`, and a test fails when a new version of Go knows one it does not place. What the client only offered is not reported: nearly every client still offers CBC |
+
+Neither TLS code is an attack marker: an old client attacks nothing. Unusual spaces, the soft hyphen, variation selectors and the marks of right-to-left text get no code; the web UI marks them in the text. Homoglyphs, such as a Cyrillic "а" in "admin", are not detected: that needs the confusables table of Unicode and exceptions for each language, and reports mixed-language text wrongly without them.
 
 The tokens of the first five rows are reported by the most precise detector only: a JWT or a crypt hash takes its range first; then a token is hex, Base64 or high entropy, in that order. A template marker inside a Log4j lookup is left out.
 

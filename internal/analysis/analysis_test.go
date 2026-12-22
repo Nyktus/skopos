@@ -6,6 +6,7 @@ package analysis
 import (
 	"bytes"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"fmt"
 	"strings"
@@ -524,6 +525,7 @@ func TestWorstCase(t *testing.T) {
 	for _, unit := range []string{
 		"../", "${", "${${lower:j}", "a=%2541&", "' or 1=1-- ", "eyJhbGciOi.eyJ.", "%0d", "A",
 		"{{", "<%", "#{", "' or ", "union/*", "$2b$", ".oast.fun", "a.", "<script ", "%e5%98%8a",
+		"a\u200b", "\u202e", "\U000E0061", "a=%E2%80%8B&", "a=%F3%A0%81%A1&", "\U0001F3F4\U000E0067\U000E0062",
 	} {
 		size := MaxBodyBytes
 		if raceEnabled {
@@ -591,13 +593,16 @@ func FuzzAnalyze(f *testing.F) {
 	f.Add([]byte(req("/?a=%2541&b=1'+or+1=1--", "Authorization: Basic dXNlcjpwYXNz", "X: ${${lower:j}ndi:x}")), []byte("q=%3Cscript%3E"), false)
 	f.Add([]byte("POST / HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\n"), []byte("a=eyJhbGciOiJub25lIn0.eyJzdWIiOjF9."), true)
 	f.Add([]byte("GET /\x00 HTTP/1.1\r\nX: \xff\r\n folded\r\n\r\n"), []byte("\x1f\x8b\x00"), false)
+	f.Add([]byte(req("/?q=ad%E2%80%8Bmin%F3%A0%81%A8", "X-Forwarded-For: 1.2.3.4", "X-Original-URL: /a")), []byte("a\u200bb\u202e\U0001F3F4\U000E0067\U000E0062\U000E007F\U000E0068\xf3\xa0"), true)
 	f.Fuzz(func(t *testing.T, head, body []byte, decoded bool) {
 		in := InBody
+		var conn *TLS
 		if decoded {
 			in = InBodyDecoded
+			conn = &TLS{Version: tls.VersionTLS10, CipherSuite: tls.TLS_RSA_WITH_RC4_128_SHA}
 		}
 		h, b := bytes.Clone(head), bytes.Clone(body)
-		r := Analyze(Input{Head: head, Body: body, BodyIn: in})
+		r := Analyze(Input{Head: head, Body: body, BodyIn: in, TLS: conn, TrustedPeer: !decoded})
 		if !bytes.Equal(h, head) || !bytes.Equal(b, body) {
 			t.Fatal("input changed")
 		}
