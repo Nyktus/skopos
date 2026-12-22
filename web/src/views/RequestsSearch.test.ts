@@ -233,10 +233,26 @@ describe('search and filters', () => {
     await w.find('form.filters').trigger('submit');
     await flushPromises();
     expect(router.currentRoute.value.query).toEqual({ group: '1', q: 'select', tag: 'injection' });
+    // Clear empties a term typed but not applied too.
+    await w.find('input[name="q"]').setValue('typed');
     await w.findAll('button').find((b) => b.text() === 'Clear')?.trigger('click');
     await flushPromises();
     expect(router.currentRoute.value.query).toEqual({ group: '1' });
     expect(pressed()).toEqual([]);
+    expect((w.find('input[name="q"]').element as HTMLInputElement).value).toBe('');
+    // Also when nothing was applied, so that the address does not change.
+    await w.find('input[name="q"]').setValue('typed');
+    await w.findAll('button').find((b) => b.text() === 'Clear')?.trigger('click');
+    await flushPromises();
+    expect((w.find('input[name="q"]').element as HTMLInputElement).value).toBe('');
+    // So does clearing the filter from the bar above the list.
+    await router.push('/?group=1&tag=scanner');
+    await flushPromises();
+    await w.find('input[name="q"]').setValue('typed');
+    await w.findAll('button').find((b) => b.text() === 'Clear filters')?.trigger('click');
+    await flushPromises();
+    expect(router.currentRoute.value.query.tag).toBeUndefined();
+    expect((w.find('input[name="q"]').element as HTMLInputElement).value).toBe('');
     // A link with a tag presses its switch.
     await router.push('/?tag=weak_tls');
     await flushPromises();

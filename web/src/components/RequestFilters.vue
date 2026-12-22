@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { isJA4, type RequestFilter } from '../api/client';
-import { isAddress, timeInput, timeOfInput, toggled } from '../lib/filters';
+import { filtered, isAddress, timeInput, timeOfInput, toggled } from '../lib/filters';
 import { tagClass, tagList, type CodeChoice } from '../lib/requests';
 
 // The search and the filters of the list. The form only collects what the
@@ -37,11 +37,13 @@ const open = ref(false);
 
 // The form follows the address, also when the back button changes it. A
 // field takes the value of the address only when that value changed, so that
-// a term typed but not applied survives a click on a tag.
+// a term typed but not applied survives a click on a tag; when the filter was
+// cleared, every field follows.
 watch(
   () => props.filter,
   (f, old) => {
-    const changed = (pick: (x: RequestFilter) => unknown) => old === undefined || pick(f) !== pick(old);
+    const cleared = old !== undefined && filtered(old) && !filtered(f);
+    const changed = (pick: (x: RequestFilter) => unknown) => old === undefined || cleared || pick(f) !== pick(old);
     if (changed((x) => x.q)) q.value = f.q ?? '';
     if (changed((x) => x.method)) method.value = f.method ?? '';
     if (changed((x) => x.since)) since.value = timeInput(f.since ?? '');
@@ -104,7 +106,19 @@ function apply() {
   });
 }
 
+// Clear empties the form too, also fields typed but not applied, which the
+// address does not know of.
 function clear() {
+  q.value = '';
+  method.value = '';
+  since.value = '';
+  until.value = '';
+  bodyMin.value = '';
+  bodyMax.value = '';
+  finding.value = '';
+  anomaly.value = '';
+  ja4.value = '';
+  client.value = '';
   emit('apply', {});
 }
 

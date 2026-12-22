@@ -515,6 +515,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
   gap: var(--space-2);
 }
 
+/* The size stays on one line beside however many tags. */
+.slip__foot > .mono {
+  flex: none;
+  white-space: nowrap;
+}
+
 .slip__tags {
   display: flex;
   flex-wrap: wrap;

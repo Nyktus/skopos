@@ -549,20 +549,26 @@ function believedFields(p: ProxyReport): string[] {
 
 const ascii = new TextDecoder('latin1');
 
-// markForwarding notes the forwarding fields a trusted proxy sent that were
-// not believed. When the peer was no trusted proxy, the analysis reports
-// each of them as a finding with the same note.
-function markForwarding(lines: GalleyLine[], head: Uint8Array, fields: Field[], proxy: ProxyReport | null) {
-  if (!proxy) return;
-  const believed = believedFields(proxy);
-  const watched = [...forwardingFields, proxy.header];
+// markForwarding notes every forwarding field that was not believed: all of
+// them when the peer was no trusted proxy, the others when it was. Without a
+// trusted proxy, the analysis reports each such field as a finding with the
+// same note; a field whose finding is in the list gets no second note, but a
+// finding that was cut for lack of room leaves the note of the UI.
+function markForwarding(lines: GalleyLine[], head: Uint8Array, fields: Field[], proxy: ProxyReport | null, findings: Finding[]) {
+  const believed = proxy ? believedFields(proxy) : [];
+  const watched = proxy ? [...forwardingFields, proxy.header] : forwardingFields;
+  const reported = proxy
+    ? []
+    : findings.filter((x) => x.code === 'forwarding_untrusted' && x.in === 'head' && x.range).map((x) => x.range?.[0]);
   for (const f of fields) {
     if (f.noColon) continue;
     const name = ascii.decode(head.subarray(f.name[0], f.name[1])).toLowerCase();
-    if (!watched.includes(name) || believed.includes(name)) continue;
+    if (!watched.includes(name) || believed.includes(name) || reported.includes(f.name[0])) continue;
     const line = lines.find((l) => f.line[0] >= l.start && f.line[0] <= l.end);
     if (!line) continue;
-    const text = `Skopos believes only ${believed.join(', ')} from a trusted proxy; this field is data only.`;
+    const text = proxy
+      ? `Skopos believes only ${believed.join(', ')} from a trusted proxy; this field is data only.`
+      : 'The peer is no trusted proxy; shown as data only.';
     const v = f.value;
     const range: [number, number] | undefined = v && v[0] < v[1] && v[1] <= line.end ? [v[0], v[1]] : undefined;
     line.notes.push({ kind: 'untrusted', title: 'Not believed.', text, ...(range ? { range } : {}) });
@@ -635,7 +641,7 @@ export function detailOf(
       range: [t[0], Math.min(t[1], line.end)],
     });
   }
-  markForwarding(lines, c.head, c.parsed.fields, r.proxy);
+  markForwarding(lines, c.head, c.parsed.fields, r.proxy, c.findings);
   notes.push(...placeFindings(lines, c.findings, c.findingsDropped));
   const raw = new Uint8Array(headEnd + body.bytes.length);
   raw.set(c.head);

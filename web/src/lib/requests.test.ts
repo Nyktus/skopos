@@ -470,8 +470,13 @@ describe('forwarding fields', () => {
     return d.lines.slice(1, 6).map((l) => l.notes.filter((n) => n.kind === 'untrusted').map((n) => n.text));
   }
 
-  it('leaves the forwarding fields of a peer that is no trusted proxy to the findings of the analysis', () => {
-    expect(notesOf(null).every((n) => n.length === 0)).toBe(true);
+  it('marks every forwarding field as not believed when the peer is no trusted proxy, once', () => {
+    const notes = notesOf(null);
+    expect(notes.slice(0, 4).every((n) => n.length === 1 && n[0] === 'The peer is no trusted proxy; shown as data only.')).toBe(true);
+    expect(notes[4]).toEqual([]);
+    // The finding of the analysis brings the note for its field; the UI
+    // adds none of its own there, and still notes the fields whose finding
+    // was cut.
     const { head, fields } = forwardingHead(all);
     const name = fields[0]?.name ?? [0, 0];
     const finding: Finding = { code: 'forwarding_untrusted', variant: 'x-forwarded-for', in: 'head', range: name, parent: null, decoded: null, decodedSize: 0, truncated: false };
@@ -479,6 +484,7 @@ describe('forwarding fields', () => {
     c.parsed.fields = fields;
     const d = detailOf(c, 'g', empty, { part: empty, mode: 'received' });
     expect(d.lines[1]?.notes.map((n) => [n.kind, n.text])).toEqual([['untrusted', 'The peer is no trusted proxy; shown as data only.']]);
+    expect(d.lines[2]?.notes.filter((n) => n.kind === 'untrusted')).toHaveLength(1);
   });
 
   it('marks only the fields Skopos did not believe from a trusted proxy', () => {
